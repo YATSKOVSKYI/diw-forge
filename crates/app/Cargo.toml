@@ -1,0 +1,20 @@
+[package]
+name = "gcode-viewer"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "gcode-viewer"
+path = "src/main.rs"
+
+[dependencies]
+# eframe re-exports egui + egui_wgpu + wgpu when the "wgpu" feature is on.
+# All wgpu types are accessed via eframe::wgpu to avoid version conflicts.
+eframe = { version = "0.28", features = ["wgpu"] }
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.27"
+rfd  = "0.14"    # native file-open dialog
+gcode-parser = { path = "../gcode-parser" }
+mesh-gen     = { path = "../mesh-gen" }
+brep         = { path = "../brep" }
+env_logger    = "0.11"

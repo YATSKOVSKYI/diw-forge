@@ -1,0 +1,675 @@
+//! Tube mesh generation with proper miter joints.
+//!
+//! ## Why miter joints?
+//!
+//! Naive instanced cylinders leave visible seams at every corner: each segment
+//! ends with a flat perpendicular cap, so adjacent segments don't touch smoothly.
+//! A **miter joint** instead cuts both ends of the tube at the *bisector plane*
+//! of the angle between the two adjoining segments, so the surface is continuous
+//! and corner-free — exactly like a mitered picture-frame or wood joint.
+//!
+//! ## Algorithm
+//!
+//! 1. Filter segments by layer/section visibility.
+//! 2. Group consecutive, spatially-connected segments of the same section type
+//!    into *polylines*  (Vec<[f32;3]> of vertex positions).
+//! 3. For each polyline, generate a capped tube mesh:
+//!    - **End caps**: flat ring, normal pointing away from the tube axis.
+//!    - **Interior rings**: miter ring — each ring vertex is displaced along the
+//!      tube axis by  `t = −r · dot(n̂, bisector) / dot(d_out, bisector)` so
+//!      that it lies on the bisector plane.  The displacement is clamped to
+//!      `±r · miter_limit` to prevent extreme elongation at tight bends.
+//! 4. Smooth normals at interior joints are computed as the average of the
+//!    cylinder normals from both adjacent segments, giving Phong-smooth shading
+//!    across the corner.
+//! 5. All polyline meshes are concatenated into one vertex/index buffer pair
+//!    that the GPU draws in a single call.
+
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+use gcode_parser::{SectionType, Segment};
+use std::f32::consts::TAU;
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+/// Per-vertex data sent to the GPU.
+/// Layout must match `VertIn` in `shader.wgsl`.
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable, Debug)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal:   [f32; 3],
+    pub color:    [f32; 4],
+}
+
+/// Parameters controlling tube appearance.
+#[derive(Clone, Debug)]
+pub struct TubeParams {
+    /// Filament diameter in **millimetres** (e.g. 0.4 for a 0.4 mm nozzle).
+    pub diameter:    f32,
+    /// Number of sides of the cross-section polygon (3 = triangle … 16 = near-circle).
+    pub sides:       u32,
+    /// Miter extension limit, expressed as a multiple of the radius.
+    ///
+    /// * `1.0` → always flat caps (bevel-like, no extension at all)
+    /// * `2.0` → handles bends down to ~60° cleanly  *(default)*
+    /// * `5.0` → very sharp miters; tight corners get long spikes
+    pub miter_limit: f32,
+}
+
+impl TubeParams {
+    #[inline] pub fn radius(&self) -> f32 { self.diameter * 0.5 }
+}
+
+impl Default for TubeParams {
+    fn default() -> Self {
+        Self { diameter: 0.4, sides: 6, miter_limit: 2.0 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Section colours
+// ---------------------------------------------------------------------------
+
+pub fn section_color(section: SectionType) -> [f32; 4] {
+    match section {
+        SectionType::Perimeter      => [0.15, 0.85, 0.30, 1.0],
+        SectionType::InnerPerimeter => [0.20, 0.55, 0.95, 1.0],
+        SectionType::Bridge         => [0.95, 0.85, 0.10, 1.0],
+        SectionType::Infill         => [0.90, 0.45, 0.10, 1.0],
+        // Solid top/bottom caps — warm amber, clearly distinct from sparse infill
+        SectionType::SolidInfill    => [0.95, 0.70, 0.05, 1.0],
+        SectionType::Support        => [0.65, 0.20, 0.80, 1.0],
+        SectionType::Skirt          => [0.40, 0.90, 0.90, 1.0],
+        SectionType::Brim           => [0.40, 0.90, 0.90, 1.0],
+        SectionType::Raft           => [0.40, 0.40, 0.85, 1.0],
+        SectionType::Travel         => [0.55, 0.55, 0.55, 0.35],
+        SectionType::Unknown        => [0.80, 0.80, 0.80, 1.0],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry point
+// ---------------------------------------------------------------------------
+
+/// Build a single combined mesh from all visible G-code segments.
+///
+/// Returns `(vertices, indices)` ready for `queue.write_buffer`.
+pub fn build_tube_mesh(
+    segments:        &[Segment],
+    params:          &TubeParams,
+    show_travel:     bool,
+    section_visible: &[bool; SectionType::COUNT],
+    layer_min:       u32,
+    layer_max:       u32,
+) -> (Vec<Vertex>, Vec<u32>) {
+    // Collect filtered segment refs in order
+    let filtered: Vec<&Segment> = segments.iter()
+        .filter(|s| {
+            s.layer >= layer_min
+                && s.layer <= layer_max
+                && (show_travel || s.is_extrusion)
+                && section_visible[s.section as usize]
+        })
+        .collect();
+
+    if filtered.is_empty() { return (vec![], vec![]); }
+
+    let mut verts: Vec<Vertex> = Vec::new();
+    let mut idxs:  Vec<u32>   = Vec::new();
+
+    // Group into polylines and build each one
+    for (pts, section) in group_polylines(&filtered) {
+        let color = section_color(section);
+        let (pv, pi) = build_polyline_tube(&pts, color, params);
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&pv);
+        idxs.extend(pi.iter().map(|&i| i + base));
+    }
+
+    (verts, idxs)
+}
+
+// ---------------------------------------------------------------------------
+// Polyline grouping
+// ---------------------------------------------------------------------------
+
+/// Split filtered segments into connected polylines of the same section type.
+///
+/// A new polyline starts whenever the next segment's start position is not
+/// within 0.001 mm of the previous segment's end, or the section type changes.
+fn group_polylines(segs: &[&Segment]) -> Vec<(Vec<[f32; 3]>, SectionType)> {
+    let mut result: Vec<(Vec<[f32; 3]>, SectionType)> = Vec::new();
+    if segs.is_empty() { return result; }
+
+    let mut pts: Vec<[f32; 3]> = vec![segs[0].start, segs[0].end];
+    let mut cur_sec = segs[0].section;
+
+    for seg in segs.iter().skip(1) {
+        let prev_end = *pts.last().unwrap();
+        let connected  = pt_eq(seg.start, prev_end);
+        let same_sec   = seg.section == cur_sec;
+
+        if connected && same_sec {
+            pts.push(seg.end);
+        } else {
+            if pts.len() >= 2 { result.push((pts, cur_sec)); }
+            pts     = vec![seg.start, seg.end];
+            cur_sec = seg.section;
+        }
+    }
+    if pts.len() >= 2 { result.push((pts, cur_sec)); }
+    result
+}
+
+#[inline]
+fn pt_eq(a: [f32; 3], b: [f32; 3]) -> bool {
+    (a[0]-b[0]).abs() < 1e-3
+        && (a[1]-b[1]).abs() < 1e-3
+        && (a[2]-b[2]).abs() < 1e-3
+}
+
+// ---------------------------------------------------------------------------
+// Tube builder for a single polyline
+// ---------------------------------------------------------------------------
+
+fn build_polyline_tube(
+    pts:    &[[f32; 3]],
+    color:  [f32; 4],
+    params: &TubeParams,
+) -> (Vec<Vertex>, Vec<u32>) {
+    let n = pts.len();
+    debug_assert!(n >= 2);
+
+    let radius      = params.radius();
+    let sides       = params.sides;
+    let s           = sides as usize;
+    let miter_limit = params.miter_limit;
+
+    // Per-segment unit direction vectors
+    let dirs: Vec<Vec3> = pts.windows(2).map(|w| {
+        let d = Vec3::from(w[1]) - Vec3::from(w[0]);
+        if d.length_squared() > 1e-12 { d.normalize() } else { Vec3::Z }
+    }).collect();
+
+    // ---- Generate one ring per vertex ------
+    //
+    // Each ring holds `sides` Vertex values (position + averaged normal + color).
+    // Interior rings are offset along the tube axis to lie on the miter plane.
+
+    let rings: Vec<Vec<Vertex>> = (0..n).map(|i| {
+        let center = Vec3::from(pts[i]);
+        let d_in   = if i == 0   { dirs[0] }     else { dirs[i - 1] };
+        let d_out  = if i == n-1 { dirs[n - 2] } else { dirs[i] };
+        let is_end = i == 0 || i == n - 1;
+        make_miter_ring(center, d_in, d_out, is_end, radius, sides, miter_limit, color)
+    }).collect();
+
+    // ---- Vertex + index buffers ----
+    let mut verts: Vec<Vertex> = Vec::new();
+    let mut idxs:  Vec<u32>   = Vec::new();
+
+    // Deposit all ring vertices and record their base indices
+    let ring_base: Vec<u32> = rings.iter().map(|ring| {
+        let base = verts.len() as u32;
+        verts.extend_from_slice(ring);
+        base
+    }).collect();
+
+    // Quads between consecutive rings (2 triangles each, CCW winding = front face)
+    for i in 0..n - 1 {
+        let b0 = ring_base[i];
+        let b1 = ring_base[i + 1];
+        for j in 0..s as u32 {
+            let j1 = (j + 1) % s as u32;
+            // Front face (outward): CCW when viewed from outside
+            idxs.extend([b0+j, b0+j1, b1+j,   b0+j1, b1+j1, b1+j]);
+        }
+    }
+
+    // ---- End caps ----
+
+    // Bottom cap: flat ring with outward normal = −dirs[0]
+    {
+        let cap_n  = -dirs[0];
+        let center = verts.len() as u32;
+        verts.push(Vertex { position: pts[0], normal: cap_n.to_array(), color });
+        let rim = verts.len() as u32;
+        for v in &rings[0] {
+            verts.push(Vertex { position: v.position, normal: cap_n.to_array(), color });
+        }
+        for j in 0..s as u32 {
+            let j1 = (j + 1) % s as u32;
+            idxs.extend([center, rim + j1, rim + j]); // reversed winding for inward-facing cap
+        }
+    }
+
+    // Top cap: flat ring with outward normal = +dirs[n-2]
+    {
+        let cap_n  = dirs[n - 2];
+        let center = verts.len() as u32;
+        verts.push(Vertex { position: pts[n - 1], normal: cap_n.to_array(), color });
+        let rim = verts.len() as u32;
+        for v in &rings[n - 1] {
+            verts.push(Vertex { position: v.position, normal: cap_n.to_array(), color });
+        }
+        for j in 0..s as u32 {
+            let j1 = (j + 1) % s as u32;
+            idxs.extend([center, rim + j, rim + j1]); // forward winding for outward-facing cap
+        }
+    }
+
+    (verts, idxs)
+}
+
+// ---------------------------------------------------------------------------
+// Core: miter ring at one vertex
+// ---------------------------------------------------------------------------
+
+/// Build the cross-section ring at point `center`.
+///
+/// For interior vertices the ring lies on the **bisector plane** of the angle
+/// between `d_in` (incoming direction) and `d_out` (outgoing direction).
+/// Each ring vertex is displaced along `d_out` by
+///
+/// ```text
+///   t = −r · dot(n̂, bisector) / dot(d_out, bisector)
+/// ```
+///
+/// clamped to `[−r·limit, +r·limit]` to prevent spikes at very tight bends.
+///
+/// Normals are the average of the d_in-frame and d_out-frame cylinder normals,
+/// giving smooth Phong shading across the corner.
+fn make_miter_ring(
+    center:      Vec3,
+    d_in:        Vec3,
+    d_out:       Vec3,
+    is_end:      bool,
+    radius:      f32,
+    sides:       u32,
+    miter_limit: f32,
+    color:       [f32; 4],
+) -> Vec<Vertex> {
+    let s = sides as usize;
+
+    // Perpendicular frames for both directions
+    let (r_out, u_out) = perp_frame(d_out);
+    let (r_in,  u_in)  = perp_frame(d_in);
+
+    // Miter bisector and projection denominator
+    let (bisector, denom) = if !is_end {
+        let sum = d_in + d_out;
+        let len = sum.length();
+        if len > 0.05 {
+            let b = sum / len;
+            (b, d_out.dot(b))
+        } else {
+            // ~180° reversal: treat as flat cap
+            (d_out, 1.0_f32)
+        }
+    } else {
+        (d_out, 1.0_f32)
+    };
+
+    (0..s).map(|j| {
+        let theta = TAU * j as f32 / sides as f32;
+        let (st, ct) = theta.sin_cos();
+
+        // Outward normal in the d_out frame (used for position)
+        let n_out = ct * r_out + st * u_out;
+        // Outward normal in the d_in frame (for blending at joints)
+        let n_in  = ct * r_in  + st * u_in;
+
+        // Smooth normal: average of both adjacent segment cylinder normals
+        let normal = if is_end {
+            n_out
+        } else {
+            (n_out + n_in).normalize_or_zero()
+        };
+
+        // Base position (ring on plane ⊥ to d_out)
+        let base = center + radius * n_out;
+
+        // Miter displacement: move along d_out so the vertex lands on the bisector plane
+        let pos = if !is_end && denom.abs() > 0.05 {
+            let t = -(radius * n_out.dot(bisector)) / denom;
+            let t_clamped = t.clamp(-radius * miter_limit, radius * miter_limit);
+            base + t_clamped * d_out
+        } else {
+            base
+        };
+
+        Vertex { position: pos.to_array(), normal: normal.to_array(), color }
+    }).collect()
+}
+
+// ---------------------------------------------------------------------------
+// B-Rep preview mesh  (sphere + open-cylinder primitives)
+// ---------------------------------------------------------------------------
+
+/// Build a **B-Rep preview** mesh: one UV-sphere per vertex and one open
+/// cylinder per segment.  This is geometrically identical to the capsule-union
+/// that the B-Rep STEP exporter constructs, so what you see in the viewer is
+/// exactly what SpaceClaim / ANSYS / FreeCAD will import.
+///
+/// Differences from the normal tube mesh:
+///  • Corners are **rounded** (sphere at every joint, constant radius).
+///  • No miter extension — the corner sharpness slider has no effect.
+///  • Filament radius is used directly; no ov offset is applied.
+pub fn build_brep_preview_mesh(
+    segments:        &[Segment],
+    params:          &TubeParams,
+    show_travel:     bool,
+    section_visible: &[bool; SectionType::COUNT],
+    layer_min:       u32,
+    layer_max:       u32,
+) -> (Vec<Vertex>, Vec<u32>) {
+    let filtered: Vec<&Segment> = segments.iter()
+        .filter(|s| {
+            s.layer >= layer_min
+                && s.layer <= layer_max
+                && (show_travel || s.is_extrusion)
+                && section_visible[s.section as usize]
+        })
+        .collect();
+
+    if filtered.is_empty() { return (vec![], vec![]); }
+
+    let r     = params.radius();
+    let sides = params.sides;
+
+    let mut verts: Vec<Vertex> = Vec::new();
+    let mut idxs:  Vec<u32>   = Vec::new();
+
+    for (pts, section) in group_polylines(&filtered) {
+        let color = section_color(section);
+        let (pv, pi) = build_capsule_chain_mesh(&pts, color, r, sides);
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&pv);
+        idxs.extend(pi.iter().map(|&i| i + base));
+    }
+
+    (verts, idxs)
+}
+
+/// Capsule chain that approximates the post-boolean-union B-Rep geometry:
+///
+///  • **Hemisphere** at path start (faces away from first segment).
+///  • **Open cylinder** (no caps) per segment.
+///  • **Clipped sphere** (radius `r`) at every internal joint — only the
+///    triangles that lie outside *both* adjacent **finite** cylinder volumes
+///    are emitted.  This is exactly the portion of the sphere that remains
+///    visible after OCCT boolean fuse.
+///  • **Hemisphere** at path end (faces away from last segment).
+fn build_capsule_chain_mesh(
+    pts:   &[[f32; 3]],
+    color: [f32; 4],
+    r:     f32,
+    sides: u32,
+) -> (Vec<Vertex>, Vec<u32>) {
+    let n = pts.len();
+    debug_assert!(n >= 2);
+
+    let mut verts: Vec<Vertex> = Vec::new();
+    let mut idxs:  Vec<u32>   = Vec::new();
+
+    let dirs: Vec<Vec3> = pts.windows(2).map(|w| {
+        let d = Vec3::from(w[1]) - Vec3::from(w[0]);
+        if d.length_squared() > 1e-12 { d.normalize() } else { Vec3::Z }
+    }).collect();
+
+    // ── Start hemisphere (faces −dirs[0]) ────────────────────────────────
+    {
+        let (pv, pi) = hemisphere_mesh(Vec3::from(pts[0]), -dirs[0], r, sides, color);
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&pv);
+        idxs.extend(pi.iter().map(|&i| i + base));
+    }
+
+    // ── Open cylinder per segment ─────────────────────────────────────────
+    for i in 0..n - 1 {
+        let a = Vec3::from(pts[i]);
+        let b = Vec3::from(pts[i + 1]);
+        if (b - a).length_squared() < 1e-8 { continue; }
+        let (pv, pi) = open_cylinder_mesh(a, b, r, sides, dirs[i], color);
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&pv);
+        idxs.extend(pi.iter().map(|&i| i + base));
+    }
+
+    // ── Clipped sphere at every internal joint ────────────────────────────
+    for i in 1..n - 1 {
+        let (pv, pi) = clipped_sphere_mesh(
+            Vec3::from(pts[i]), r, sides, color,
+            dirs[i - 1], dirs[i],
+        );
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&pv);
+        idxs.extend(pi.iter().map(|&i| i + base));
+    }
+
+    // ── End hemisphere (faces +dirs[n−2]) ─────────────────────────────────
+    {
+        let (pv, pi) = hemisphere_mesh(Vec3::from(pts[n - 1]), dirs[n - 2], r, sides, color);
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&pv);
+        idxs.extend(pi.iter().map(|&i| i + base));
+    }
+
+    (verts, idxs)
+}
+
+/// Hemisphere cap at `center` with the pole pointing in `dir`.
+/// Covers φ ∈ [0°, 90°] in the `dir` half-space.
+fn hemisphere_mesh(
+    center: Vec3,
+    dir:    Vec3,   // outward pole direction (unit)
+    r:      f32,
+    sides:  u32,
+    color:  [f32; 4],
+) -> (Vec<Vertex>, Vec<u32>) {
+    let slices = sides.max(4);
+    let rings  = (sides / 2).max(2); // half the sphere = half the rings
+    let w      = slices + 1;
+    let (right, up) = perp_frame(dir);
+
+    let mut verts: Vec<Vertex> = Vec::new();
+    let mut idxs:  Vec<u32>   = Vec::new();
+
+    // φ goes from 0 (equator) to π/2 (pole)
+    for j in 0..=rings {
+        let phi     = std::f32::consts::FRAC_PI_2 * j as f32 / rings as f32;
+        let cos_phi = phi.cos();
+        let sin_phi = phi.sin();
+        for i in 0..=slices {
+            let theta = TAU * i as f32 / slices as f32;
+            let (st, ct) = theta.sin_cos();
+            let n = cos_phi * (ct * right + st * up) + sin_phi * dir;
+            verts.push(Vertex {
+                position: (center + r * n).to_array(),
+                normal:   n.to_array(),
+                color,
+            });
+        }
+    }
+    for j in 0..rings {
+        for i in 0..slices {
+            let a = j * w + i;
+            let b = a + w;
+            idxs.extend([a, a + 1, b,   a + 1, b + 1, b]);
+        }
+    }
+    (verts, idxs)
+}
+
+/// Sphere of radius `r` at `center`, clipped to only the triangles
+/// visible after boolean union with two **finite** adjacent cylinders.
+///
+/// ## Correct visibility test (finite cylinders)
+///
+/// For an internal vertex P with incoming direction `d_in` (prev→P) and
+/// outgoing direction `d_out` (P→next), define:
+///
+///   d_prev = −d_in   (from P toward the previous vertex)
+///   d_next =  d_out  (from P toward the next vertex)
+///
+/// A sphere point X = P + r·n is covered by the **prev** finite cylinder
+/// (axis −d_prev = d_in, radius r, extending from P back along d_in) when
+/// the signed projection along that axis falls within the cylinder body:
+///
+///   t_prev = dot(q, −d_prev) = dot(q, d_in) = r · dot(n, d_in)
+///   covered_prev  ↔  t_prev ≥ −tol   (inside or at the cylinder end)
+///
+/// For long segments dot(q, d_in) ≥ −tol is equivalent to n·d_in ≥ 0.
+/// Similarly for the next cylinder:
+///
+///   t_next = dot(q, d_next) = dot(q, d_out) = r · dot(n, d_out)
+///   covered_next  ↔  t_next ≥ −tol  ↔  n·d_out ≥ 0
+///
+/// Visible (not covered by either finite cylinder):
+///
+///   n·d_in  < −tol/r    (point projects "behind" the incoming cylinder end)
+///   n·d_out < −tol/r    (point projects "behind" the outgoing cylinder start)
+///
+/// Equivalently and symmetrically (noting d_prev = −d_in, d_next = d_out):
+///
+///   dot(q, d_prev) < −tol   →   n·d_in  > tol/r
+///   dot(q, d_next) < −tol   →   n·d_out < −tol/r
+///
+/// For a 90° corner (d_in=+X, d_out=+Y) this selects the +X/−Y quadrant —
+/// the convex outer elbow that neither cylinder body covers.  At a 180°
+/// hairpin it selects the forward hemisphere — both cylinders leave that
+/// half exposed.
+fn clipped_sphere_mesh(
+    center: Vec3,
+    r:      f32,
+    sides:  u32,
+    color:  [f32; 4],
+    d_in:   Vec3,   // unit direction of incoming segment  (prev vertex → P)
+    d_out:  Vec3,   // unit direction of outgoing segment  (P → next vertex)
+) -> (Vec<Vertex>, Vec<u32>) {
+    let slices = sides.max(4);
+    let rings  = sides.max(4);
+    let w      = slices + 1;
+
+    // Small tolerance normalised to radius so it scales with filament size.
+    // ≈ 5 % of r keeps the boundary crisp without leaving gaps.
+    let tol = 0.05_f32;   // fraction of r
+
+    let mut verts:   Vec<Vertex> = Vec::new();
+    let mut visible: Vec<bool>   = Vec::new();
+
+    for j in 0..=rings {
+        let phi     = std::f32::consts::PI * j as f32 / rings as f32
+                      - std::f32::consts::FRAC_PI_2;
+        let cos_phi = phi.cos();
+        let sin_phi = phi.sin();
+        for i in 0..=slices {
+            let theta = TAU * i as f32 / slices as f32;
+            let n = Vec3::new(cos_phi * theta.cos(), cos_phi * theta.sin(), sin_phi);
+
+            // Finite-cylinder coverage test (see doc-comment above).
+            //
+            // For the PREV cylinder (axis d_in, body from −L_prev to ~0 at P):
+            //   t_prev = q·d_in = r·(n·d_in)
+            //   covered_prev ↔ t_prev ≤ ov ≈ 0  ↔  n·d_in ≤ tol
+            //   outside_prev ↔ n·d_in > tol  (sphere point is "past" the cylinder end)
+            //
+            // For the NEXT cylinder (axis d_out, body from ~0 at P to +L_next):
+            //   t_next = q·d_out = r·(n·d_out)
+            //   covered_next ↔ t_next ≥ −ov ≈ 0  ↔  n·d_out ≥ −tol
+            //   outside_next ↔ n·d_out < −tol (sphere point is "before" the cylinder start)
+            //
+            // Visible = outside both finite cylinders:
+            let vis = n.dot(d_in) > tol && n.dot(d_out) < -tol;
+
+            verts.push(Vertex {
+                position: (center + r * n).to_array(),
+                normal:   n.to_array(),
+                color,
+            });
+            visible.push(vis);
+        }
+    }
+
+    let mut idxs: Vec<u32> = Vec::new();
+    for j in 0..rings {
+        for i in 0..slices {
+            let a = j * w + i;
+            let b = a + w;
+            if visible[a as usize] && visible[(a+1) as usize] && visible[b as usize] {
+                idxs.extend([a, a + 1, b]);
+            }
+            if visible[(a+1) as usize] && visible[(b+1) as usize] && visible[b as usize] {
+                idxs.extend([a + 1, b + 1, b]);
+            }
+        }
+    }
+
+    (verts, idxs)
+}
+
+/// Open cylinder (no caps) from `a` to `b` with radius `r` and `sides` sides.
+fn open_cylinder_mesh(
+    a:     Vec3,
+    b:     Vec3,
+    r:     f32,
+    sides: u32,
+    dir:   Vec3,
+    color: [f32; 4],
+) -> (Vec<Vertex>, Vec<u32>) {
+    let s = sides as usize;
+    let (right, up) = perp_frame(dir);
+
+    let mut verts: Vec<Vertex> = Vec::with_capacity(s * 2);
+    let mut idxs:  Vec<u32>   = Vec::new();
+
+    for &pt in &[a, b] {
+        for j in 0..s {
+            let theta = TAU * j as f32 / sides as f32;
+            let (st, ct) = theta.sin_cos();
+            let n = ct * right + st * up;
+            verts.push(Vertex {
+                position: (pt + r * n).to_array(),
+                normal:   n.to_array(),
+                color,
+            });
+        }
+    }
+
+    let b0 = 0u32;
+    let b1 = s as u32;
+    for j in 0..s as u32 {
+        let j1 = (j + 1) % s as u32;
+        // CCW outward winding
+        idxs.extend([b0 + j, b1 + j, b0 + j1,   b0 + j1, b1 + j, b1 + j1]);
+    }
+
+    (verts, idxs)
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Build a right-handed frame (right, up) perpendicular to `d`.
+///
+/// For near-horizontal segments (typical FDM extrusion in XY plane):
+/// - hint = world Z  →  right lies in XY plane, up ≈ world Z.
+///
+/// For near-vertical segments (Z hops):
+/// - hint = world Y  →  avoids degenerate cross-product.
+fn perp_frame(d: Vec3) -> (Vec3, Vec3) {
+    let hint  = if d.z.abs() < 0.9 { Vec3::Z } else { Vec3::Y };
+    let right = hint.cross(d);
+    // Guard against rare exact-parallel case
+    let right = if right.length_squared() > 1e-6 {
+        right.normalize()
+    } else {
+        Vec3::X
+    };
+    let up = d.cross(right).normalize_or_zero();
+    (right, up)
+}

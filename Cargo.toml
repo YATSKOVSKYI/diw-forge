@@ -1,0 +1,9 @@
+[workspace]
+members = [
+    "crates/gcode-parser",
+    "crates/mesh-gen",
+    "crates/app",
+    "crates/brep",
+    "crates/occt-bridge",
+]
+resolver = "2"
