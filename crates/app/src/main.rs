@@ -34,6 +34,33 @@ use scaffold_gen::{
 use theme::{Palette, Theme};
 
 // ---------------------------------------------------------------------------
+// Inspector tabs — top-of-sidebar segmented control.
+// ---------------------------------------------------------------------------
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum SidebarTab {
+    File,
+    Look,
+    Model,
+    Layers,
+    Export,
+    Scaffold,
+}
+
+impl SidebarTab {
+    fn label(self) -> &'static str {
+        match self {
+            SidebarTab::File     => "File",
+            SidebarTab::Look     => "Look",
+            SidebarTab::Model    => "Model",
+            SidebarTab::Layers   => "Layers",
+            SidebarTab::Export   => "Export",
+            SidebarTab::Scaffold => "Scaffold",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // XY placement modes for the Transform panel.
 // ---------------------------------------------------------------------------
 
@@ -131,12 +158,14 @@ struct App {
     theme: Theme,
 
     // ── Scaffold generator ──────────────────────────────────────────────────
-    /// Whether the right-side Scaffold panel is open.
-    scaffold_open:   bool,
     /// Live-edited parameters for the next Generate click.
     scaffold_params: PShapeScaffoldParams,
     /// Last generation message (success summary or validation error).
     scaffold_status: Option<(bool, String)>,
+
+    // ── UI ──────────────────────────────────────────────────────────────────
+    /// Currently active inspector tab.
+    active_tab: SidebarTab,
 }
 
 impl Default for App {
@@ -173,9 +202,9 @@ impl Default for App {
             mat_color_override:  false,
             mat_color:           Color32::from_rgb(0xC0, 0xC8, 0xD8),
             theme:                  Theme::Dark,
-            scaffold_open:   false,
             scaffold_params: PShapeScaffoldParams::default(),
             scaffold_status: None,
+            active_tab:      SidebarTab::File,
         }
     }
 }
@@ -479,373 +508,763 @@ impl App {
         self.dirty = false;
     }
 
-    // ── Top toolbar ──────────────────────────────────────────────────────────
+    // ── Top bar (compact: title · view buttons · theme) ─────────────────────
 
-    fn show_toolbar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    fn show_topbar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = Palette::for_theme(self.theme);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("View").small().color(p.fg_muted));
-            if ui.small_button("ISO").clicked()    { self.camera.set_iso(); }
-            if ui.small_button("Top").clicked()    { self.camera.set_top(); }
-            if ui.small_button("Bottom").clicked() { self.camera.set_bottom(); }
-            if ui.small_button("Front").clicked()  { self.camera.set_front(); }
-            if ui.small_button("Back").clicked()   { self.camera.set_back(); }
-            if ui.small_button("Right").clicked()  { self.camera.set_right(); }
-            if ui.small_button("Left").clicked()   { self.camera.set_left(); }
+            // App title (left)
+            ui.label(
+                RichText::new("G-code Studio")
+                    .strong()
+                    .size(14.0)
+                    .color(p.fg_primary),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("·")
+                    .color(p.fg_muted),
+            );
 
-            ui.separator();
-
-            if ui.small_button("Fit").clicked() {
-                if let Some(ref p) = self.parsed {
-                    self.camera.fit_to_bounds(
-                        Vec3::from(p.bounds_min),
-                        Vec3::from(p.bounds_max),
-                    );
-                }
-            }
-            if ui.small_button("⌖ Origin").clicked() {
-                self.camera.reset_to_origin();
-            }
-
-            ui.separator();
-            // Scaffold generator toggle — opens the right side panel.
-            ui.toggle_value(&mut self.scaffold_open, "⚙ Scaffold")
-                .on_hover_text("Generate a parametric U-shape filament scaffold");
-
-            ui.separator();
-            ui.checkbox(&mut self.show_grid, "Grid");
-
-            // B-Rep preview toggle — switches mesh generation to capsule-union
-            // geometry (sphere at every joint + cylinder per segment) so the
-            // viewport shows exactly what the STEP export will contain.
-            let prev_brep = self.brep_preview;
-            ui.add_space(4.0);
-            ui.checkbox(&mut self.brep_preview, "B-Rep Preview")
-                .on_hover_text(
-                    "Show capsule-union geometry (sphere per joint + cylinder per segment).\n\
-                     Identical to the B-Rep STEP solid — what you see = what SpaceClaim imports."
-                );
-            if self.brep_preview != prev_brep { self.dirty = true; }
-
-            ui.separator();
-
-            ui.label(RichText::new("Export").small().color(p.fg_muted));
-            if ui.small_button("STL").clicked()  { self.export_stl(); }
-            if ui.small_button("OBJ").clicked()  { self.export_obj(); }
-            if ui.small_button("STEP").clicked() { self.export_step(); }
-
-            // ── B-Rep per-path edge fillet ───────────────────────────────────
-            ui.separator();
-            ui.checkbox(&mut self.brep_fillet_enabled, "Fillet corners")
-                .on_hover_text(
-                    "Round edges of each individual path solid after sweeping.\n\
-                     Uses BRepFilletAPI_MakeFillet on each swept tube separately."
-                );
-            if self.brep_fillet_enabled {
-                ui.add(
-                    egui::Slider::new(&mut self.brep_fillet_radius, 0.05..=2.0)
-                        .text("R (mm)")
-                        .step_by(0.05)
-                        .clamp_to_range(true),
-                )
-                .on_hover_text("Per-path fillet radius in mm");
-            }
-
-            // ── B-Rep post-fuse solid edge fillet ────────────────────────────
-            ui.checkbox(&mut self.brep_solid_fillet_enabled, "Solid fillet")
-                .on_hover_text(
-                    "Round all edges of the final assembled solid after fusing.\n\
-                     BRepFilletAPI_MakeFillet applied post-fuse — the correct CAD\n\
-                     operation for rounding scaffold structure corners."
-                );
-            if self.brep_solid_fillet_enabled {
-                ui.add(
-                    egui::Slider::new(&mut self.brep_solid_fillet_radius, 0.01..=1.0)
-                        .text("R (mm)")
-                        .step_by(0.01)
-                        .clamp_to_range(true),
-                )
-                .on_hover_text("Post-fuse solid fillet radius in mm");
-            }
-            ui.separator();
-
-            // B-Rep export: show progress bar while running, button when idle.
-            if let Some(ref exp) = self.brep_export {
-                let pct = exp.progress.load(Ordering::Relaxed) as f32 / 100.0;
-                ui.add(
-                    egui::ProgressBar::new(pct)
-                        .desired_width(140.0)
-                        .text(format!("B-Rep  {}%", (pct * 100.0) as u8))
-                        .animate(true),
+            // File name (subtle)
+            if let Some(ref _parsed) = self.parsed {
+                ui.label(
+                    RichText::new("model loaded")
+                        .small()
+                        .color(p.fg_secondary),
                 );
             } else {
-                if ui.small_button("B-Rep STEP")
-                    .on_hover_text("Real CAD sweep-solid B-Rep (for SpaceClaim / FEM)")
+                ui.label(
+                    RichText::new("no file")
+                        .small()
+                        .color(p.fg_muted),
+                );
+            }
+
+            // View buttons — centred
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Theme toggle on the far right
+                let (glyph, tip) = if self.theme.is_dark() {
+                    ("☀", "Light theme")
+                } else {
+                    ("☾", "Dark theme")
+                };
+                if ui.button(RichText::new(glyph).size(14.0))
+                    .on_hover_text(tip)
                     .clicked()
                 {
-                    self.export_brep_step(ctx);
-                }
-                // Show result of last export (fades on next export start).
-                if let Some(ref status) = self.brep_status {
-                    ui.label(RichText::new(status).small().weak());
-                }
-            }
-
-            // ── Material presets ─────────────────────────────────────────────
-            ui.separator();
-            ui.label(RichText::new("Material").small().color(p.fg_muted));
-
-            // Preset buttons — each sets metallic + roughness
-            let presets: &[(&str, f32, f32, &str)] = &[
-                ("Matte",   0.0, 0.85, "Matte plastic / painted surface"),
-                ("Satin",   0.0, 0.45, "Satin / semi-gloss plastic"),
-                ("Gloss",   0.0, 0.12, "Glossy / polished plastic"),
-                ("Metal",   1.0, 0.55, "Brushed / anodised metal"),
-                ("Polish",  1.0, 0.08, "Polished / mirror metal"),
-            ];
-            for &(name, m, r, tip) in presets {
-                let active = (self.mat_metallic - m).abs() < 0.01
-                           && (self.mat_roughness - r).abs() < 0.01;
-                let btn = egui::Button::new(RichText::new(name).small())
-                    .selected(active);
-                if ui.add(btn).on_hover_text(tip).clicked() {
-                    self.mat_metallic  = m;
-                    self.mat_roughness = r;
-                }
-            }
-
-            ui.add(egui::Slider::new(&mut self.mat_roughness, 0.0..=1.0)
-                .text("R")
-                .step_by(0.01)
-                .fixed_decimals(2)
-                .clamp_to_range(true))
-                .on_hover_text("Roughness  0 = mirror · 1 = fully diffuse");
-
-            ui.add(egui::Slider::new(&mut self.mat_metallic, 0.0..=1.0)
-                .text("M")
-                .step_by(0.01)
-                .fixed_decimals(2)
-                .clamp_to_range(true))
-                .on_hover_text("Metallic  0 = dielectric · 1 = metal");
-
-            // Optional colour override
-            ui.checkbox(&mut self.mat_color_override, "Color");
-            if self.mat_color_override {
-                ui.color_edit_button_srgba(&mut self.mat_color);
-            }
-
-            // ── Theme toggle (right-aligned) ─────────────────────────────────
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (glyph, tip) = if self.theme.is_dark() {
-                    ("☀", "Switch to light theme")
-                } else {
-                    ("☾", "Switch to dark theme")
-                };
-                if ui.small_button(glyph).on_hover_text(tip).clicked() {
                     self.theme = self.theme.toggled();
                     theme::apply(ctx, self.theme);
+                }
+
+                ui.add_space(8.0);
+
+                // View preset buttons (rendered right-to-left in this layout —
+                // first call is rightmost, so list reverses to read ISO→Right
+                // visually).
+                if ui.button(RichText::new("Right").size(12.0)).clicked() { self.camera.set_right(); }
+                if ui.button(RichText::new("Front").size(12.0)).clicked() { self.camera.set_front(); }
+                if ui.button(RichText::new("Top").size(12.0)).clicked()   { self.camera.set_top(); }
+                if ui.button(RichText::new("ISO").size(12.0)).clicked()   { self.camera.set_iso(); }
+
+                ui.add_space(6.0);
+                if ui.button(RichText::new("Fit").size(12.0))
+                    .on_hover_text("Fit view to model")
+                    .clicked()
+                {
+                    if let Some(ref pa) = self.parsed {
+                        self.camera.fit_to_bounds(
+                            Vec3::from(pa.bounds_min),
+                            Vec3::from(pa.bounds_max),
+                        );
+                    }
                 }
             });
         });
     }
 
-    // ── Sidebar ──────────────────────────────────────────────────────────────
+    // ── Status bar (bottom) ─────────────────────────────────────────────────
 
-    fn show_sidebar(&mut self, ui: &mut egui::Ui) {
+    fn show_statusbar(&mut self, ui: &mut egui::Ui) {
         let p = Palette::for_theme(self.theme);
-        // Local helper for the small, all-caps section headers (Apple HIG style).
-        let section_header = |ui: &mut egui::Ui, label: &str| {
-            ui.label(
-                RichText::new(label)
+        ui.horizontal(|ui| {
+            // Left: file stats
+            if let Some(ref parsed) = self.parsed {
+                let dot = RichText::new("●")
+                    .color(p.success)
+                    .size(10.0);
+                ui.label(dot);
+                ui.label(
+                    RichText::new(format!(
+                        "{} layers · {} segments · {} triangles",
+                        parsed.layer_count,
+                        parsed.segments.len(),
+                        self.mesh.1.len() / 3,
+                    ))
                     .small()
+                    .color(p.fg_secondary),
+                );
+            } else {
+                let dot = RichText::new("○")
                     .color(p.fg_muted)
-                    .strong(),
-            );
-            ui.add_space(2.0);
-        };
-
-        ui.add_space(6.0);
-
-        section_header(ui, "FILE");
-        if ui.button("  Open G-code…  ").clicked() { self.open_file(); }
-
-        if let Some(ref p) = self.parsed {
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            ui.label(format!("Layers   : {}", p.layer_count));
-            ui.label(format!("Segments : {}", p.segments.len()));
-            ui.label(format!("Triangles: {}", self.mesh.1.len() / 3));
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            section_header(ui, "LAYERS");
-            let max_l = p.layer_count.saturating_sub(1);
-            let r1 = ui.add(
-                egui::Slider::new(&mut self.layer_min, 0..=self.layer_max).text("From"),
-            );
-            let r2 = ui.add(
-                egui::Slider::new(&mut self.layer_max, self.layer_min..=max_l).text("To"),
-            );
-            if r1.changed() || r2.changed() { self.dirty = true; }
-        }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        section_header(ui, "FILAMENT");
-
-        let rd = ui.add(
-            egui::Slider::new(&mut self.params.diameter, 0.05..=3.0)
-                .text("Diameter (mm)").step_by(0.05),
-        );
-        if rd.changed() { self.dirty = true; }
-
-        let mut sides_i32 = self.params.sides as i32;
-        let rs = ui.add(egui::Slider::new(&mut sides_i32, 3..=16).text("Sides"));
-        if rs.changed() { self.params.sides = sides_i32 as u32; self.dirty = true; }
-
-        if !self.brep_preview {
-            let rm = ui.add(
-                egui::Slider::new(&mut self.params.miter_limit, 1.0..=5.0)
-                    .text("Corner sharpness").step_by(0.1),
-            );
-            if rm.changed() { self.dirty = true; }
-            ui.add_space(4.0);
-            ui.label(RichText::new("1 = bevel  ·  5 = sharp miter").small().weak());
-        } else {
-            ui.add_space(4.0);
-            ui.label(RichText::new("Corners: spherical joints (B-Rep mode)").small().weak());
-        }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        // ── TRANSFORM ────────────────────────────────────────────────────────
-        section_header(ui, "TRANSFORM");
-        ui.add_space(2.0);
-
-        let model_loaded = self.parsed_original.is_some();
-
-        // Rotation sliders — every change reapplies the transform live.
-        ui.add_enabled_ui(model_loaded, |ui| {
-            ui.label(RichText::new("Rotate (°)").small());
-
-            let mut any = false;
-            any |= ui.add(
-                egui::Slider::new(&mut self.transform_rx, -180.0..=180.0)
-                    .text("X").suffix("°").step_by(1.0),
-            ).changed();
-            any |= ui.add(
-                egui::Slider::new(&mut self.transform_ry, -180.0..=180.0)
-                    .text("Y").suffix("°").step_by(1.0),
-            ).changed();
-            any |= ui.add(
-                egui::Slider::new(&mut self.transform_rz, -180.0..=180.0)
-                    .text("Z").suffix("°").step_by(1.0),
-            ).changed();
-
-            // Quick-preset buttons — clicking jumps the angle AND reapplies.
-            ui.add_space(2.0);
-            ui.label(RichText::new("Quick presets:").small().weak());
-            ui.horizontal_wrapped(|ui| {
-                if ui.small_button("X +90°").clicked() { self.transform_rx = 90.0;  any = true; }
-                if ui.small_button("X -90°").clicked() { self.transform_rx = -90.0; any = true; }
-                if ui.small_button("X 180°").clicked() { self.transform_rx = 180.0; any = true; }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Y +90°").clicked() { self.transform_ry = 90.0;  any = true; }
-                if ui.small_button("Y -90°").clicked() { self.transform_ry = -90.0; any = true; }
-                if ui.small_button("Y 180°").clicked() { self.transform_ry = 180.0; any = true; }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Z +90°").clicked() { self.transform_rz = 90.0;  any = true; }
-                if ui.small_button("Z -90°").clicked() { self.transform_rz = -90.0; any = true; }
-                if ui.small_button("Z 180°").clicked() { self.transform_rz = 180.0; any = true; }
-            });
-
-            ui.add_space(4.0);
-            any |= ui.checkbox(&mut self.transform_place_on_bed, "Place on bed (Z min → 0)")
-                .on_hover_text("Translate so the model's lowest point sits at Z = 0")
-                .changed();
-
-            ui.add_space(2.0);
-            ui.label(RichText::new("XY placement:").small());
-            ui.horizontal(|ui| {
-                any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Corner, "Corner")
-                    .on_hover_text("Move the bounding-box minimum corner to (0, 0)")
-                    .changed();
-                any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Center, "Center")
-                    .on_hover_text("Centre the bounding box at (0, 0)")
-                    .changed();
-                any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Keep, "Keep")
-                    .on_hover_text("Don't translate in XY")
-                    .changed();
-            });
-
-            ui.add_space(4.0);
-            if ui.button("Reset").clicked() {
-                self.reset_transform();
+                    .size(10.0);
+                ui.label(dot);
+                ui.label(
+                    RichText::new("No file loaded").small().color(p.fg_muted),
+                );
             }
 
-            if any { self.apply_transform(); }
+            // Right: GPU / render mode hint
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new("PBR · MSAA ×4 · wgpu")
+                        .small()
+                        .color(p.fg_muted),
+                );
+
+                // B-Rep export progress / status, if any
+                if let Some(ref exp) = self.brep_export {
+                    let pct = exp.progress.load(Ordering::Relaxed) as f32 / 100.0;
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(format!("B-Rep  {}%", (pct * 100.0) as u8))
+                            .small()
+                            .color(p.accent),
+                    );
+                } else if let Some(ref s) = self.brep_status {
+                    ui.add_space(12.0);
+                    let col = if s.starts_with('✓') { p.success } else { p.error };
+                    ui.label(RichText::new(s).small().color(col));
+                }
+            });
         });
+    }
 
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
+    // ── Inspector (tabbed sidebar) ──────────────────────────────────────────
 
-        if ui.checkbox(&mut self.show_travel, "Show travel moves").changed() {
-            self.dirty = true;
-        }
+    fn show_inspector(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = Palette::for_theme(self.theme);
+        egui::Frame::none()
+            .inner_margin(egui::Margin::symmetric(12.0, 12.0))
+            .show(ui, |ui| {
+                self.tab_strip(ui, &p);
+                ui.add_space(12.0);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        match self.active_tab {
+                            SidebarTab::File     => self.tab_file(ui, &p),
+                            SidebarTab::Look     => self.tab_look(ui, &p),
+                            SidebarTab::Model    => self.tab_model(ui, &p),
+                            SidebarTab::Layers   => self.tab_layers(ui, &p),
+                            SidebarTab::Export   => self.tab_export(ctx, ui, &p),
+                            SidebarTab::Scaffold => self.tab_scaffold(ui, &p),
+                        }
+                    });
+            });
+    }
 
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        section_header(ui, "SECTIONS");
-
-        const SECTIONS: &[SectionType] = &[
-            SectionType::Perimeter,
-            SectionType::InnerPerimeter,
-            SectionType::Bridge,
-            SectionType::Infill,
-            SectionType::SolidInfill,   // top/bottom solid caps
-            SectionType::Support,
-            SectionType::Skirt,
-            SectionType::Brim,
-            SectionType::Raft,
-            SectionType::Unknown,
+    /// Segmented-control tab strip — pill-shaped active state with accent fill.
+    fn tab_strip(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        const TABS: &[SidebarTab] = &[
+            SidebarTab::File,
+            SidebarTab::Look,
+            SidebarTab::Model,
+            SidebarTab::Layers,
+            SidebarTab::Export,
+            SidebarTab::Scaffold,
         ];
 
-        for &sec in SECTIONS {
-            let [r, g, b, _] = section_color(sec);
-            let col = Color32::from_rgb(
-                (r * 220.0) as u8,
-                (g * 220.0) as u8,
-                (b * 220.0) as u8,
-            );
-            if ui.checkbox(
-                &mut self.section_visible[sec as usize],
-                RichText::new(sec.label()).color(col),
-            ).changed() {
-                self.dirty = true;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x  = 4.0;
+            ui.spacing_mut().button_padding  = egui::vec2(8.0, 5.0);
+
+            for &tab in TABS {
+                let active = self.active_tab == tab;
+                let text = if active {
+                    RichText::new(tab.label())
+                        .color(p.fg_on_accent)
+                        .strong()
+                        .size(12.0)
+                } else {
+                    RichText::new(tab.label())
+                        .color(p.fg_secondary)
+                        .size(12.0)
+                };
+                let btn = egui::Button::new(text)
+                    .fill(if active { p.accent } else { Color32::TRANSPARENT })
+                    .stroke(Stroke::NONE)
+                    .rounding(egui::Rounding::same(7.0));
+                if ui.add(btn).clicked() {
+                    self.active_tab = tab;
+                }
             }
+        });
+    }
+
+    /// Reusable card container — title + content in a rounded surface.
+    fn card<R>(
+        ui: &mut egui::Ui,
+        theme: Theme,
+        title: Option<&str>,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
+        let p = Palette::for_theme(theme);
+        let result = theme::card_frame(theme).show(ui, |ui| {
+            if let Some(t) = title {
+                ui.label(
+                    RichText::new(t)
+                        .size(11.0)
+                        .color(p.fg_muted)
+                        .strong(),
+                );
+                ui.add_space(8.0);
+            }
+            add_contents(ui)
+        }).inner;
+        ui.add_space(8.0);
+        result
+    }
+
+    fn primary_button(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
+        ui.add(
+            egui::Button::new(
+                RichText::new(label)
+                    .color(p.fg_on_accent)
+                    .strong()
+                    .size(13.0),
+            )
+            .fill(p.accent)
+            .stroke(Stroke::NONE)
+            .min_size(egui::vec2(0.0, 32.0))
+            .rounding(egui::Rounding::same(8.0)),
+        )
+    }
+
+    // ── Tab: File ────────────────────────────────────────────────────────────
+
+    fn tab_file(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.theme;
+
+        // Open file card
+        Self::card(ui, t, Some("FILE"), |ui| {
+            if Self::primary_button(ui, "Open G-code…", p).clicked() {
+                self.open_file();
+            }
+        });
+
+        // Stats card — only when a file is loaded
+        if let Some(ref parsed) = self.parsed {
+            let layer_count = parsed.layer_count;
+            let segments = parsed.segments.len();
+            let triangles = self.mesh.1.len() / 3;
+            Self::card(ui, t, Some("STATISTICS"), |ui| {
+                Self::stat_row(ui, "Layers",     &format!("{layer_count}"), p);
+                Self::stat_row(ui, "Segments",   &format!("{segments}"), p);
+                Self::stat_row(ui, "Triangles",  &format!("{triangles}"), p);
+            });
         }
 
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
+        // Controls hint card
+        Self::card(ui, t, Some("MOUSE"), |ui| {
+            Self::stat_row(ui, "Orbit",  "Left drag", p);
+            Self::stat_row(ui, "Pan",    "Middle drag", p);
+            Self::stat_row(ui, "Zoom",   "Scroll", p);
+        });
+    }
 
-        section_header(ui, "CONTROLS");
-        ui.label(RichText::new("Left-drag : orbit").small().color(p.fg_muted));
-        ui.label(RichText::new("Mid-drag  : pan").small().color(p.fg_muted));
-        ui.label(RichText::new("Scroll    : zoom").small().color(p.fg_muted));
+    fn stat_row(ui: &mut egui::Ui, label: &str, value: &str, p: &Palette) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).small().color(p.fg_muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(value)
+                        .small()
+                        .color(p.fg_primary),
+                );
+            });
+        });
+    }
+
+    // ── Tab: Look (material + display) ──────────────────────────────────────
+
+    fn tab_look(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.theme;
+
+        // Material presets card
+        Self::card(ui, t, Some("MATERIAL PRESET"), |ui| {
+            let presets: &[(&str, f32, f32, &str)] = &[
+                ("Matte",  0.0, 0.85, "Painted / matte plastic"),
+                ("Satin",  0.0, 0.45, "Semi-gloss plastic"),
+                ("Gloss",  0.0, 0.12, "Polished plastic"),
+                ("Metal",  1.0, 0.55, "Brushed metal"),
+                ("Polish", 1.0, 0.08, "Mirror-finish metal"),
+            ];
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for &(name, m, r, tip) in presets {
+                    let active = (self.mat_metallic - m).abs() < 0.01
+                              && (self.mat_roughness - r).abs() < 0.01;
+                    let text = if active {
+                        RichText::new(name).color(p.fg_on_accent).size(12.0).strong()
+                    } else {
+                        RichText::new(name).color(p.fg_secondary).size(12.0)
+                    };
+                    let btn = egui::Button::new(text)
+                        .fill(if active { p.accent } else { p.bg_card_hover })
+                        .stroke(Stroke::NONE)
+                        .rounding(egui::Rounding::same(6.0));
+                    if ui.add(btn).on_hover_text(tip).clicked() {
+                        self.mat_metallic  = m;
+                        self.mat_roughness = r;
+                    }
+                }
+            });
+        });
+
+        // Fine-tune material card
+        Self::card(ui, t, Some("FINE TUNE"), |ui| {
+            ui.add(
+                egui::Slider::new(&mut self.mat_roughness, 0.0..=1.0)
+                    .text("Roughness")
+                    .step_by(0.01)
+                    .fixed_decimals(2)
+                    .clamp_to_range(true),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.mat_metallic, 0.0..=1.0)
+                    .text("Metallic")
+                    .step_by(0.01)
+                    .fixed_decimals(2)
+                    .clamp_to_range(true),
+            );
+            ui.add_space(4.0);
+
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.mat_color_override, "Override color");
+                if self.mat_color_override {
+                    ui.color_edit_button_srgba(&mut self.mat_color);
+                }
+            });
+        });
+
+        // Display options card
+        Self::card(ui, t, Some("DISPLAY"), |ui| {
+            ui.checkbox(&mut self.show_grid, "Show grid");
+
+            let prev_brep = self.brep_preview;
+            ui.checkbox(&mut self.brep_preview, "B-Rep preview")
+                .on_hover_text(
+                    "Show capsule-union geometry (sphere at every joint + cylinder per\n\
+                     segment) — identical to the B-Rep STEP solid.",
+                );
+            if self.brep_preview != prev_brep { self.dirty = true; }
+
+            if ui.checkbox(&mut self.show_travel, "Show travel moves").changed() {
+                self.dirty = true;
+            }
+        });
+    }
+
+    // ── Tab: Model (geometry + transform) ───────────────────────────────────
+
+    fn tab_model(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.theme;
+
+        Self::card(ui, t, Some("FILAMENT TUBE"), |ui| {
+            let rd = ui.add(
+                egui::Slider::new(&mut self.params.diameter, 0.05..=3.0)
+                    .text("Diameter, mm")
+                    .step_by(0.05),
+            );
+            if rd.changed() { self.dirty = true; }
+
+            let mut sides_i32 = self.params.sides as i32;
+            let rs = ui.add(
+                egui::Slider::new(&mut sides_i32, 3..=16).text("Sides"),
+            );
+            if rs.changed() {
+                self.params.sides = sides_i32 as u32;
+                self.dirty = true;
+            }
+
+            if !self.brep_preview {
+                let rm = ui.add(
+                    egui::Slider::new(&mut self.params.miter_limit, 1.0..=5.0)
+                        .text("Corner sharpness")
+                        .step_by(0.1),
+                );
+                if rm.changed() { self.dirty = true; }
+                ui.label(
+                    RichText::new("1 = bevel  ·  5 = sharp miter")
+                        .small()
+                        .color(p.fg_muted),
+                );
+            } else {
+                ui.label(
+                    RichText::new("Corners: spherical joints (B-Rep mode)")
+                        .small()
+                        .color(p.fg_muted),
+                );
+            }
+        });
+
+        let model_loaded = self.parsed_original.is_some();
+        Self::card(ui, t, Some("TRANSFORM"), |ui| {
+            ui.add_enabled_ui(model_loaded, |ui| {
+                let mut any = false;
+                any |= ui.add(
+                    egui::Slider::new(&mut self.transform_rx, -180.0..=180.0)
+                        .text("X").suffix("°").step_by(1.0),
+                ).changed();
+                any |= ui.add(
+                    egui::Slider::new(&mut self.transform_ry, -180.0..=180.0)
+                        .text("Y").suffix("°").step_by(1.0),
+                ).changed();
+                any |= ui.add(
+                    egui::Slider::new(&mut self.transform_rz, -180.0..=180.0)
+                        .text("Z").suffix("°").step_by(1.0),
+                ).changed();
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Quick rotations")
+                        .small()
+                        .color(p.fg_muted),
+                );
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui.small_button("X+90°").clicked() { self.transform_rx = 90.0;  any = true; }
+                    if ui.small_button("X−90°").clicked() { self.transform_rx = -90.0; any = true; }
+                    if ui.small_button("Y+90°").clicked() { self.transform_ry = 90.0;  any = true; }
+                    if ui.small_button("Y−90°").clicked() { self.transform_ry = -90.0; any = true; }
+                    if ui.small_button("Z+90°").clicked() { self.transform_rz = 90.0;  any = true; }
+                    if ui.small_button("Z−90°").clicked() { self.transform_rz = -90.0; any = true; }
+                });
+
+                ui.add_space(8.0);
+                any |= ui.checkbox(&mut self.transform_place_on_bed, "Place on bed (Z min → 0)")
+                    .on_hover_text("Translate so the model's lowest point sits at Z = 0")
+                    .changed();
+
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("XY placement")
+                        .small()
+                        .color(p.fg_muted),
+                );
+                ui.horizontal(|ui| {
+                    any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Corner, "Corner").changed();
+                    any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Center, "Center").changed();
+                    any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Keep,   "Keep").changed();
+                });
+
+                ui.add_space(8.0);
+                if ui.button(RichText::new("Reset transform").small()).clicked() {
+                    self.reset_transform();
+                }
+
+                if any { self.apply_transform(); }
+            });
+        });
+    }
+
+    // ── Tab: Layers ─────────────────────────────────────────────────────────
+
+    fn tab_layers(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.theme;
+
+        if let Some(ref parsed) = self.parsed {
+            let max_l = parsed.layer_count.saturating_sub(1);
+            Self::card(ui, t, Some("LAYER RANGE"), |ui| {
+                let r1 = ui.add(
+                    egui::Slider::new(&mut self.layer_min, 0..=self.layer_max).text("From"),
+                );
+                let r2 = ui.add(
+                    egui::Slider::new(&mut self.layer_max, self.layer_min..=max_l).text("To"),
+                );
+                if r1.changed() || r2.changed() { self.dirty = true; }
+
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("{} / {} layers visible",
+                        self.layer_max - self.layer_min + 1, parsed.layer_count))
+                        .small()
+                        .color(p.fg_muted),
+                );
+            });
+        } else {
+            Self::card(ui, t, None, |ui| {
+                ui.label(
+                    RichText::new("Load a G-code file first.")
+                        .small()
+                        .color(p.fg_muted),
+                );
+            });
+        }
+
+        Self::card(ui, t, Some("SECTION TYPES"), |ui| {
+            const SECTIONS: &[SectionType] = &[
+                SectionType::Perimeter,
+                SectionType::InnerPerimeter,
+                SectionType::Bridge,
+                SectionType::Infill,
+                SectionType::SolidInfill,
+                SectionType::Support,
+                SectionType::Skirt,
+                SectionType::Brim,
+                SectionType::Raft,
+                SectionType::Unknown,
+            ];
+
+            for &sec in SECTIONS {
+                let [r, g, b, _] = section_color(sec);
+                let col = Color32::from_rgb(
+                    (r * 255.0) as u8,
+                    (g * 255.0) as u8,
+                    (b * 255.0) as u8,
+                );
+                ui.horizontal(|ui| {
+                    // Color swatch
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(10.0, 10.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rect, 2.0, col);
+                    if ui.checkbox(
+                        &mut self.section_visible[sec as usize],
+                        RichText::new(sec.label()).color(p.fg_primary),
+                    ).changed() {
+                        self.dirty = true;
+                    }
+                });
+            }
+        });
+    }
+
+    // ── Tab: Export ─────────────────────────────────────────────────────────
+
+    fn tab_export(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.theme;
+
+        Self::card(ui, t, Some("MESH EXPORT"), |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Export STL").clicked() { self.export_stl(); }
+                if ui.button("Export OBJ").clicked() { self.export_obj(); }
+                if ui.button("Export STEP").clicked() { self.export_step(); }
+            });
+            ui.label(
+                RichText::new("Triangle mesh from the live viewport — no CAD topology.")
+                    .small()
+                    .color(p.fg_muted),
+            );
+        });
+
+        Self::card(ui, t, Some("B-REP STEP (CAD)"), |ui| {
+            ui.checkbox(&mut self.brep_fillet_enabled, "Fillet per-path corners")
+                .on_hover_text(
+                    "Round edges of each individual path solid after sweeping."
+                );
+            if self.brep_fillet_enabled {
+                ui.add(
+                    egui::Slider::new(&mut self.brep_fillet_radius, 0.05..=2.0)
+                        .text("Radius, mm")
+                        .step_by(0.05)
+                        .clamp_to_range(true),
+                );
+            }
+
+            ui.add_space(4.0);
+            ui.checkbox(&mut self.brep_solid_fillet_enabled, "Fillet final solid")
+                .on_hover_text(
+                    "Round all edges of the fused solid — proper CAD operation for\n\
+                     scaffold structure corners.",
+                );
+            if self.brep_solid_fillet_enabled {
+                ui.add(
+                    egui::Slider::new(&mut self.brep_solid_fillet_radius, 0.01..=1.0)
+                        .text("Radius, mm")
+                        .step_by(0.01)
+                        .clamp_to_range(true),
+                );
+            }
+
+            ui.add_space(8.0);
+            if let Some(ref exp) = self.brep_export {
+                let pct = exp.progress.load(Ordering::Relaxed) as f32 / 100.0;
+                ui.add(
+                    egui::ProgressBar::new(pct)
+                        .desired_width(f32::INFINITY)
+                        .text(format!("B-Rep export  {}%", (pct * 100.0) as u8))
+                        .animate(true),
+                );
+            } else if Self::primary_button(ui, "Export B-Rep STEP", p).clicked() {
+                self.export_brep_step(ctx);
+            }
+
+            if let Some(ref status) = self.brep_status {
+                ui.add_space(6.0);
+                let col = if status.starts_with('✓') { p.success } else { p.error };
+                ui.label(RichText::new(status).small().color(col));
+            }
+        });
+    }
+
+    // ── Tab: Scaffold ───────────────────────────────────────────────────────
+
+    fn tab_scaffold(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.theme;
+        let sp = &mut self.scaffold_params;
+
+        Self::card(ui, t, Some("STRUCTURE"), |ui| {
+            egui::Grid::new("scaffold_structure_grid")
+                .num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Length, mm").small().color(p.fg_muted));
+                ui.add(egui::DragValue::new(&mut sp.structure_length)
+                    .speed(0.5).range(0.5_f32..=500.0));
+                ui.end_row();
+
+                ui.label(RichText::new("Width, mm").small().color(p.fg_muted));
+                ui.add(egui::DragValue::new(&mut sp.structure_width)
+                    .speed(0.5).range(0.5_f32..=500.0));
+                ui.end_row();
+
+                ui.label(RichText::new("Edge offset, mm").small().color(p.fg_muted));
+                ui.add(egui::DragValue::new(&mut sp.edge_offset)
+                    .speed(0.1).range(0.0_f32..=50.0));
+                ui.end_row();
+            });
+        });
+
+        Self::card(ui, t, Some("FILAMENT"), |ui| {
+            egui::Grid::new("scaffold_filament_grid")
+                .num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Diameter, mm").small().color(p.fg_muted));
+                ui.add(egui::DragValue::new(&mut sp.filament_diameter)
+                    .speed(0.01).range(0.05_f32..=5.0));
+                ui.end_row();
+
+                ui.label(RichText::new("Spacing, mm").small().color(p.fg_muted));
+                ui.add(egui::DragValue::new(&mut sp.filament_spacing)
+                    .speed(0.05).range(0.05_f32..=20.0));
+                ui.end_row();
+            });
+        });
+
+        Self::card(ui, t, Some("LEG LENGTH"), |ui| {
+            ui.checkbox(&mut sp.fit_to_structure, "Fit to structure")
+                .on_hover_text(
+                    "When on, each layer's serpentine legs span the full perpendicular\n\
+                     structure extent.",
+                );
+            let fit = sp.fit_to_structure;
+            ui.add_enabled_ui(!fit, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Length, mm").small().color(p.fg_muted));
+                    ui.add(egui::DragValue::new(&mut sp.u_shape_length)
+                        .speed(0.1).range(0.1_f32..=500.0));
+                });
+            });
+        });
+
+        Self::card(ui, t, Some("LAYERS"), |ui| {
+            egui::Grid::new("scaffold_layers_grid")
+                .num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Count").small().color(p.fg_muted));
+                let mut lc = sp.layer_count as i32;
+                if ui.add(egui::DragValue::new(&mut lc).speed(1).range(1..=500)).changed() {
+                    sp.layer_count = lc as u32;
+                }
+                ui.end_row();
+
+                ui.label(RichText::new("Spacing, mm").small().color(p.fg_muted));
+                ui.add(egui::DragValue::new(&mut sp.layer_spacing)
+                    .speed(0.01).range(0.01_f32..=20.0));
+                ui.end_row();
+            });
+
+            ui.add_space(6.0);
+            ui.checkbox(&mut sp.alternate_layer_rotation, "Alternate orientation (90°)");
+            ui.checkbox(&mut sp.alternate_path_direction, "Alternate direction (180°)");
+            ui.checkbox(&mut sp.extend_leg_ends, "Extend end-caps to edge");
+        });
+
+        // Layout preview
+        let sp_ref = &self.scaffold_params;
+        let summary = compute_layout(sp_ref);
+        Self::card(ui, t, Some("PREVIEW"), |ui| {
+            let hint = |ui: &mut egui::Ui, text: String, ok: bool| {
+                let col = if ok { p.fg_secondary } else { p.warning };
+                ui.label(RichText::new(text).small().color(col));
+            };
+            hint(ui,
+                format!(
+                    "Y-layer:  {} filaments · leg {:.2} mm{}",
+                    summary.y_oriented.u_count,
+                    summary.y_oriented.u_length,
+                    if summary.y_oriented.clean_tile { "  ✓" } else { "  ⚠" },
+                ),
+                summary.y_oriented.clean_tile,
+            );
+            if sp_ref.alternate_layer_rotation {
+                hint(ui,
+                    format!(
+                        "X-layer:  {} filaments · leg {:.2} mm{}",
+                        summary.x_oriented.u_count,
+                        summary.x_oriented.u_length,
+                        if summary.x_oriented.clean_tile { "  ✓" } else { "  ⚠" },
+                    ),
+                    summary.x_oriented.clean_tile,
+                );
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "Bounds: {:.1} × {:.1} × {:.1} mm",
+                    sp_ref.structure_length, sp_ref.structure_width, summary.total_height,
+                ))
+                .small()
+                .color(p.fg_secondary),
+            );
+            if summary.fully_clean {
+                ui.label(RichText::new("Tiles cleanly").small().color(p.success));
+            } else {
+                ui.label(
+                    RichText::new(format!(
+                        "Suggested pitch: {:.3} mm",
+                        summary.suggested_pitch,
+                    ))
+                    .small()
+                    .color(p.warning),
+                );
+            }
+        });
+
+        // Actions
+        Self::card(ui, t, None, |ui| {
+            ui.horizontal(|ui| {
+                if Self::primary_button(ui, "Generate", p).clicked() {
+                    self.apply_scaffold();
+                }
+                if ui.button("Suggest").on_hover_text(
+                    "Snap pitch and spacing to a value that tiles the structure exactly.",
+                ).clicked() {
+                    snap_to_clean_tile(&mut self.scaffold_params);
+                }
+                if ui.button("Reset").clicked() {
+                    self.scaffold_params = PShapeScaffoldParams::default();
+                    self.scaffold_status = None;
+                }
+            });
+
+            if let Some((ok, msg)) = &self.scaffold_status {
+                ui.add_space(6.0);
+                let col = if *ok { p.success } else { p.error };
+                ui.label(RichText::new(msg).small().color(col));
+            }
+        });
     }
 
     // ── Scaffold generator ──────────────────────────────────────────────────
@@ -895,217 +1314,6 @@ impl App {
                 self.scaffold_status = Some((false, format!("✗ {e}")));
             }
         }
-    }
-
-    fn show_scaffold_panel(&mut self, ui: &mut egui::Ui) {
-        let p_col = Palette::for_theme(self.theme);
-        let header = |ui: &mut egui::Ui, label: &str| {
-            ui.add_space(2.0);
-            ui.label(RichText::new(label).small().color(p_col.fg_muted).strong());
-            ui.add_space(2.0);
-        };
-
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Scaffold Generator")
-                .heading()
-                .color(p_col.fg_primary),
-        );
-        ui.label(
-            RichText::new("U-shaped filament lattice")
-                .small()
-                .color(p_col.fg_muted),
-        );
-
-        ui.add_space(6.0);
-        ui.separator();
-
-        let sp = &mut self.scaffold_params;
-
-        header(ui, "STRUCTURE");
-        egui::Grid::new("scaffold_structure_grid")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.label("Length, mm");
-                ui.add(egui::DragValue::new(&mut sp.structure_length)
-                    .speed(0.5).range(0.5_f32..=500.0));
-                ui.end_row();
-
-                ui.label("Width, mm");
-                ui.add(egui::DragValue::new(&mut sp.structure_width)
-                    .speed(0.5).range(0.5_f32..=500.0));
-                ui.end_row();
-
-                ui.label("Edge offset, mm");
-                ui.add(egui::DragValue::new(&mut sp.edge_offset)
-                    .speed(0.1).range(0.0_f32..=50.0));
-                ui.end_row();
-            });
-
-        ui.add_space(6.0);
-        header(ui, "FILAMENT");
-        egui::Grid::new("scaffold_filament_grid")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.label("Diameter, mm");
-                ui.add(egui::DragValue::new(&mut sp.filament_diameter)
-                    .speed(0.01).range(0.05_f32..=5.0));
-                ui.end_row();
-
-                ui.label("Spacing, mm");
-                ui.add(egui::DragValue::new(&mut sp.filament_spacing)
-                    .speed(0.05).range(0.05_f32..=20.0));
-                ui.end_row();
-            });
-
-        ui.add_space(6.0);
-        header(ui, "LEG LENGTH");
-
-        // ── Fit-to-structure: leg length auto = structure extent per orientation
-        ui.checkbox(&mut sp.fit_to_structure, "Fit leg length to structure")
-            .on_hover_text(
-                "When on, each layer's serpentine legs span the full perpendicular\n\
-                 structure extent so the orthogonal layer rests flush on top of its\n\
-                 boundary (no protruding caps).  When off, use the manual value below.",
-            );
-
-        let fit = sp.fit_to_structure;
-        egui::Grid::new("scaffold_leg_grid")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.add_enabled(!fit, egui::Label::new("Length, mm"));
-                ui.add_enabled(
-                    !fit,
-                    egui::DragValue::new(&mut sp.u_shape_length)
-                        .speed(0.1).range(0.1_f32..=500.0),
-                );
-                ui.end_row();
-            });
-
-        ui.add_space(6.0);
-        header(ui, "LAYERS");
-        egui::Grid::new("scaffold_layers_grid")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.label("Layer count");
-                let mut lc = sp.layer_count as i32;
-                if ui.add(egui::DragValue::new(&mut lc)
-                    .speed(1).range(1..=500)).changed()
-                {
-                    sp.layer_count = lc as u32;
-                }
-                ui.end_row();
-
-                ui.label("Layer spacing, mm");
-                ui.add(egui::DragValue::new(&mut sp.layer_spacing)
-                    .speed(0.01).range(0.01_f32..=20.0));
-                ui.end_row();
-            });
-
-        ui.add_space(6.0);
-        ui.checkbox(&mut sp.alternate_layer_rotation, "Alternate layer orientation (90°)");
-        ui.checkbox(&mut sp.alternate_path_direction, "Alternate path direction (180°)");
-        ui.checkbox(&mut sp.extend_leg_ends, "Extend serpentine end-caps to edge")
-            .on_hover_text(
-                "Push the two end points of each layer's snake outward by half a\n\
-                 filament diameter so the round sweep caps sit flush with the\n\
-                 scaffold's outer face (instead of stopping short by half a radius).",
-            );
-
-        // ── Live layout preview ─────────────────────────────────────────────
-        ui.add_space(8.0);
-        header(ui, "LAYOUT PREVIEW");
-        let summary = compute_layout(sp);
-        let warn = Color32::from_rgb(0xFF, 0x9F, 0x0A);
-        let good = Color32::from_rgb(0x34, 0xC7, 0x59);
-        let hint = |ui: &mut egui::Ui, text: String, ok: bool| {
-            let col = if ok { p_col.fg_secondary } else { warn };
-            ui.label(RichText::new(text).small().color(col));
-        };
-        hint(ui,
-            format!(
-                "Y-layer:  {} filaments, leg {:.2} mm, span {:.2}/{:.2} mm{}",
-                summary.y_oriented.u_count,
-                summary.y_oriented.u_length,
-                summary.y_oriented.used_extent,
-                summary.y_oriented.usable_extent,
-                if summary.y_oriented.clean_tile { "  ✓" } else { "  ⚠ overhang" },
-            ),
-            summary.y_oriented.clean_tile,
-        );
-        if sp.alternate_layer_rotation {
-            hint(ui,
-                format!(
-                    "X-layer:  {} filaments, leg {:.2} mm, span {:.2}/{:.2} mm{}",
-                    summary.x_oriented.u_count,
-                    summary.x_oriented.u_length,
-                    summary.x_oriented.used_extent,
-                    summary.x_oriented.usable_extent,
-                    if summary.x_oriented.clean_tile { "  ✓" } else { "  ⚠ overhang" },
-                ),
-                summary.x_oriented.clean_tile,
-            );
-        }
-        ui.label(
-            RichText::new(format!(
-                "Scaffold cube: {:.2} × {:.2} × {:.2} mm",
-                sp.structure_length, sp.structure_width, summary.total_height,
-            ))
-            .small()
-            .color(p_col.fg_secondary),
-        );
-        if summary.fully_clean {
-            ui.label(RichText::new("Tiles cleanly").small().color(good));
-        } else {
-            ui.label(
-                RichText::new(format!(
-                    "Suggested pitch for clean tile: {:.3} mm",
-                    summary.suggested_pitch,
-                ))
-                .small()
-                .color(warn),
-            );
-        }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        ui.horizontal(|ui| {
-            if ui.button(RichText::new("Generate").strong()).clicked() {
-                self.apply_scaffold();
-            }
-            if ui.button("Suggest")
-                .on_hover_text(
-                    "Snap U-shape width and filament spacing to a value that tiles\n\
-                     the structure exactly, and set layer spacing = filament diameter.",
-                )
-                .clicked()
-            {
-                snap_to_clean_tile(&mut self.scaffold_params);
-            }
-            if ui.button("Reset").clicked() {
-                self.scaffold_params = PShapeScaffoldParams::default();
-                self.scaffold_status = None;
-            }
-        });
-
-        ui.add_space(8.0);
-        if let Some((ok, msg)) = &self.scaffold_status {
-            let col = if *ok { good } else { Color32::from_rgb(0xFF, 0x45, 0x3A) };
-            ui.label(RichText::new(msg).small().color(col));
-        }
-
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("After generation, use the toolbar's Export STL / OBJ / STEP / B-Rep STEP buttons.")
-                .small()
-                .color(p_col.fg_muted),
-        );
     }
 
     // ── Orientation gizmo ────────────────────────────────────────────────────
@@ -1356,35 +1564,27 @@ impl eframe::App for App {
 
         let t = self.theme;
 
-        egui::TopBottomPanel::top("toolbar")
-            .frame(theme::toolbar_frame(t))
-            .show(ctx, |ui| { self.show_toolbar(ctx, ui); });
+        // Top app bar — compact: title · view buttons · theme
+        egui::TopBottomPanel::top("topbar")
+            .frame(theme::topbar_frame(t))
+            .show(ctx, |ui| { self.show_topbar(ctx, ui); });
 
-        egui::SidePanel::left("sidebar")
+        // Status bar at the bottom — file stats · render mode · B-Rep status
+        egui::TopBottomPanel::bottom("statusbar")
+            .frame(theme::statusbar_frame(t))
+            .show(ctx, |ui| { self.show_statusbar(ui); });
+
+        // Left inspector — tabbed sidebar with cards
+        egui::SidePanel::left("inspector")
             .frame(theme::sidebar_frame(t))
             .resizable(false)
-            // separator line uses noninteractive.bg_stroke (= our hairline colour)
-            .min_width(270.0)
-            .max_width(300.0)
+            .min_width(340.0)
+            .max_width(340.0)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.show_sidebar(ui);
-                });
+                self.show_inspector(ctx, ui);
             });
 
-        if self.scaffold_open {
-            egui::SidePanel::right("scaffold_panel")
-                .frame(theme::sidebar_frame(t))
-                .resizable(false)
-                .min_width(280.0)
-                .max_width(310.0)
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        self.show_scaffold_panel(ui);
-                    });
-                });
-        }
-
+        // 3D viewport — fills the rest
         egui::CentralPanel::default()
             .frame(theme::viewport_frame(t))
             .show(ctx, |ui| {
