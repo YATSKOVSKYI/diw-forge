@@ -15,6 +15,7 @@
 mod camera;
 mod export;
 mod renderer;
+mod theme;
 
 use std::io::BufWriter;
 use std::sync::atomic::Ordering;
@@ -27,6 +28,7 @@ use gcode_parser::{ParseResult, SectionType};
 use glam::{Mat4, Vec3};
 use mesh_gen::{build_brep_preview_mesh, build_tube_mesh, section_color, TubeParams, Vertex};
 use renderer::{GcodeRenderer, GridRenderer, Uniforms, ViewerCallback};
+use theme::{Palette, Theme};
 
 // ---------------------------------------------------------------------------
 // B-Rep export state (lives while the background thread is running)
@@ -91,6 +93,10 @@ struct App {
     transform_place_on_bed: bool,
     /// After rotation, also center the model in XY (X=0, Y=0 at bbox center).
     transform_center_xy: bool,
+
+    // ── Theme ────────────────────────────────────────────────────────────────
+    /// Active visual theme (light/dark, macOS Tahoe style).
+    theme: Theme,
 }
 
 impl Default for App {
@@ -120,6 +126,7 @@ impl Default for App {
             transform_rz:           0.0,
             transform_place_on_bed: true,
             transform_center_xy:    true,
+            theme:                  Theme::Dark,
         }
     }
 }
@@ -133,7 +140,12 @@ impl App {
             r.callback_resources
                 .insert(GridRenderer::new(&ws.device, ws.target_format, 10.0, 30));
         }
-        Self::default()
+
+        // Install OS font + apply theme before the first frame so nothing flashes.
+        let app = Self::default();
+        theme::install_native_fonts(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx, app.theme);
+        app
     }
 
     // ── File I/O ─────────────────────────────────────────────────────────────
@@ -422,8 +434,9 @@ impl App {
     // ── Top toolbar ──────────────────────────────────────────────────────────
 
     fn show_toolbar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = Palette::for_theme(self.theme);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("View:").small());
+            ui.label(RichText::new("View").small().color(p.fg_muted));
             if ui.small_button("ISO").clicked()    { self.camera.set_iso(); }
             if ui.small_button("Top").clicked()    { self.camera.set_top(); }
             if ui.small_button("Bottom").clicked() { self.camera.set_bottom(); }
@@ -463,7 +476,7 @@ impl App {
 
             ui.separator();
 
-            ui.label(RichText::new("Export:").small());
+            ui.label(RichText::new("Export").small().color(p.fg_muted));
             if ui.small_button("STL").clicked()  { self.export_stl(); }
             if ui.small_button("OBJ").clicked()  { self.export_obj(); }
             if ui.small_button("STEP").clicked() { self.export_step(); }
@@ -508,15 +521,40 @@ impl App {
                     ui.label(RichText::new(status).small().weak());
                 }
             }
+
+            // ── Theme toggle (right-aligned) ─────────────────────────────────
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (glyph, tip) = if self.theme.is_dark() {
+                    ("☀", "Switch to light theme")
+                } else {
+                    ("☾", "Switch to dark theme")
+                };
+                if ui.small_button(glyph).on_hover_text(tip).clicked() {
+                    self.theme = self.theme.toggled();
+                    theme::apply(ctx, self.theme);
+                }
+            });
         });
     }
 
     // ── Sidebar ──────────────────────────────────────────────────────────────
 
     fn show_sidebar(&mut self, ui: &mut egui::Ui) {
+        let p = Palette::for_theme(self.theme);
+        // Local helper for the small, all-caps section headers (Apple HIG style).
+        let section_header = |ui: &mut egui::Ui, label: &str| {
+            ui.label(
+                RichText::new(label)
+                    .small()
+                    .color(p.fg_muted)
+                    .strong(),
+            );
+            ui.add_space(2.0);
+        };
+
         ui.add_space(6.0);
 
-        ui.label(RichText::new("FILE").small().weak());
+        section_header(ui, "FILE");
         if ui.button("  Open G-code…  ").clicked() { self.open_file(); }
 
         if let Some(ref p) = self.parsed {
@@ -532,7 +570,7 @@ impl App {
             ui.separator();
             ui.add_space(6.0);
 
-            ui.label(RichText::new("LAYERS").small().weak());
+            section_header(ui, "LAYERS");
             let max_l = p.layer_count.saturating_sub(1);
             let r1 = ui.add(
                 egui::Slider::new(&mut self.layer_min, 0..=self.layer_max).text("From"),
@@ -547,7 +585,7 @@ impl App {
         ui.separator();
         ui.add_space(6.0);
 
-        ui.label(RichText::new("FILAMENT").small().weak());
+        section_header(ui, "FILAMENT");
 
         let rd = ui.add(
             egui::Slider::new(&mut self.params.diameter, 0.05..=3.0)
@@ -577,7 +615,7 @@ impl App {
         ui.add_space(6.0);
 
         // ── TRANSFORM ────────────────────────────────────────────────────────
-        ui.label(RichText::new("TRANSFORM").small().weak());
+        section_header(ui, "TRANSFORM");
         ui.add_space(2.0);
 
         let model_loaded = self.parsed_original.is_some();
@@ -648,7 +686,7 @@ impl App {
         ui.separator();
         ui.add_space(6.0);
 
-        ui.label(RichText::new("SECTIONS").small().weak());
+        section_header(ui, "SECTIONS");
 
         const SECTIONS: &[SectionType] = &[
             SectionType::Perimeter,
@@ -682,10 +720,10 @@ impl App {
         ui.separator();
         ui.add_space(6.0);
 
-        ui.label(RichText::new("CONTROLS").small().weak());
-        ui.label(RichText::new("Left-drag : orbit").small().weak());
-        ui.label(RichText::new("Mid-drag  : pan").small().weak());
-        ui.label(RichText::new("Scroll    : zoom").small().weak());
+        section_header(ui, "CONTROLS");
+        ui.label(RichText::new("Left-drag : orbit").small().color(p.fg_muted));
+        ui.label(RichText::new("Mid-drag  : pan").small().color(p.fg_muted));
+        ui.label(RichText::new("Scroll    : zoom").small().color(p.fg_muted));
     }
 
     // ── Orientation gizmo ────────────────────────────────────────────────────
@@ -716,8 +754,19 @@ impl App {
 
         let painter = ui.painter_at(rect);
 
-        // Background circle
-        painter.circle_filled(center, RADIUS + 4.0, Color32::from_rgba_unmultiplied(20, 22, 30, 180));
+        // Background circle — theme-aware glassy backplate
+        let plate = if self.theme.is_dark() {
+            Color32::from_rgba_unmultiplied(20, 22, 30, 180)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 200)
+        };
+        let plate_ring = if self.theme.is_dark() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+        } else {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 24)
+        };
+        painter.circle_filled(center, RADIUS + 4.0, plate);
+        painter.circle_stroke(center, RADIUS + 4.0, Stroke::new(1.0, plate_ring));
 
         // Sort axes back-to-front so the closer ones draw on top
         let mut sorted_axes: Vec<_> = axes.iter().map(|(world, col, label, preset)| {
@@ -758,7 +807,8 @@ impl App {
         }
 
         // Center dot
-        painter.circle_filled(center, 3.5, Color32::WHITE);
+        let dot = if self.theme.is_dark() { Color32::WHITE } else { Color32::from_gray(40) };
+        painter.circle_filled(center, 3.5, dot);
 
         // Click detection
         let gizmo_rect = egui::Rect::from_center_size(
@@ -861,6 +911,7 @@ impl App {
         ];
 
         // Paint callback (renders into offscreen, then blits)
+        let clear_color = Palette::for_theme(self.theme).viewport_clear();
         let cb = egui_wgpu::Callback::new_paint_callback(
             rect,
             ViewerCallback {
@@ -868,18 +919,20 @@ impl App {
                 new_mesh:    push_mesh,
                 show_grid:   self.show_grid,
                 viewport_px,
+                clear_color,
             },
         );
         ui.painter().add(cb);
 
         // "No file" hint
         if self.parsed.is_none() {
+            let hint = Palette::for_theme(self.theme).fg_muted;
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "Open a G-code file to start",
                 egui::FontId::proportional(18.0),
-                Color32::from_gray(100),
+                hint,
             );
         }
 
@@ -907,13 +960,17 @@ impl eframe::App for App {
             }
         };
 
+        let t = self.theme;
+
         egui::TopBottomPanel::top("toolbar")
+            .frame(theme::toolbar_frame(t))
             .show(ctx, |ui| { self.show_toolbar(ctx, ui); });
 
         egui::SidePanel::left("sidebar")
+            .frame(theme::sidebar_frame(t))
             .resizable(false)
-            .min_width(210.0)
-            .max_width(230.0)
+            .min_width(220.0)
+            .max_width(240.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.show_sidebar(ui);
@@ -921,7 +978,7 @@ impl eframe::App for App {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(18, 20, 26)))
+            .frame(theme::viewport_frame(t))
             .show(ctx, |ui| {
                 self.show_viewport(ui, push_mesh);
             });

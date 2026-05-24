@@ -31,7 +31,6 @@ use eframe::wgpu::{self, util::DeviceExt};
 use mesh_gen::Vertex;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const BG: wgpu::Color = wgpu::Color { r: 0.0706, g: 0.0784, b: 0.102, a: 1.0 };
 
 // ---------------------------------------------------------------------------
 // Uniform buffer (matches shader.wgsl and grid.wgsl `Uniforms`)
@@ -541,6 +540,8 @@ pub struct ViewerCallback {
     pub show_grid:   bool,
     /// 3-D viewport in physical pixels: [x, y, width, height].
     pub viewport_px: [f32; 4],
+    /// Clear colour for the offscreen pass (linear RGB, alpha = 1).
+    pub clear_color: [f32; 4],
 }
 
 impl egui_wgpu::CallbackTrait for ViewerCallback {
@@ -595,7 +596,12 @@ impl egui_wgpu::CallbackTrait for ViewerCallback {
                     view:           color_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load:  wgpu::LoadOp::Clear(BG),
+                        load:  wgpu::LoadOp::Clear(wgpu::Color {
+                            r: self.clear_color[0] as f64,
+                            g: self.clear_color[1] as f64,
+                            b: self.clear_color[2] as f64,
+                            a: self.clear_color[3] as f64,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
