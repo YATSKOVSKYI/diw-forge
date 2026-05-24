@@ -34,6 +34,20 @@ use scaffold_gen::{
 use theme::{Palette, Theme};
 
 // ---------------------------------------------------------------------------
+// XY placement modes for the Transform panel.
+// ---------------------------------------------------------------------------
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum XyPlacement {
+    /// Don't translate the model in XY.
+    Keep,
+    /// Centre the bounding box at (0, 0).
+    Center,
+    /// Move the bounding-box minimum corner to (0, 0).
+    Corner,
+}
+
+// ---------------------------------------------------------------------------
 // B-Rep export state (lives while the background thread is running)
 // ---------------------------------------------------------------------------
 
@@ -94,8 +108,8 @@ struct App {
     transform_rz: f32,
     /// After rotation, translate so the lowest point sits at Z = 0.
     transform_place_on_bed: bool,
-    /// After rotation, also center the model in XY (X=0, Y=0 at bbox center).
-    transform_center_xy: bool,
+    /// After rotation, control where the model lands in XY.
+    transform_xy: XyPlacement,
 
     // ── Theme ────────────────────────────────────────────────────────────────
     /// Active visual theme (light/dark, macOS Tahoe style).
@@ -136,7 +150,7 @@ impl Default for App {
             transform_ry:           0.0,
             transform_rz:           0.0,
             transform_place_on_bed: true,
-            transform_center_xy:    true,
+            transform_xy:           XyPlacement::Corner,
             theme:                  Theme::Dark,
             scaffold_open:   false,
             scaffold_params: PShapeScaffoldParams::default(),
@@ -236,9 +250,12 @@ impl App {
         if bmin[0] == f32::MAX { bmin = [0.0; 3]; bmax = [0.0; 3]; }
 
         // Translation vector.
-        let tx = if self.transform_center_xy    { -(bmin[0] + bmax[0]) * 0.5 } else { 0.0 };
-        let ty = if self.transform_center_xy    { -(bmin[1] + bmax[1]) * 0.5 } else { 0.0 };
-        let tz = if self.transform_place_on_bed { -bmin[2]                    } else { 0.0 };
+        let (tx, ty) = match self.transform_xy {
+            XyPlacement::Keep   => (0.0, 0.0),
+            XyPlacement::Center => (-(bmin[0] + bmax[0]) * 0.5, -(bmin[1] + bmax[1]) * 0.5),
+            XyPlacement::Corner => (-bmin[0], -bmin[1]),
+        };
+        let tz = if self.transform_place_on_bed { -bmin[2] } else { 0.0 };
 
         let translate = |p: [f32; 3]| -> [f32; 3] {
             [p[0] + tx, p[1] + ty, p[2] + tz]
@@ -272,13 +289,8 @@ impl App {
             center:      new_center,
         };
 
-        // Update camera and layer range.
-        let bmin_v = Vec3::from(bmin);
-        let bmax_v = Vec3::from(bmax);
-        self.camera.fit_to_bounds(bmin_v, bmax_v);
-        self.layer_min = 0;
-        self.layer_max = new_result.layer_count.saturating_sub(1);
-
+        // Keep camera & layer range as-is so live slider updates don't
+        // jump the viewport.  Users who want a fresh fit can hit "Origin".
         self.parsed = Some(new_result);
         self.dirty  = true;
     }
