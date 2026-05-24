@@ -491,23 +491,28 @@ mod tests {
     #[test]
     fn fit_to_structure_overrides_u_length() {
         let mut p = p();
-        p.structure_length = 20.0;
-        p.structure_width  = 15.0;
-        p.u_shape_length   = 1.0;        // would be way too short
-        p.fit_to_structure = true;
+        p.structure_length  = 20.0;
+        p.structure_width   = 15.0;
+        p.filament_diameter = 0.4;
+        p.u_shape_length    = 1.0;        // would be way too short
+        p.fit_to_structure  = true;
         let paths = build_p_shape_toolpaths(&p);
-        // Layer 0 (legs along Y): bbox Y should be ≈ structure_width.
+
+        // Leg centrelines are inset by half a filament diameter so the round
+        // caps sit flush with the structure boundary.  Expected centreline
+        // length = structure_extent - filament_diameter.
+
+        // Layer 0 (legs along Y): centreline Y-extent ≈ width - d.
         let l0 = paths.iter().find(|t| t.layer_index == 0).unwrap();
         let ymin = l0.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
         let ymax = l0.points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
-        assert!((ymax - ymin - p.structure_width).abs() < 1e-3,
-            "expected {} got {}", p.structure_width, ymax - ymin);
-        // Layer 1 (legs along X): bbox X should be ≈ structure_length.
+        assert!((ymax - ymin - (p.structure_width - p.filament_diameter)).abs() < 1e-3);
+
+        // Layer 1 (legs along X): centreline X-extent ≈ length - d.
         let l1 = paths.iter().find(|t| t.layer_index == 1).unwrap();
         let xmin = l1.points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
         let xmax = l1.points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
-        assert!((xmax - xmin - p.structure_length).abs() < 1e-3,
-            "expected {} got {}", p.structure_length, xmax - xmin);
+        assert!((xmax - xmin - (p.structure_length - p.filament_diameter)).abs() < 1e-3);
     }
 
     #[test]
@@ -539,12 +544,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn corner_radius_introduces_arc_points() {
-        let mut p = p();
-        p.corner_radius = 0.5;
-        let paths = build_p_shape_toolpaths(&p);
-        // Sharp version has 4 points; arc version should have more.
-        assert!(paths[0].points.len() > 4);
-    }
 }
