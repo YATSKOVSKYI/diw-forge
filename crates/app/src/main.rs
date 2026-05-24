@@ -858,38 +858,27 @@ impl App {
             });
 
         ui.add_space(6.0);
-        header(ui, "U-SHAPE");
+        header(ui, "LEG LENGTH");
 
-        // ── Fit-to-structure: U-length auto = structure extent per orientation
-        ui.checkbox(&mut sp.fit_to_structure, "Fit U-length to structure")
+        // ── Fit-to-structure: leg length auto = structure extent per orientation
+        ui.checkbox(&mut sp.fit_to_structure, "Fit leg length to structure")
             .on_hover_text(
-                "When on, each layer's U-shape legs span the full perpendicular\n\
-                 structure extent so the orthogonal layer rests cleanly on top\n\
-                 of its edges (no protruding 'ears').\n\
-                 When off, the manual 'Length' value below is used.",
+                "When on, each layer's serpentine legs span the full perpendicular\n\
+                 structure extent so the orthogonal layer rests flush on top of its\n\
+                 boundary (no protruding caps).  When off, use the manual value below.",
             );
 
         let fit = sp.fit_to_structure;
-        egui::Grid::new("scaffold_ushape_grid")
+        egui::Grid::new("scaffold_leg_grid")
             .num_columns(2)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                ui.label("Width, mm");
-                ui.add(egui::DragValue::new(&mut sp.u_shape_width)
-                    .speed(0.1).range(0.1_f32..=200.0));
-                ui.end_row();
-
                 ui.add_enabled(!fit, egui::Label::new("Length, mm"));
                 ui.add_enabled(
                     !fit,
                     egui::DragValue::new(&mut sp.u_shape_length)
                         .speed(0.1).range(0.1_f32..=500.0),
                 );
-                ui.end_row();
-
-                ui.label("Corner radius, mm");
-                ui.add(egui::DragValue::new(&mut sp.corner_radius)
-                    .speed(0.05).range(0.0_f32..=50.0));
                 ui.end_row();
             });
 
@@ -930,7 +919,7 @@ impl App {
         };
         hint(ui,
             format!(
-                "Y-layer:  {} U-shapes, length {:.2} mm, span {:.2}/{:.2} mm{}",
+                "Y-layer:  {} filaments, leg {:.2} mm, span {:.2}/{:.2} mm{}",
                 summary.y_oriented.u_count,
                 summary.y_oriented.u_length,
                 summary.y_oriented.used_extent,
@@ -942,7 +931,7 @@ impl App {
         if sp.alternate_layer_rotation {
             hint(ui,
                 format!(
-                    "X-layer:  {} U-shapes, length {:.2} mm, span {:.2}/{:.2} mm{}",
+                    "X-layer:  {} filaments, leg {:.2} mm, span {:.2}/{:.2} mm{}",
                     summary.x_oriented.u_count,
                     summary.x_oriented.u_length,
                     summary.x_oriented.used_extent,
