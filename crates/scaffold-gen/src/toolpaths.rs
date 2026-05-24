@@ -198,8 +198,11 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         let rotated = p.alternate_layer_rotation && (layer_index & 1 == 1);
         let reverse = p.alternate_path_direction && (layer_index & 1 == 1);
 
-        let pts = build_layer_serpentine(p, rotated, z, reverse);
+        let mut pts = build_layer_serpentine(p, rotated, z, reverse);
         if pts.len() < 2 { continue; }
+        if p.extend_leg_ends {
+            extend_endpoints(&mut pts, p.filament_diameter * 0.5);
+        }
         out.push(Toolpath {
             layer_index,
             path_index: layer_index, // one path per layer
@@ -207,6 +210,41 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         });
     }
     out
+}
+
+/// Push the first and last points of `pts` outward by `delta` along the
+/// direction of the first/last segment respectively.  No-op for polylines
+/// with fewer than two points.
+fn extend_endpoints(pts: &mut Vec<[f32; 3]>, delta: f32) {
+    let n = pts.len();
+    if n < 2 || delta == 0.0 { return; }
+
+    // First endpoint: extend along (p0 - p1) (outward from the start).
+    {
+        let (p0, p1) = (pts[0], pts[1]);
+        let dir = normalize_3([p0[0]-p1[0], p0[1]-p1[1], p0[2]-p1[2]]);
+        pts[0] = [
+            p0[0] + dir[0] * delta,
+            p0[1] + dir[1] * delta,
+            p0[2] + dir[2] * delta,
+        ];
+    }
+    // Last endpoint: extend along (p_last - p_prev) (outward from the end).
+    {
+        let (pl, pp) = (pts[n - 1], pts[n - 2]);
+        let dir = normalize_3([pl[0]-pp[0], pl[1]-pp[1], pl[2]-pp[2]]);
+        pts[n - 1] = [
+            pl[0] + dir[0] * delta,
+            pl[1] + dir[1] * delta,
+            pl[2] + dir[2] * delta,
+        ];
+    }
+}
+
+#[inline]
+fn normalize_3(v: [f32; 3]) -> [f32; 3] {
+    let len = (v[0]*v[0] + v[1]*v[1] + v[2]*v[2]).sqrt();
+    if len < 1e-9 { [0.0, 0.0, 0.0] } else { [v[0]/len, v[1]/len, v[2]/len] }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -400,6 +438,7 @@ mod tests {
             alternate_layer_rotation: true,
             alternate_path_direction: false,
             fit_to_structure: true,
+            extend_leg_ends:  false,
         }
     }
 
@@ -513,6 +552,30 @@ mod tests {
         let xmin = l1.points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
         let xmax = l1.points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
         assert!((xmax - xmin - (p.structure_length - p.filament_diameter)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn extend_leg_ends_pushes_first_and_last_points_by_half_diameter() {
+        let mut p = p();
+        p.layer_count = 1;
+        p.filament_diameter = 0.4;
+        let pts_off = build_p_shape_toolpaths(&p)[0].points.clone();
+
+        p.extend_leg_ends = true;
+        let pts_on = build_p_shape_toolpaths(&p)[0].points.clone();
+
+        // Same number of points; first/last shifted by half_d.
+        assert_eq!(pts_off.len(), pts_on.len());
+        let half_d = p.filament_diameter * 0.5;
+        let d_first = (pts_off[0][1] - pts_on[0][1]).abs();
+        let d_last  = (pts_off[pts_off.len()-1][1] - pts_on[pts_on.len()-1][1]).abs();
+        assert!((d_first - half_d).abs() < 1e-4, "got {d_first}");
+        assert!((d_last  - half_d).abs() < 1e-4, "got {d_last}");
+        // Interior points (not the two endpoints) are unchanged.
+        for i in 1..pts_off.len()-1 {
+            assert!((pts_off[i][1] - pts_on[i][1]).abs() < 1e-4);
+            assert!((pts_off[i][0] - pts_on[i][0]).abs() < 1e-4);
+        }
     }
 
     #[test]

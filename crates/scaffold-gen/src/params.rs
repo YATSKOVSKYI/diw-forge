@@ -46,6 +46,12 @@ pub struct PShapeScaffoldParams {
     /// This is the right behaviour for "cube" scaffolds where filaments of
     /// one layer must reach the edge that the orthogonal layer is anchored on.
     pub fit_to_structure: bool,
+
+    /// When `true`, push the two end-caps (start and end of each layer's
+    /// serpentine polyline) outward by `filament_diameter / 2`.  This makes
+    /// the round sweep caps protrude flush with the scaffold's outer face
+    /// instead of being recessed by half a filament radius.
+    pub extend_leg_ends: bool,
 }
 
 impl Default for PShapeScaffoldParams {
@@ -64,6 +70,7 @@ impl Default for PShapeScaffoldParams {
             alternate_layer_rotation: true,
             alternate_path_direction: false,
             fit_to_structure: true,
+            extend_leg_ends:  false,
         }
     }
 }
