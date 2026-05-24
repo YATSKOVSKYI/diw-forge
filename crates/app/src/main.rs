@@ -93,11 +93,17 @@ struct App {
     /// Message from the last completed export (shown in toolbar).
     brep_status: Option<String>,
 
-    // ── B-Rep corner fillet ───────────────────────────────────────────────────
-    /// Enable corner fillets in the B-Rep sweep spine.
+    // ── B-Rep per-path edge fillet ───────────────────────────────────────────
+    /// Apply BRepFilletAPI_MakeFillet to each path solid after sweeping.
     brep_fillet_enabled: bool,
-    /// Fillet radius in mm (used when brep_fillet_enabled = true).
+    /// Per-path fillet radius in mm.
     brep_fillet_radius: f64,
+
+    // ── B-Rep post-fuse solid edge fillet ────────────────────────────────────
+    /// Apply BRepFilletAPI_MakeFillet to the final assembled solid after fuse.
+    brep_solid_fillet_enabled: bool,
+    /// Post-fuse fillet radius in mm.
+    brep_solid_fillet_radius: f64,
 
     // ── Model transform ───────────────────────────────────────────────────────
     /// Rotation around X axis (degrees). Applied around the model's bbox center.
@@ -144,8 +150,10 @@ impl Default for App {
             brep_preview:    false,
             brep_export:          None,
             brep_status:          None,
-            brep_fillet_enabled:  false,
-            brep_fillet_radius:   0.2,
+            brep_fillet_enabled:        false,
+            brep_fillet_radius:         0.2,
+            brep_solid_fillet_enabled:  false,
+            brep_solid_fillet_radius:   0.1,
             transform_rx:           0.0,
             transform_ry:           0.0,
             transform_rz:           0.0,
@@ -364,10 +372,11 @@ impl App {
         else { return; };
 
         let params = brep::BrepParams {
-            radius:         (self.params.diameter as f64) / 2.0,
-            simplify_eps:   0.0,
-            fuse_mode:      brep::BrepFuseMode::PerPath,
-            fillet_radius:  if self.brep_fillet_enabled { self.brep_fillet_radius } else { 0.0 },
+            radius:               (self.params.diameter as f64) / 2.0,
+            simplify_eps:         0.0,
+            fuse_mode:            brep::BrepFuseMode::PerPath,
+            fillet_radius:        if self.brep_fillet_enabled { self.brep_fillet_radius } else { 0.0 },
+            solid_fillet_radius:  if self.brep_solid_fillet_enabled { self.brep_solid_fillet_radius } else { 0.0 },
             ..brep::BrepParams::default()
         };
 
@@ -512,13 +521,12 @@ impl App {
             if ui.small_button("OBJ").clicked()  { self.export_obj(); }
             if ui.small_button("STEP").clicked() { self.export_step(); }
 
-            // ── B-Rep corner fillet toggle + radius ──────────────────────────
+            // ── B-Rep per-path edge fillet ───────────────────────────────────
             ui.separator();
             ui.checkbox(&mut self.brep_fillet_enabled, "Fillet corners")
                 .on_hover_text(
-                    "Insert circular arc fillets at every corner of the sweep spine.\n\
-                     Replaces sharp miter joints with smooth rounded transitions.\n\
-                     Radius must be smaller than half the shortest path segment."
+                    "Round edges of each individual path solid after sweeping.\n\
+                     Uses BRepFilletAPI_MakeFillet on each swept tube separately."
                 );
             if self.brep_fillet_enabled {
                 ui.add(
@@ -527,7 +535,24 @@ impl App {
                         .step_by(0.05)
                         .clamp_to_range(true),
                 )
-                .on_hover_text("Corner fillet radius in mm");
+                .on_hover_text("Per-path fillet radius in mm");
+            }
+
+            // ── B-Rep post-fuse solid edge fillet ────────────────────────────
+            ui.checkbox(&mut self.brep_solid_fillet_enabled, "Solid fillet")
+                .on_hover_text(
+                    "Round all edges of the final assembled solid after fusing.\n\
+                     BRepFilletAPI_MakeFillet applied post-fuse — the correct CAD\n\
+                     operation for rounding scaffold structure corners."
+                );
+            if self.brep_solid_fillet_enabled {
+                ui.add(
+                    egui::Slider::new(&mut self.brep_solid_fillet_radius, 0.01..=1.0)
+                        .text("R (mm)")
+                        .step_by(0.01)
+                        .clamp_to_range(true),
+                )
+                .on_hover_text("Post-fuse solid fillet radius in mm");
             }
             ui.separator();
 
@@ -651,58 +676,68 @@ impl App {
 
         let model_loaded = self.parsed_original.is_some();
 
-        // Rotation sliders
+        // Rotation sliders — every change reapplies the transform live.
         ui.add_enabled_ui(model_loaded, |ui| {
             ui.label(RichText::new("Rotate (°)").small());
 
-            let rx = ui.add(
+            let mut any = false;
+            any |= ui.add(
                 egui::Slider::new(&mut self.transform_rx, -180.0..=180.0)
                     .text("X").suffix("°").step_by(1.0),
-            );
-            let ry = ui.add(
+            ).changed();
+            any |= ui.add(
                 egui::Slider::new(&mut self.transform_ry, -180.0..=180.0)
                     .text("Y").suffix("°").step_by(1.0),
-            );
-            let rz = ui.add(
+            ).changed();
+            any |= ui.add(
                 egui::Slider::new(&mut self.transform_rz, -180.0..=180.0)
                     .text("Z").suffix("°").step_by(1.0),
-            );
-            let _ = (rx, ry, rz); // sliders update state in-place, no dirty needed until Apply
+            ).changed();
 
-            // Quick-preset buttons — two rows
+            // Quick-preset buttons — clicking jumps the angle AND reapplies.
             ui.add_space(2.0);
             ui.label(RichText::new("Quick presets:").small().weak());
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("X +90°").clicked() { self.transform_rx = 90.0; }
-                if ui.small_button("X -90°").clicked() { self.transform_rx = -90.0; }
-                if ui.small_button("X 180°").clicked() { self.transform_rx = 180.0; }
+                if ui.small_button("X +90°").clicked() { self.transform_rx = 90.0;  any = true; }
+                if ui.small_button("X -90°").clicked() { self.transform_rx = -90.0; any = true; }
+                if ui.small_button("X 180°").clicked() { self.transform_rx = 180.0; any = true; }
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Y +90°").clicked() { self.transform_ry = 90.0; }
-                if ui.small_button("Y -90°").clicked() { self.transform_ry = -90.0; }
-                if ui.small_button("Y 180°").clicked() { self.transform_ry = 180.0; }
+                if ui.small_button("Y +90°").clicked() { self.transform_ry = 90.0;  any = true; }
+                if ui.small_button("Y -90°").clicked() { self.transform_ry = -90.0; any = true; }
+                if ui.small_button("Y 180°").clicked() { self.transform_ry = 180.0; any = true; }
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Z +90°").clicked() { self.transform_rz = 90.0; }
-                if ui.small_button("Z -90°").clicked() { self.transform_rz = -90.0; }
-                if ui.small_button("Z 180°").clicked() { self.transform_rz = 180.0; }
+                if ui.small_button("Z +90°").clicked() { self.transform_rz = 90.0;  any = true; }
+                if ui.small_button("Z -90°").clicked() { self.transform_rz = -90.0; any = true; }
+                if ui.small_button("Z 180°").clicked() { self.transform_rz = 180.0; any = true; }
             });
 
             ui.add_space(4.0);
-            ui.checkbox(&mut self.transform_place_on_bed, "Place on bed (Z min → 0)")
-                .on_hover_text("After rotation, translate the model so its lowest point is at Z = 0");
-            ui.checkbox(&mut self.transform_center_xy, "Center on XY")
-                .on_hover_text("Center the model in the XY plane (X = 0, Y = 0 at bounding-box center)");
+            any |= ui.checkbox(&mut self.transform_place_on_bed, "Place on bed (Z min → 0)")
+                .on_hover_text("Translate so the model's lowest point sits at Z = 0")
+                .changed();
 
-            ui.add_space(4.0);
+            ui.add_space(2.0);
+            ui.label(RichText::new("XY placement:").small());
             ui.horizontal(|ui| {
-                if ui.button("Apply").clicked() {
-                    self.apply_transform();
-                }
-                if ui.button("Reset").clicked() {
-                    self.reset_transform();
-                }
+                any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Corner, "Corner")
+                    .on_hover_text("Move the bounding-box minimum corner to (0, 0)")
+                    .changed();
+                any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Center, "Center")
+                    .on_hover_text("Centre the bounding box at (0, 0)")
+                    .changed();
+                any |= ui.radio_value(&mut self.transform_xy, XyPlacement::Keep, "Keep")
+                    .on_hover_text("Don't translate in XY")
+                    .changed();
             });
+
+            ui.add_space(4.0);
+            if ui.button("Reset").clicked() {
+                self.reset_transform();
+            }
+
+            if any { self.apply_transform(); }
         });
 
         ui.add_space(10.0);
@@ -918,6 +953,12 @@ impl App {
         ui.add_space(6.0);
         ui.checkbox(&mut sp.alternate_layer_rotation, "Alternate layer orientation (90°)");
         ui.checkbox(&mut sp.alternate_path_direction, "Alternate path direction (180°)");
+        ui.checkbox(&mut sp.extend_leg_ends, "Extend serpentine end-caps to edge")
+            .on_hover_text(
+                "Push the two end points of each layer's snake outward by half a\n\
+                 filament diameter so the round sweep caps sit flush with the\n\
+                 scaffold's outer face (instead of stopping short by half a radius).",
+            );
 
         // ── Live layout preview ─────────────────────────────────────────────
         ui.add_space(8.0);

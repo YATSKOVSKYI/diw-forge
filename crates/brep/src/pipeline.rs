@@ -64,10 +64,14 @@ pub struct BrepParams {
     pub fuzzy_tolerance: f64,
     /// Experimental: try MakePipeShell before capsule-union fallback.
     pub use_pipe_shell: bool,
-    /// Corner fillet radius (mm). 0.0 = sharp miter (no fillet).
-    /// When > 0, circular arc edges replace C0 kinks in the sweep spine,
-    /// producing smooth rounded corners with the given radius.
+    /// Per-path edge fillet radius (mm). 0.0 = no fillet.
+    /// Applied to each individual path solid after sweeping (before fuse).
     pub fillet_radius: f64,
+    /// Post-fuse solid edge fillet radius (mm). 0.0 = no fillet.
+    /// Applied to each assembled group solid after fuse + heal.
+    /// Rounds all edges of the final structure — the correct operation for
+    /// rounding scaffold corners after the full geometry is assembled.
+    pub solid_fillet_radius: f64,
 }
 
 impl Default for BrepParams {
@@ -75,12 +79,13 @@ impl Default for BrepParams {
         let radius = 0.2_f64;
         Self {
             radius,
-            simplify_eps:    0.0,
-            max_segments:    0,      // 0 = no limit — export full model
-            fuse_mode:       BrepFuseMode::PerPath,
-            fuzzy_tolerance: 0.002,  // 2× old default; gives 5× margin over junction_delta
-            use_pipe_shell:  false,
-            fillet_radius:   0.0,    // sharp miter by default
+            simplify_eps:       0.0,
+            max_segments:       0,      // 0 = no limit — export full model
+            fuse_mode:          BrepFuseMode::PerPath,
+            fuzzy_tolerance:    0.002,
+            use_pipe_shell:     false,
+            fillet_radius:      0.0,
+            solid_fillet_radius: 0.0,
         }
     }
 }
@@ -122,17 +127,18 @@ pub fn write_brep_step(
 
     let r = params.radius;
     let c_params = OcctParams {
-        radius:          r,
-        junction_delta:  (0.05 * r).min(0.02),
-        fuzzy_tolerance: params.fuzzy_tolerance,
-        fuse_mode:       match params.fuse_mode {
+        radius:               r,
+        junction_delta:       (0.05 * r).min(0.02),
+        fuzzy_tolerance:      params.fuzzy_tolerance,
+        fuse_mode:            match params.fuse_mode {
             BrepFuseMode::PerPath    => FuseMode::PerPath,
             BrepFuseMode::PerLayer   => FuseMode::PerLayer,
             BrepFuseMode::WholeModel => FuseMode::WholeModel,
         },
-        use_pipe_shell:  params.use_pipe_shell,
-        max_segments:    0, // cap already applied above
-        fillet_radius:   params.fillet_radius,
+        use_pipe_shell:       params.use_pipe_shell,
+        max_segments:         0,
+        fillet_radius:        params.fillet_radius,
+        solid_fillet_radius:  params.solid_fillet_radius,
     };
 
     progress.store(5, Ordering::Relaxed);

@@ -50,10 +50,15 @@ typedef struct OcctParams {
     ///  <0 → RightCorner only, no fallback (strictest — skip path if miter fails)
     int32_t use_pipe_shell;
     int32_t max_segments;     ///< 0 = no limit (applied on Rust side before this call)
-    /// Corner fillet radius (mm).  0 = sharp miter (no fillet).
-    /// When > 0, circular arc edges are inserted at every corner of the spine
-    /// wire before sweeping, replacing the C0 kink with a tangent-continuous arc.
+    /// Per-path corner fillet radius (mm).  0 = sharp miter (no fillet).
+    /// Applied to each individual path solid immediately after sweeping
+    /// (Phase 1), before any cross-body fuse.
     double  fillet_radius;
+    /// Post-fuse solid edge fillet radius (mm).  0 = no fillet.
+    /// Applied to each assembled group solid after fuse + heal (Phase 2).
+    /// Rounds all edges of the final structure — the correct CAD operation
+    /// for rounding scaffold corners after the full geometry is built.
+    double  solid_fillet_radius;
 } OcctParams;
 
 typedef struct OcctDiagnostics {
