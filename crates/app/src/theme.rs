@@ -237,7 +237,7 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
     style.spacing.menu_margin        = Margin::same(6.0);
     style.spacing.window_margin      = Margin::same(12.0);
     style.spacing.indent             = 18.0;
-    style.spacing.slider_width       = 130.0;
+    style.spacing.slider_width       = 100.0;
     style.spacing.combo_width        = 130.0;
     style.spacing.icon_width         = 16.0;
     style.spacing.icon_spacing       = 6.0;
@@ -325,18 +325,19 @@ pub fn install_native_fonts(ctx: &egui::Context) {
 
 pub fn toolbar_frame(theme: Theme) -> egui::Frame {
     let p = Palette::for_theme(theme);
+    // No outer stroke — it creates a hairline artefact on the separator boundary.
     egui::Frame::none()
         .fill(p.bg_toolbar)
-        .inner_margin(Margin::symmetric(12.0, 8.0))
-        .stroke(Stroke::new(1.0, p.hairline))
+        .inner_margin(Margin::symmetric(10.0, 7.0))
 }
 
 pub fn sidebar_frame(theme: Theme) -> egui::Frame {
     let p = Palette::for_theme(theme);
+    // No outer stroke — the SidePanel draws its own 1-px separator line using
+    // noninteractive.bg_stroke, which is already set to our hairline colour.
     egui::Frame::none()
         .fill(p.bg_sidebar)
-        .inner_margin(Margin::symmetric(14.0, 10.0))
-        .stroke(Stroke::new(1.0, p.hairline))
+        .inner_margin(Margin::symmetric(10.0, 8.0))
 }
 
 pub fn viewport_frame(theme: Theme) -> egui::Frame {
