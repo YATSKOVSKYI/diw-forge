@@ -1223,8 +1223,11 @@ impl App {
             view_proj:  vp,
             camera_pos: self.camera.eye().to_array(),
             _pad0:      0.0,
-            light_dir:  [-0.45_f32, -0.80, -0.40],
+            // Key light from upper-right-front — normalize([0.3, 0.9, 0.6])
+            light_dir:  [0.267_f32, 0.802, 0.534],
             _pad1:      0.0,
+            bg_top:    Palette::to_linear(Palette::for_theme(self.theme).bg_grad_top),
+            bg_bottom: Palette::to_linear(Palette::for_theme(self.theme).bg_grad_bottom),
         };
 
         // Physical-pixel viewport for the wgpu render pass
@@ -1237,7 +1240,6 @@ impl App {
         ];
 
         // Paint callback (renders into offscreen, then blits)
-        let clear_color = Palette::for_theme(self.theme).viewport_clear();
         let cb = egui_wgpu::Callback::new_paint_callback(
             rect,
             ViewerCallback {
@@ -1245,7 +1247,6 @@ impl App {
                 new_mesh:    push_mesh,
                 show_grid:   self.show_grid,
                 viewport_px,
-                clear_color,
             },
         );
         ui.painter().add(cb);

@@ -66,10 +66,15 @@
 // Topology
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Wire.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopAbs_ShapeEnum.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <BRep_Tool.hxx>
 
 // STEP export
 #include <STEPControl_Writer.hxx>
@@ -427,26 +432,67 @@ static TopoDS_Shape apply_edge_fillet(const TopoDS_Shape& solid, double R)
 {
     if (R <= 0.0 || solid.IsNull()) return solid;
     try {
-        BRepFilletAPI_MakeFillet mk(solid);
-        for (TopExp_Explorer ex(solid, TopAbs_EDGE); ex.More(); ex.Next())
-            mk.Add(R, TopoDS::Edge(ex.Current()));
+        // BRepFilletAPI_MakeFillet requires that every added edge be shared by
+        // exactly 2 DISTINCT faces.  Cylindrical swept solids contain "seam"
+        // edges — where the periodic parametric surface wraps onto itself —
+        // that have only 1 adjacent face.  Adding a seam edge causes the entire
+        // fillet operation to fail with IsDone()=false.
+        //
+        // Build an edge→faces map so we can filter before adding.
+        TopoDS_Shape target = heal_shape(solid);   // UnifySameDomain first
+        if (target.IsNull()) target = solid;
+
+        TopTools_IndexedDataMapOfShapeListOfShape edge_face_map;
+        TopExp::MapShapesAndAncestors(
+            target, TopAbs_EDGE, TopAbs_FACE, edge_face_map);
+
+        BRepFilletAPI_MakeFillet mk(target);
+        int added = 0;
+        for (int i = 1; i <= edge_face_map.Extent(); ++i) {
+            const TopoDS_Edge& e =
+                TopoDS::Edge(edge_face_map.FindKey(i));
+
+            // Skip degenerate edges (collapsed geometry at cone apex, etc.)
+            if (BRep_Tool::Degenerated(e)) continue;
+
+            // Seam / boundary edges: must have exactly 2 adjacent faces.
+            const TopTools_ListOfShape& faces = edge_face_map(i);
+            if (faces.Extent() != 2) continue;
+
+            // Seam on a periodic surface: both face slots hold the same face.
+            if (faces.First().IsSame(faces.Last())) continue;
+
+            mk.Add(R, e);
+            ++added;
+        }
+
+        if (added == 0) {
+            std::fprintf(stderr,
+                "[occt-bridge] edge fillet: no valid edges found "
+                "(R=%.3f) — keeping original\n", R);
+            return solid;
+        }
+
+        std::fprintf(stderr,
+            "[occt-bridge] edge fillet: attempting %d edges (R=%.3f)\n",
+            added, R);
         mk.Build();
 
         if (!mk.IsDone() || mk.Shape().IsNull()) {
             std::fprintf(stderr,
-                "[occt-bridge] edge fillet: Build not done (R=%.3f) — keeping original\n", R);
+                "[occt-bridge] edge fillet: Build not done "
+                "(R=%.3f) — keeping original\n", R);
             return solid;
         }
 
-        // Validate: BRepFilletAPI_MakeFillet can return IsDone=true but produce
-        // degenerate topology (self-intersecting faces, open shells) that breaks
-        // STEP export and CAD import.  Always check before accepting the result.
+        // BRepFilletAPI_MakeFillet can return IsDone=true but produce
+        // degenerate topology.  Always validate before accepting.
         {
             BRepCheck_Analyzer chk(mk.Shape(), Standard_False);
             if (!chk.IsValid()) {
                 std::fprintf(stderr,
                     "[occt-bridge] edge fillet: result invalid (R=%.3f) "
-                    "— keeping original solid\n", R);
+                    "— keeping original\n", R);
                 return solid;
             }
         }
@@ -1014,6 +1060,8 @@ int32_t occt_export_shapes_step(
         if (fuse_mode == 0 /*per_path*/) {
             if (solid_fillet > 0.0) {
                 for (const auto& s : solids) {
+                    // heal_shape is called inside apply_edge_fillet already,
+                    // but push the healed result even if fillet fails.
                     TopoDS_Shape f = apply_edge_fillet(s, solid_fillet);
                     final_solids.push_back(f);
                 }
