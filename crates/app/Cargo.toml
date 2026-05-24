@@ -14,7 +14,8 @@ eframe = { version = "0.28", features = ["wgpu"] }
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.27"
 rfd  = "0.14"    # native file-open dialog
-gcode-parser = { path = "../gcode-parser" }
-mesh-gen     = { path = "../mesh-gen" }
-brep         = { path = "../brep" }
+gcode-parser  = { path = "../gcode-parser" }
+mesh-gen      = { path = "../mesh-gen" }
+brep          = { path = "../brep" }
+scaffold-gen  = { path = "../scaffold-gen" }
 env_logger    = "0.11"

@@ -28,6 +28,9 @@ use gcode_parser::{ParseResult, SectionType};
 use glam::{Mat4, Vec3};
 use mesh_gen::{build_brep_preview_mesh, build_tube_mesh, section_color, TubeParams, Vertex};
 use renderer::{GcodeRenderer, GridRenderer, Uniforms, ViewerCallback};
+use scaffold_gen::{
+    compute_layout, generate_p_shape_scaffold, snap_to_clean_tile, PShapeScaffoldParams,
+};
 use theme::{Palette, Theme};
 
 // ---------------------------------------------------------------------------
@@ -97,6 +100,14 @@ struct App {
     // ── Theme ────────────────────────────────────────────────────────────────
     /// Active visual theme (light/dark, macOS Tahoe style).
     theme: Theme,
+
+    // ── Scaffold generator ──────────────────────────────────────────────────
+    /// Whether the right-side Scaffold panel is open.
+    scaffold_open:   bool,
+    /// Live-edited parameters for the next Generate click.
+    scaffold_params: PShapeScaffoldParams,
+    /// Last generation message (success summary or validation error).
+    scaffold_status: Option<(bool, String)>,
 }
 
 impl Default for App {
@@ -127,6 +138,9 @@ impl Default for App {
             transform_place_on_bed: true,
             transform_center_xy:    true,
             theme:                  Theme::Dark,
+            scaffold_open:   false,
+            scaffold_params: PShapeScaffoldParams::default(),
+            scaffold_status: None,
         }
     }
 }
@@ -460,6 +474,11 @@ impl App {
             }
 
             ui.separator();
+            // Scaffold generator toggle — opens the right side panel.
+            ui.toggle_value(&mut self.scaffold_open, "⚙ Scaffold")
+                .on_hover_text("Generate a parametric U-shape filament scaffold");
+
+            ui.separator();
             ui.checkbox(&mut self.show_grid, "Grid");
 
             // B-Rep preview toggle — switches mesh generation to capsule-union
@@ -726,6 +745,271 @@ impl App {
         ui.label(RichText::new("Scroll    : zoom").small().color(p.fg_muted));
     }
 
+    // ── Scaffold generator ──────────────────────────────────────────────────
+
+    /// Run the generator with the current params; on success replace `parsed`
+    /// (and `parsed_original`) so the entire existing pipeline — preview,
+    /// transform, STL / OBJ / STEP / B-Rep STEP export — works on the result
+    /// without further code changes.
+    fn apply_scaffold(&mut self) {
+        match generate_p_shape_scaffold(&self.scaffold_params) {
+            Ok(result) => {
+                let bmin = Vec3::from(result.bounds_min);
+                let bmax = Vec3::from(result.bounds_max);
+                self.camera = Camera::new(
+                    Vec3::from(result.center),
+                    bmax.distance(bmin) * 1.5,
+                );
+                self.layer_min = 0;
+                self.layer_max = result.layer_count.saturating_sub(1);
+
+                // Mirror filament diameter into the sweep params so the
+                // viewport mesh and the B-Rep export reflect what the user
+                // specified in the Scaffold panel.
+                self.params.diameter = self.scaffold_params.filament_diameter;
+
+                let segs = result.segments.len();
+                self.scaffold_status = Some((
+                    true,
+                    format!(
+                        "✓ {} segments, {} layers",
+                        segs, result.layer_count,
+                    ),
+                ));
+
+                self.parsed_original = Some(result.clone());
+                self.parsed          = Some(result);
+
+                // Reset transform angles — the scaffold is already in its
+                // intended pose.
+                self.transform_rx = 0.0;
+                self.transform_ry = 0.0;
+                self.transform_rz = 0.0;
+
+                self.dirty = true;
+            }
+            Err(e) => {
+                self.scaffold_status = Some((false, format!("✗ {e}")));
+            }
+        }
+    }
+
+    fn show_scaffold_panel(&mut self, ui: &mut egui::Ui) {
+        let p_col = Palette::for_theme(self.theme);
+        let header = |ui: &mut egui::Ui, label: &str| {
+            ui.add_space(2.0);
+            ui.label(RichText::new(label).small().color(p_col.fg_muted).strong());
+            ui.add_space(2.0);
+        };
+
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Scaffold Generator")
+                .heading()
+                .color(p_col.fg_primary),
+        );
+        ui.label(
+            RichText::new("U-shaped filament lattice")
+                .small()
+                .color(p_col.fg_muted),
+        );
+
+        ui.add_space(6.0);
+        ui.separator();
+
+        let sp = &mut self.scaffold_params;
+
+        header(ui, "STRUCTURE");
+        egui::Grid::new("scaffold_structure_grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Length, mm");
+                ui.add(egui::DragValue::new(&mut sp.structure_length)
+                    .speed(0.5).range(0.5_f32..=500.0));
+                ui.end_row();
+
+                ui.label("Width, mm");
+                ui.add(egui::DragValue::new(&mut sp.structure_width)
+                    .speed(0.5).range(0.5_f32..=500.0));
+                ui.end_row();
+
+                ui.label("Edge offset, mm");
+                ui.add(egui::DragValue::new(&mut sp.edge_offset)
+                    .speed(0.1).range(0.0_f32..=50.0));
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        header(ui, "FILAMENT");
+        egui::Grid::new("scaffold_filament_grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Diameter, mm");
+                ui.add(egui::DragValue::new(&mut sp.filament_diameter)
+                    .speed(0.01).range(0.05_f32..=5.0));
+                ui.end_row();
+
+                ui.label("Spacing, mm");
+                ui.add(egui::DragValue::new(&mut sp.filament_spacing)
+                    .speed(0.05).range(0.05_f32..=20.0));
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        header(ui, "U-SHAPE");
+
+        // ── Fit-to-structure: U-length auto = structure extent per orientation
+        ui.checkbox(&mut sp.fit_to_structure, "Fit U-length to structure")
+            .on_hover_text(
+                "When on, each layer's U-shape legs span the full perpendicular\n\
+                 structure extent so the orthogonal layer rests cleanly on top\n\
+                 of its edges (no protruding 'ears').\n\
+                 When off, the manual 'Length' value below is used.",
+            );
+
+        let fit = sp.fit_to_structure;
+        egui::Grid::new("scaffold_ushape_grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Width, mm");
+                ui.add(egui::DragValue::new(&mut sp.u_shape_width)
+                    .speed(0.1).range(0.1_f32..=200.0));
+                ui.end_row();
+
+                ui.add_enabled(!fit, egui::Label::new("Length, mm"));
+                ui.add_enabled(
+                    !fit,
+                    egui::DragValue::new(&mut sp.u_shape_length)
+                        .speed(0.1).range(0.1_f32..=500.0),
+                );
+                ui.end_row();
+
+                ui.label("Corner radius, mm");
+                ui.add(egui::DragValue::new(&mut sp.corner_radius)
+                    .speed(0.05).range(0.0_f32..=50.0));
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        header(ui, "LAYERS");
+        egui::Grid::new("scaffold_layers_grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Layer count");
+                let mut lc = sp.layer_count as i32;
+                if ui.add(egui::DragValue::new(&mut lc)
+                    .speed(1).range(1..=500)).changed()
+                {
+                    sp.layer_count = lc as u32;
+                }
+                ui.end_row();
+
+                ui.label("Layer spacing, mm");
+                ui.add(egui::DragValue::new(&mut sp.layer_spacing)
+                    .speed(0.01).range(0.01_f32..=20.0));
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        ui.checkbox(&mut sp.alternate_layer_rotation, "Alternate layer orientation (90°)");
+        ui.checkbox(&mut sp.alternate_path_direction, "Alternate path direction (180°)");
+
+        // ── Live layout preview ─────────────────────────────────────────────
+        ui.add_space(8.0);
+        header(ui, "LAYOUT PREVIEW");
+        let summary = compute_layout(sp);
+        let warn = Color32::from_rgb(0xFF, 0x9F, 0x0A);
+        let good = Color32::from_rgb(0x34, 0xC7, 0x59);
+        let hint = |ui: &mut egui::Ui, text: String, ok: bool| {
+            let col = if ok { p_col.fg_secondary } else { warn };
+            ui.label(RichText::new(text).small().color(col));
+        };
+        hint(ui,
+            format!(
+                "Y-layer:  {} U-shapes, length {:.2} mm, span {:.2}/{:.2} mm{}",
+                summary.y_oriented.u_count,
+                summary.y_oriented.u_length,
+                summary.y_oriented.used_extent,
+                summary.y_oriented.usable_extent,
+                if summary.y_oriented.clean_tile { "  ✓" } else { "  ⚠ overhang" },
+            ),
+            summary.y_oriented.clean_tile,
+        );
+        if sp.alternate_layer_rotation {
+            hint(ui,
+                format!(
+                    "X-layer:  {} U-shapes, length {:.2} mm, span {:.2}/{:.2} mm{}",
+                    summary.x_oriented.u_count,
+                    summary.x_oriented.u_length,
+                    summary.x_oriented.used_extent,
+                    summary.x_oriented.usable_extent,
+                    if summary.x_oriented.clean_tile { "  ✓" } else { "  ⚠ overhang" },
+                ),
+                summary.x_oriented.clean_tile,
+            );
+        }
+        ui.label(
+            RichText::new(format!(
+                "Scaffold cube: {:.2} × {:.2} × {:.2} mm",
+                sp.structure_length, sp.structure_width, summary.total_height,
+            ))
+            .small()
+            .color(p_col.fg_secondary),
+        );
+        if summary.fully_clean {
+            ui.label(RichText::new("Tiles cleanly").small().color(good));
+        } else {
+            ui.label(
+                RichText::new(format!(
+                    "Suggested pitch for clean tile: {:.3} mm",
+                    summary.suggested_pitch,
+                ))
+                .small()
+                .color(warn),
+            );
+        }
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        ui.horizontal(|ui| {
+            if ui.button(RichText::new("Generate").strong()).clicked() {
+                self.apply_scaffold();
+            }
+            if ui.button("Suggest")
+                .on_hover_text(
+                    "Snap U-shape width and filament spacing to a value that tiles\n\
+                     the structure exactly, and set layer spacing = filament diameter.",
+                )
+                .clicked()
+            {
+                snap_to_clean_tile(&mut self.scaffold_params);
+            }
+            if ui.button("Reset").clicked() {
+                self.scaffold_params = PShapeScaffoldParams::default();
+                self.scaffold_status = None;
+            }
+        });
+
+        ui.add_space(8.0);
+        if let Some((ok, msg)) = &self.scaffold_status {
+            let col = if *ok { good } else { Color32::from_rgb(0xFF, 0x45, 0x3A) };
+            ui.label(RichText::new(msg).small().color(col));
+        }
+
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("After generation, use the toolbar's Export STL / OBJ / STEP / B-Rep STEP buttons.")
+                .small()
+                .color(p_col.fg_muted),
+        );
+    }
+
     // ── Orientation gizmo ────────────────────────────────────────────────────
     //
     // Drawn as an egui overlay in the bottom-left corner of the 3D viewport.
@@ -969,13 +1253,27 @@ impl eframe::App for App {
         egui::SidePanel::left("sidebar")
             .frame(theme::sidebar_frame(t))
             .resizable(false)
-            .min_width(220.0)
-            .max_width(240.0)
+            // separator line uses noninteractive.bg_stroke (= our hairline colour)
+            .min_width(270.0)
+            .max_width(300.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.show_sidebar(ui);
                 });
             });
+
+        if self.scaffold_open {
+            egui::SidePanel::right("scaffold_panel")
+                .frame(theme::sidebar_frame(t))
+                .resizable(false)
+                .min_width(280.0)
+                .max_width(310.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.show_scaffold_panel(ui);
+                    });
+                });
+        }
 
         egui::CentralPanel::default()
             .frame(theme::viewport_frame(t))

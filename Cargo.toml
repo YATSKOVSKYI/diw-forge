@@ -5,5 +5,6 @@ members = [
     "crates/app",
     "crates/brep",
     "crates/occt-bridge",
+    "crates/scaffold-gen",
 ]
 resolver = "2"

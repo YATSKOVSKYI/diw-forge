@@ -1,0 +1,27 @@
+//! Parametric scaffold-structure generator.
+//!
+//! Produces `gcode_parser::ParseResult` values containing programmatically
+//! generated toolpaths.  The result feeds directly into the existing
+//! `mesh-gen` (viewport preview) and `brep` (CAD STEP export) pipelines —
+//! no separate geometry path is needed.
+//!
+//! Currently implements **P-shape (U-shape) scaffolds**: each layer is a row of
+//! U-shaped filaments; adjacent layers can be rotated 90° and/or reversed in
+//! direction to form a 3-D lattice.
+//!
+//! Add new scaffold variants by introducing additional `generate_*` functions
+//! that share the same `ParseResult` output contract.
+
+pub mod params;
+pub mod toolpaths;
+
+pub use params::{PShapeScaffoldParams, ScaffoldError};
+pub use toolpaths::{
+    build_p_shape_toolpaths,
+    compute_layout,
+    generate_p_shape_scaffold,
+    snap_to_clean_tile,
+    LayoutSummary,
+    OrientationLayout,
+    Toolpath,
+};

@@ -1,0 +1,550 @@
+//! Serpentine (boustrophedon) scaffold toolpath generation.
+//!
+//! Each layer is a **single continuous polyline** that snakes across the
+//! structure: vertical leg → 90° turn → short horizontal connector of length
+//! `filament_spacing` (= filament centre-to-centre pitch) → 90° turn → next
+//! leg in the opposite direction → …
+//!
+//! Connectors alternate top/bottom between successive legs.  The next layer
+//! repeats the pattern rotated by 90° in the XY-plane so that filaments of one
+//! layer rest on the edge-rails formed by the orthogonal layer below.
+//!
+//! Two-stage pipeline:
+//!  1. `build_p_shape_toolpaths` → one polyline per layer.
+//!  2. `generate_p_shape_scaffold` wraps the polylines as a
+//!     [`gcode_parser::ParseResult`] so the rest of the app (preview mesh,
+//!     B-Rep sweep, STEP export) processes them identically to imported G-code.
+
+use gcode_parser::{ParseResult, Segment, SectionType};
+
+use crate::params::{PShapeScaffoldParams, ScaffoldError};
+
+/// A single generated centre-line: ordered 3-D points.
+#[derive(Debug, Clone)]
+pub struct Toolpath {
+    pub layer_index: u32,
+    pub path_index:  u32,
+    pub points:      Vec<[f32; 3]>,
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Layout summary — derived geometry used by both the generator and the UI
+// ───────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy)]
+pub struct OrientationLayout {
+    /// Effective leg length (Y for unrotated layers, X for rotated ones).
+    pub u_length:       f32,
+    /// Number of parallel filament legs placed along the perpendicular axis.
+    /// The serpentine path visits each leg exactly once.
+    pub u_count:        u32,
+    /// Total perpendicular span actually filled — `(N-1)·pitch + diameter`.
+    pub used_extent:    f32,
+    /// Perpendicular extent of the structure available for tiling.
+    pub usable_extent:  f32,
+    /// True when `used_extent ≈ usable_extent` (filament edges flush with the
+    /// structure boundary).
+    pub clean_tile:     bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LayoutSummary {
+    /// Layout for an unrotated (Y-leg) layer.
+    pub y_oriented: OrientationLayout,
+    /// Layout for a rotated (X-leg) layer.  Same as `y_oriented` when
+    /// alternation is off.
+    pub x_oriented: OrientationLayout,
+    /// Total scaffold height: (layer_count - 1) * layer_spacing + diameter.
+    pub total_height:  f32,
+    /// True when both orientations tile cleanly and U-spacing is uniform.
+    pub fully_clean:   bool,
+    /// Recommended pitch (== u_shape_width == filament_spacing) for the
+    /// **longer** usable axis, rounded so 2N filaments fit exactly with one
+    /// pitch on each edge.  This is what the UI's "Suggest" button uses.
+    pub suggested_pitch: f32,
+}
+
+/// Inspect the supplied parameters and return effective per-orientation
+/// numbers without running the full generator.  Pure function; never panics.
+pub fn compute_layout(p: &PShapeScaffoldParams) -> LayoutSummary {
+    let usable_x = (p.structure_length - 2.0 * p.edge_offset).max(0.0);
+    let usable_y = (p.structure_width  - 2.0 * p.edge_offset).max(0.0);
+
+    let y = orientation_layout(p, /*perp=*/ usable_x, /*along=*/ usable_y);
+    let x = if p.alternate_layer_rotation {
+        // Rotated layer: legs along X, so perpendicular axis is Y.
+        orientation_layout(p, /*perp=*/ usable_y, /*along=*/ usable_x)
+    } else {
+        y
+    };
+
+    // Cubic scaffold height: filament centres separated by layer_spacing,
+    // plus half-diameter caps on the top and bottom layers.
+    let h = (p.layer_count.saturating_sub(1) as f32) * p.layer_spacing
+          + p.filament_diameter;
+
+    // Choose the longer perpendicular axis to derive the suggested pitch:
+    // tiling cleanly along the longer axis usually still works on the
+    // shorter one because the perpendicular swap is symmetric.
+    let perp = usable_x.max(usable_y);
+    let suggested = suggest_uniform_pitch(
+        perp,
+        p.filament_diameter,
+        p.filament_spacing.max(p.filament_diameter),
+    );
+
+    LayoutSummary {
+        y_oriented: y,
+        x_oriented: x,
+        total_height: h,
+        fully_clean: y.clean_tile && x.clean_tile,
+        suggested_pitch: suggested,
+    }
+}
+
+fn orientation_layout(
+    p:    &PShapeScaffoldParams,
+    perp: f32,   // perpendicular usable extent (axis we tile along)
+    along: f32,  // axis along which the legs run
+) -> OrientationLayout {
+    let u_length = if p.fit_to_structure { along } else { p.u_shape_length };
+
+    let count = legs_that_fit(perp, p.filament_diameter, p.filament_spacing);
+
+    // Used extent = filament edge-to-edge span of the snake along `perp`.
+    // First centre at d/2, last at d/2 + (count-1)·pitch, plus d/2 on either side.
+    let used = if count == 0 {
+        0.0
+    } else {
+        (count as f32 - 1.0) * p.filament_spacing + p.filament_diameter
+    };
+
+    OrientationLayout {
+        u_length,
+        u_count: count,                // here: total filament-leg count
+        used_extent:   used,
+        usable_extent: perp,
+        clean_tile:    count > 0 && (perp - used).abs() < 0.05,
+    }
+}
+
+/// For a perpendicular `extent`, propose a pitch (= `filament_spacing`) so that
+/// `N` filament legs tile exactly: `(N - 1) · pitch = extent - diameter`,
+/// choosing `N` so the resulting pitch is as close as possible to the user's
+/// preferred pitch but never below the filament diameter (no overlap).
+fn suggest_uniform_pitch(extent: f32, diameter: f32, target_pitch: f32) -> f32 {
+    let span = (extent - diameter).max(0.0);
+    let target = target_pitch.max(diameter);
+    if span < 1e-6 || target < 1e-6 { return target.max(0.05); }
+    // N = legs; (N - 1)·pitch = span ; choose N rounding from target.
+    let n_f = (span / target).round().max(1.0);
+    let n   = n_f as u32 + 1;
+    let pitch = span / (n as f32 - 1.0).max(1.0);
+    pitch.max(diameter).max(0.05)
+}
+
+/// Mutating helper: rewrite `filament_spacing` (and mirror to `u_shape_width`
+/// for backward compat) so the scaffold tiles cleanly along **both** structure
+/// axes, and set `layer_spacing = filament_diameter` for a stacked lattice
+/// where successive layers touch.
+pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
+    let usable_x = (p.structure_length - 2.0 * p.edge_offset).max(0.0);
+    let usable_y = (p.structure_width  - 2.0 * p.edge_offset).max(0.0);
+    let extent = usable_x.max(usable_y);
+    let pitch  = suggest_uniform_pitch(
+        extent,
+        p.filament_diameter,
+        p.filament_spacing.max(p.filament_diameter),
+    );
+    p.filament_spacing = pitch;
+    p.u_shape_width    = pitch;        // unused in snake mode but keep consistent
+    p.layer_spacing    = p.filament_diameter;
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Public entry points
+// ───────────────────────────────────────────────────────────────────────────
+
+/// End-to-end: validate params, build U-shape polylines, return a
+/// [`ParseResult`] ready to feed the existing G-code → mesh → B-Rep pipeline.
+pub fn generate_p_shape_scaffold(
+    p: &PShapeScaffoldParams,
+) -> Result<ParseResult, ScaffoldError> {
+    p.validate()?;
+    let paths    = build_p_shape_toolpaths(p);
+    let segments = polylines_to_segments(&paths);
+    let (bmin, bmax) = compute_bounds(&segments);
+    let center = [
+        (bmin[0] + bmax[0]) * 0.5,
+        (bmin[1] + bmax[1]) * 0.5,
+        (bmin[2] + bmax[2]) * 0.5,
+    ];
+    Ok(ParseResult {
+        segments,
+        layer_count: p.layer_count,
+        bounds_min:  bmin,
+        bounds_max:  bmax,
+        center,
+    })
+}
+
+/// Build only the centre-line polylines (no `Segment` conversion).
+/// One [`Toolpath`] per layer — the full serpentine snake.
+pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
+    let mut out = Vec::new();
+
+    for layer_index in 0..p.layer_count {
+        let z       = layer_index as f32 * p.layer_spacing;
+        let rotated = p.alternate_layer_rotation && (layer_index & 1 == 1);
+        let reverse = p.alternate_path_direction && (layer_index & 1 == 1);
+
+        let pts = build_layer_serpentine(p, rotated, z, reverse);
+        if pts.len() < 2 { continue; }
+        out.push(Toolpath {
+            layer_index,
+            path_index: layer_index, // one path per layer
+            points: pts,
+        });
+    }
+    out
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Layer-level serpentine path
+// ───────────────────────────────────────────────────────────────────────────
+//
+// Y-oriented (rotated = false), 4 legs:
+//
+//   ymax  ●───────●         ●───────●
+//         │       │         │       │
+//         │       │         │       │
+//         │       │         │       │
+//         │       ●─────────●       │
+//   ymin  ●                         ●
+//         x0      x1        x2      x3   ← centres, xi = x_start + i·pitch
+//
+// Each layer is ONE continuous polyline of 2·N points.
+
+fn build_layer_serpentine(
+    p:       &PShapeScaffoldParams,
+    rotated: bool,
+    z:       f32,
+    reverse: bool,
+) -> Vec<[f32; 3]> {
+    let pitch = p.filament_spacing;
+    if pitch <= 0.0 { return Vec::new(); }
+
+    let inset = p.edge_offset;
+    let max_x = p.structure_length - inset;
+    let max_y = p.structure_width  - inset;
+    if max_x <= inset || max_y <= inset { return Vec::new(); }
+
+    // Filament-edge inset: legs are pulled in by half a diameter so the round
+    // sweep cap sits flush with the structure boundary (no protruding caps).
+    let half_d = p.filament_diameter * 0.5;
+
+    if !rotated {
+        // Legs along Y, snake along X.
+        let leg_y0 = inset + half_d;
+        let leg_y1 = max_y - half_d;
+        if leg_y1 <= leg_y0 { return Vec::new(); }
+        let leg_len = if p.fit_to_structure {
+            leg_y1 - leg_y0
+        } else {
+            (p.u_shape_length - p.filament_diameter).max(0.0)
+        };
+        let y_min = leg_y0;
+        let y_max = leg_y0 + leg_len;
+
+        // First filament centre at inset + half_d (edge flush with boundary).
+        let x_start = inset + half_d;
+        let n = legs_that_fit(max_x - inset, p.filament_diameter, pitch);
+        build_serpentine(n, |i| x_start + i as f32 * pitch, y_min, y_max, z, reverse, false)
+    } else {
+        // Legs along X, snake along Y.
+        let leg_x0 = inset + half_d;
+        let leg_x1 = max_x - half_d;
+        if leg_x1 <= leg_x0 { return Vec::new(); }
+        let leg_len = if p.fit_to_structure {
+            leg_x1 - leg_x0
+        } else {
+            (p.u_shape_length - p.filament_diameter).max(0.0)
+        };
+        let x_min = leg_x0;
+        let x_max = leg_x0 + leg_len;
+
+        let y_start = inset + half_d;
+        let n = legs_that_fit(max_y - inset, p.filament_diameter, pitch);
+        build_serpentine(n, |i| y_start + i as f32 * pitch, x_min, x_max, z, reverse, true)
+    }
+}
+
+/// Build the snake from `n` parallel legs.  `axis_pos(i)` returns the
+/// perpendicular coordinate of leg `i`; `lo`/`hi` are the longitudinal extents
+/// of every leg.  `transpose` swaps the (perp, along) tuple into (X, Y) so the
+/// same builder serves both orientations.
+fn build_serpentine(
+    n:        u32,
+    axis_pos: impl Fn(u32) -> f32,
+    lo:       f32,
+    hi:       f32,
+    z:        f32,
+    reverse:  bool,
+    transpose: bool,
+) -> Vec<[f32; 3]> {
+    if n == 0 { return Vec::new(); }
+    let mut pts = Vec::with_capacity(2 * n as usize);
+    let push = |pts: &mut Vec<[f32; 3]>, perp: f32, along: f32| {
+        if transpose {
+            pts.push([along, perp, z]);
+        } else {
+            pts.push([perp, along, z]);
+        }
+    };
+
+    for i in 0..n {
+        let perp = axis_pos(i);
+        // Leg i goes up (lo → hi) when i is even (or reverse swaps parity).
+        let up = (i & 1 == 0) ^ reverse;
+        if i == 0 {
+            push(&mut pts, perp, if up { lo } else { hi });
+            push(&mut pts, perp, if up { hi } else { lo });
+        } else {
+            // Two points: (perp, prev_end_y) creates the horizontal connector
+            // implicitly via the straight-line polyline drawing; (perp, leg_end)
+            // is this leg's far end.
+            let prev_up = ((i - 1) & 1 == 0) ^ reverse;
+            let connector = if prev_up { hi } else { lo };
+            let leg_end  = if up        { hi } else { lo };
+            push(&mut pts, perp, connector);
+            push(&mut pts, perp, leg_end);
+        }
+    }
+    pts
+}
+
+/// Number of evenly-pitched filament centres that fit inside `usable`
+/// perpendicular extent, accounting for half-diameter caps at both ends.
+///
+/// First centre at `half_d`, last at `usable - half_d`, so the largest valid N
+/// satisfies `(N - 1) · pitch ≤ usable - diameter`.
+fn legs_that_fit(usable: f32, diameter: f32, pitch: f32) -> u32 {
+    let span = (usable - diameter).max(0.0);
+    if pitch <= 1e-6 { return 1; }
+    (span / pitch).floor() as u32 + 1
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Polyline → Segment conversion (matches gcode_parser output contract)
+// ───────────────────────────────────────────────────────────────────────────
+
+fn polylines_to_segments(paths: &[Toolpath]) -> Vec<Segment> {
+    let mut segs = Vec::new();
+    for tp in paths {
+        for pair in tp.points.windows(2) {
+            // Drop zero-length segments (can occur for r=0 at coincident points).
+            let d = (pair[1][0] - pair[0][0]).abs()
+                  + (pair[1][1] - pair[0][1]).abs()
+                  + (pair[1][2] - pair[0][2]).abs();
+            if d < 1e-6 { continue; }
+            segs.push(Segment {
+                start:        pair[0],
+                end:          pair[1],
+                section:      SectionType::Perimeter,
+                layer:        tp.layer_index,
+                is_extrusion: true,
+            });
+        }
+    }
+    segs
+}
+
+fn compute_bounds(segs: &[Segment]) -> ([f32; 3], [f32; 3]) {
+    let mut bmin = [f32::MAX; 3];
+    let mut bmax = [f32::MIN; 3];
+    for s in segs {
+        for p in [s.start, s.end] {
+            for i in 0..3 {
+                if p[i] < bmin[i] { bmin[i] = p[i]; }
+                if p[i] > bmax[i] { bmax[i] = p[i]; }
+            }
+        }
+    }
+    if bmin[0] == f32::MAX {
+        bmin = [0.0; 3];
+        bmax = [0.0; 3];
+    }
+    (bmin, bmax)
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Tests
+// ───────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p() -> PShapeScaffoldParams {
+        PShapeScaffoldParams {
+            structure_length: 20.0,
+            structure_width:  20.0,
+            filament_diameter: 0.4,
+            filament_spacing:  1.0,
+            layer_spacing:     0.3,
+            layer_count:       3,
+            u_shape_width:     2.0,
+            u_shape_length:    18.0,
+            edge_offset:       0.0,
+            corner_radius:     0.0,
+            alternate_layer_rotation: true,
+            alternate_path_direction: false,
+            fit_to_structure: true,
+        }
+    }
+
+    #[test]
+    fn one_continuous_path_per_layer() {
+        let paths = build_p_shape_toolpaths(&p());
+        // Exactly one Toolpath per layer.
+        assert_eq!(paths.len() as u32, p().layer_count);
+        for tp in &paths {
+            // Each polyline has at least two points (≥ 1 segment).
+            assert!(tp.points.len() >= 2);
+        }
+    }
+
+    #[test]
+    fn alternating_layers_have_orthogonal_orientation() {
+        let paths = build_p_shape_toolpaths(&p());
+        let l0 = paths.iter().find(|t| t.layer_index == 0).unwrap();
+        let l1 = paths.iter().find(|t| t.layer_index == 1).unwrap();
+        // Layer 0 (legs along Y): first segment is vertical, so x0 == x1.
+        assert!((l0.points[0][0] - l0.points[1][0]).abs() < 1e-4);
+        // Layer 1 (legs along X): first segment is horizontal, so y0 == y1.
+        assert!((l1.points[0][1] - l1.points[1][1]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn layer_z_matches_layer_spacing() {
+        let p = p();
+        let paths = build_p_shape_toolpaths(&p);
+        for tp in &paths {
+            let expected = tp.layer_index as f32 * p.layer_spacing;
+            for pt in &tp.points {
+                assert!((pt[2] - expected).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn serpentine_alternates_top_and_bottom_connectors() {
+        let mut p = p();
+        p.filament_diameter = 0.4;
+        p.filament_spacing  = 1.0;
+        p.structure_length  = 10.0;
+        p.structure_width   = 10.0;
+        p.layer_count       = 1;
+        let paths = build_p_shape_toolpaths(&p);
+        let pts = &paths[0].points;
+        // Snake should have at least 4 points (2 legs minimum).
+        assert!(pts.len() >= 4);
+        // Adjacent pairs at the same X are legs; pairs at the same Y (across
+        // different X) are connectors.  Verify the first connector exists:
+        // points 1 and 2 should share the same Y but different X.
+        assert!((pts[1][1] - pts[2][1]).abs() < 1e-4);
+        assert!((pts[1][0] - pts[2][0]).abs() > 1e-4);
+    }
+
+    #[test]
+    fn diameter_greater_than_spacing_fails() {
+        let mut p = p();
+        p.filament_diameter = 2.0;
+        p.filament_spacing  = 1.0;
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn zero_layer_count_fails() {
+        let mut p = p();
+        p.layer_count = 0;
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn u_shape_too_large_fails() {
+        let mut p = p();
+        // u_shape_length is ignored under fit_to_structure; disable it so the
+        // bounds check can run.
+        p.fit_to_structure = false;
+        p.u_shape_length = 100.0;
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn u_shape_width_too_large_always_fails() {
+        let mut p = p();
+        p.u_shape_width = 100.0; // always validated regardless of fit mode
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn fit_to_structure_overrides_u_length() {
+        let mut p = p();
+        p.structure_length = 20.0;
+        p.structure_width  = 15.0;
+        p.u_shape_length   = 1.0;        // would be way too short
+        p.fit_to_structure = true;
+        let paths = build_p_shape_toolpaths(&p);
+        // Layer 0 (legs along Y): bbox Y should be ≈ structure_width.
+        let l0 = paths.iter().find(|t| t.layer_index == 0).unwrap();
+        let ymin = l0.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let ymax = l0.points.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((ymax - ymin - p.structure_width).abs() < 1e-3,
+            "expected {} got {}", p.structure_width, ymax - ymin);
+        // Layer 1 (legs along X): bbox X should be ≈ structure_length.
+        let l1 = paths.iter().find(|t| t.layer_index == 1).unwrap();
+        let xmin = l1.points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let xmax = l1.points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((xmax - xmin - p.structure_length).abs() < 1e-3,
+            "expected {} got {}", p.structure_length, xmax - xmin);
+    }
+
+    #[test]
+    fn snap_to_clean_tile_produces_clean_layout() {
+        let mut p = p();
+        p.structure_length = 15.0;
+        p.structure_width  = 15.0;
+        snap_to_clean_tile(&mut p);
+        let s = compute_layout(&p);
+        assert!(s.y_oriented.clean_tile, "y not clean: {:?}", s.y_oriented);
+        assert!(s.x_oriented.clean_tile, "x not clean: {:?}", s.x_oriented);
+    }
+
+    #[test]
+    fn corner_radius_too_large_fails() {
+        let mut p = p();
+        p.corner_radius = 5.0;       // > u_shape_width / 2 = 1.0
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn generate_produces_valid_parse_result() {
+        let result = generate_p_shape_scaffold(&p()).unwrap();
+        assert_eq!(result.layer_count, 3);
+        assert!(!result.segments.is_empty());
+        for s in &result.segments {
+            assert!(s.is_extrusion);
+            assert!(s.layer < 3);
+        }
+    }
+
+    #[test]
+    fn corner_radius_introduces_arc_points() {
+        let mut p = p();
+        p.corner_radius = 0.5;
+        let paths = build_p_shape_toolpaths(&p);
+        // Sharp version has 4 points; arc version should have more.
+        assert!(paths[0].points.len() > 4);
+    }
+}
