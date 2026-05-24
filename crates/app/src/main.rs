@@ -117,6 +117,15 @@ struct App {
     /// After rotation, control where the model lands in XY.
     transform_xy: XyPlacement,
 
+    // ── Material (PBR) ──────────────────────────────────────────────────────
+    /// 0.0 = dielectric (plastic), 1.0 = conductor (metal).
+    mat_metallic:  f32,
+    /// 0.0 = mirror-like, 1.0 = fully diffuse.
+    mat_roughness: f32,
+    /// When true, `mat_color` overrides per-vertex filament colour.
+    mat_color_override: bool,
+    mat_color: Color32,
+
     // ── Theme ────────────────────────────────────────────────────────────────
     /// Active visual theme (light/dark, macOS Tahoe style).
     theme: Theme,
@@ -159,6 +168,10 @@ impl Default for App {
             transform_rz:           0.0,
             transform_place_on_bed: true,
             transform_xy:           XyPlacement::Corner,
+            mat_metallic:        0.0,
+            mat_roughness:       0.75,
+            mat_color_override:  false,
+            mat_color:           Color32::from_rgb(0xC0, 0xC8, 0xD8),
             theme:                  Theme::Dark,
             scaffold_open:   false,
             scaffold_params: PShapeScaffoldParams::default(),
@@ -576,6 +589,49 @@ impl App {
                 if let Some(ref status) = self.brep_status {
                     ui.label(RichText::new(status).small().weak());
                 }
+            }
+
+            // ── Material presets ─────────────────────────────────────────────
+            ui.separator();
+            ui.label(RichText::new("Material").small().color(p.fg_muted));
+
+            // Preset buttons — each sets metallic + roughness
+            let presets: &[(&str, f32, f32, &str)] = &[
+                ("Matte",   0.0, 0.85, "Matte plastic / painted surface"),
+                ("Satin",   0.0, 0.45, "Satin / semi-gloss plastic"),
+                ("Gloss",   0.0, 0.12, "Glossy / polished plastic"),
+                ("Metal",   1.0, 0.55, "Brushed / anodised metal"),
+                ("Polish",  1.0, 0.08, "Polished / mirror metal"),
+            ];
+            for &(name, m, r, tip) in presets {
+                let active = (self.mat_metallic - m).abs() < 0.01
+                           && (self.mat_roughness - r).abs() < 0.01;
+                let btn = egui::Button::new(RichText::new(name).small())
+                    .selected(active);
+                if ui.add(btn).on_hover_text(tip).clicked() {
+                    self.mat_metallic  = m;
+                    self.mat_roughness = r;
+                }
+            }
+
+            ui.add(egui::Slider::new(&mut self.mat_roughness, 0.0..=1.0)
+                .text("R")
+                .step_by(0.01)
+                .fixed_decimals(2)
+                .clamp_to_range(true))
+                .on_hover_text("Roughness  0 = mirror · 1 = fully diffuse");
+
+            ui.add(egui::Slider::new(&mut self.mat_metallic, 0.0..=1.0)
+                .text("M")
+                .step_by(0.01)
+                .fixed_decimals(2)
+                .clamp_to_range(true))
+                .on_hover_text("Metallic  0 = dielectric · 1 = metal");
+
+            // Optional colour override
+            ui.checkbox(&mut self.mat_color_override, "Color");
+            if self.mat_color_override {
+                ui.color_edit_button_srgba(&mut self.mat_color);
             }
 
             // ── Theme toggle (right-aligned) ─────────────────────────────────
@@ -1219,6 +1275,12 @@ impl App {
         // Camera uniforms
         let aspect   = rect.width() / rect.height().max(1.0);
         let vp       = self.camera.view_proj(aspect).to_cols_array_2d();
+        let pal = Palette::for_theme(self.theme);
+        let mat_color_linear = if self.mat_color_override {
+            Palette::to_linear(self.mat_color)
+        } else {
+            [0.0, 0.0, 0.0, 0.0]  // a=0 → shader uses per-vertex colour
+        };
         let uniforms = Uniforms {
             view_proj:  vp,
             camera_pos: self.camera.eye().to_array(),
@@ -1226,8 +1288,13 @@ impl App {
             // Key light from upper-right-front — normalize([0.3, 0.9, 0.6])
             light_dir:  [0.267_f32, 0.802, 0.534],
             _pad1:      0.0,
-            bg_top:    Palette::to_linear(Palette::for_theme(self.theme).bg_grad_top),
-            bg_bottom: Palette::to_linear(Palette::for_theme(self.theme).bg_grad_bottom),
+            bg_top:         Palette::to_linear(pal.bg_grad_top),
+            bg_bottom:      Palette::to_linear(pal.bg_grad_bottom),
+            material_color: mat_color_linear,
+            metallic:       self.mat_metallic,
+            roughness:      self.mat_roughness,
+            _pad2:          0.0,
+            _pad3:          0.0,
         };
 
         // Physical-pixel viewport for the wgpu render pass

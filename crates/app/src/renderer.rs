@@ -30,23 +30,30 @@ use eframe::wgpu::{self, util::DeviceExt};
 
 use mesh_gen::Vertex;
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const DEPTH_FORMAT:  wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const MSAA_SAMPLES:  u32 = 4;
 
 // ---------------------------------------------------------------------------
-// Uniform buffer (matches shader.wgsl and grid.wgsl `Uniforms`)
+// Uniform buffer (matches shader.wgsl `Uniforms`; grid/bg shaders read a
+// leading subset so they don't need the material fields)
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 pub struct Uniforms {
-    pub view_proj:  [[f32; 4]; 4],  // 64 bytes
-    pub camera_pos: [f32; 3],       // 12 bytes
-    pub _pad0:      f32,            //  4 bytes
-    pub light_dir:  [f32; 3],       // 12 bytes
-    pub _pad1:      f32,            //  4 bytes
-    pub bg_top:     [f32; 4],       // 16 bytes — gradient top colour (linear)
-    pub bg_bottom:  [f32; 4],       // 16 bytes — gradient bottom colour (linear)
-}
+    pub view_proj:       [[f32; 4]; 4],  // offset   0, 64 bytes
+    pub camera_pos:      [f32; 3],       // offset  64, 12 bytes
+    pub _pad0:           f32,            // offset  76,  4 bytes
+    pub light_dir:       [f32; 3],       // offset  80, 12 bytes
+    pub _pad1:           f32,            // offset  92,  4 bytes
+    pub bg_top:          [f32; 4],       // offset  96, 16 bytes — gradient top (linear)
+    pub bg_bottom:       [f32; 4],       // offset 112, 16 bytes — gradient bottom (linear)
+    pub material_color:  [f32; 4],       // offset 128, 16 bytes — override (a=0 → vertex color)
+    pub metallic:        f32,            // offset 144,  4 bytes
+    pub roughness:       f32,            // offset 148,  4 bytes
+    pub _pad2:           f32,            // offset 152,  4 bytes
+    pub _pad3:           f32,            // offset 156,  4 bytes
+}                                        // total 160 bytes
 
 // ---------------------------------------------------------------------------
 // Shared uniform bind-group layout
@@ -73,45 +80,67 @@ fn make_uniform_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 // ---------------------------------------------------------------------------
 
 struct Offscreen {
-    _color_tex:  wgpu::Texture,
-    color_view:  wgpu::TextureView,
-    _depth_tex:  wgpu::Texture,
-    depth_view:  wgpu::TextureView,
-    blit_bg:    wgpu::BindGroup,  // texture + sampler for the blit
-    size:       (u32, u32),
+    // MSAA render target (drawn into)
+    _ms_color_tex:  wgpu::Texture,
+    ms_color_view:  wgpu::TextureView,
+    // Single-sample resolve target (blitted from; also used by blit_bg)
+    _res_color_tex: wgpu::Texture,
+    res_color_view: wgpu::TextureView,
+    // MSAA depth
+    _depth_tex:     wgpu::Texture,
+    depth_view:     wgpu::TextureView,
+    blit_bg:        wgpu::BindGroup,
+    size:           (u32, u32),
 }
 
 impl Offscreen {
     fn new(
-        device:  &wgpu::Device,
-        w:       u32,
-        h:       u32,
-        fmt:     wgpu::TextureFormat,
+        device:   &wgpu::Device,
+        w:        u32,
+        h:        u32,
+        fmt:      wgpu::TextureFormat,
         blit_bgl: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
+        sampler:  &wgpu::Sampler,
     ) -> Self {
-        let color_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label:             Some("offscreen_color"),
-            size:              wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count:   1,
-            sample_count:      1,
-            dimension:         wgpu::TextureDimension::D2,
-            format:            fmt,
-            usage:             wgpu::TextureUsages::RENDER_ATTACHMENT
-                             | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats:      &[],
-        });
-        let color_view = color_tex.create_view(&Default::default());
+        let ext = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
 
+        // MSAA color — draw target, not sampled
+        let ms_color_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label:           Some("offscreen_ms_color"),
+            size:            ext,
+            mip_level_count: 1,
+            sample_count:    MSAA_SAMPLES,
+            dimension:       wgpu::TextureDimension::D2,
+            format:          fmt,
+            usage:           wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats:    &[],
+        });
+        let ms_color_view = ms_color_tex.create_view(&Default::default());
+
+        // Resolve target — single-sample, sampled by the blit pass
+        let res_color_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label:           Some("offscreen_res_color"),
+            size:            ext,
+            mip_level_count: 1,
+            sample_count:    1,
+            dimension:       wgpu::TextureDimension::D2,
+            format:          fmt,
+            usage:           wgpu::TextureUsages::RENDER_ATTACHMENT
+                           | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats:    &[],
+        });
+        let res_color_view = res_color_tex.create_view(&Default::default());
+
+        // MSAA depth — draw target only
         let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label:             Some("offscreen_depth"),
-            size:              wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count:   1,
-            sample_count:      1,
-            dimension:         wgpu::TextureDimension::D2,
-            format:            DEPTH_FORMAT,
-            usage:             wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats:      &[],
+            label:           Some("offscreen_depth"),
+            size:            ext,
+            mip_level_count: 1,
+            sample_count:    MSAA_SAMPLES,
+            dimension:       wgpu::TextureDimension::D2,
+            format:          DEPTH_FORMAT,
+            usage:           wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats:    &[],
         });
         let depth_view = depth_tex.create_view(&Default::default());
 
@@ -121,7 +150,7 @@ impl Offscreen {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding:  0,
-                    resource: wgpu::BindingResource::TextureView(&color_view),
+                    resource: wgpu::BindingResource::TextureView(&res_color_view),
                 },
                 wgpu::BindGroupEntry {
                     binding:  1,
@@ -130,7 +159,12 @@ impl Offscreen {
             ],
         });
 
-        Self { _color_tex: color_tex, color_view, _depth_tex: depth_tex, depth_view, blit_bg, size: (w, h) }
+        Self {
+            _ms_color_tex: ms_color_tex, ms_color_view,
+            _res_color_tex: res_color_tex, res_color_view,
+            _depth_tex: depth_tex, depth_view,
+            blit_bg, size: (w, h),
+        }
     }
 }
 
@@ -220,7 +254,7 @@ impl GcodeRenderer {
             vertex: wgpu::VertexState {
                 module:              &shader,
                 entry_point:         "vs_main",
-                buffers:             &[vbl],
+                buffers:             &[vbl.clone()],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -245,7 +279,9 @@ impl GcodeRenderer {
                 stencil:             wgpu::StencilState::default(),
                 bias:                wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: MSAA_SAMPLES, mask: !0, alpha_to_coverage_enabled: false,
+            },
             multiview:   None,
         });
 
@@ -293,7 +329,9 @@ impl GcodeRenderer {
                 stencil:             wgpu::StencilState::default(),
                 bias:                wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: MSAA_SAMPLES, mask: !0, alpha_to_coverage_enabled: false,
+            },
             multiview:   None,
         });
 
@@ -448,8 +486,9 @@ impl GcodeRenderer {
         rp.draw(0..3, 0..1);
     }
 
-    pub fn offscreen_views(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
-        self.offscreen.as_ref().map(|o| (&o.color_view, &o.depth_view))
+    /// Returns (msaa_color, resolve_color, depth) views for the offscreen pass.
+    pub fn offscreen_views(&self) -> Option<(&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)> {
+        self.offscreen.as_ref().map(|o| (&o.ms_color_view, &o.res_color_view, &o.depth_view))
     }
 }
 
@@ -555,7 +594,9 @@ impl GridRenderer {
                 stencil:             wgpu::StencilState::default(),
                 bias:                wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: MSAA_SAMPLES, mask: !0, alpha_to_coverage_enabled: false,
+            },
             multiview:   None,
         });
 
@@ -643,26 +684,25 @@ impl egui_wgpu::CallbackTrait for ViewerCallback {
         // Skip draw if the viewport collapses to nothing.
         if vw == 0 || vh == 0 { return vec![]; }
 
-        // Render 3D scene into offscreen texture with depth.
+        // Render 3D scene into offscreen MSAA texture with depth.
+        // The render pass auto-resolves MSAA → single-sample on end.
         let r = resources.get::<GcodeRenderer>().unwrap();
-        if let Some((color_view, depth_view)) = r.offscreen_views() {
+        if let Some((ms_color, res_color, depth)) = r.offscreen_views() {
             let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offscreen_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view:           color_view,
-                    resolve_target: None,
+                    view:           ms_color,
+                    resolve_target: Some(res_color),  // MSAA → single-sample
                     ops: wgpu::Operations {
-                        // Transparent clear — the background gradient quad fills
-                        // all pixels on the first draw call (paint_background).
                         load:  wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                        store: wgpu::StoreOp::Discard,  // MSAA tile not needed after resolve
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
+                    view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load:  wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                        store: wgpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,
                 }),
@@ -671,7 +711,7 @@ impl egui_wgpu::CallbackTrait for ViewerCallback {
 
             rp.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
 
-            // 1. Gradient background (always — fills every pixel)
+            // 1. Gradient background (fills every pixel)
             r.paint_background(&mut rp);
 
             // 2. Grid (semi-transparent, blends over background)
@@ -681,7 +721,7 @@ impl egui_wgpu::CallbackTrait for ViewerCallback {
                 }
             }
 
-            // 3. Tube mesh (opaque, writes depth)
+            // 3. Tube mesh (PBR, MSAA, writes depth)
             r.paint_mesh(&mut rp);
         }
 
