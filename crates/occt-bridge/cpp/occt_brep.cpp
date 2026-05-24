@@ -1004,14 +1004,22 @@ int32_t occt_export_shapes_step(
             return -2;
         }
 
-        const double fuzzy     = params->fuzzy_tolerance;
-        const int    fuse_mode = params->fuse_mode;
+        const double fuzzy       = params->fuzzy_tolerance;
+        const int    fuse_mode   = params->fuse_mode;
+        const double solid_fillet = params->solid_fillet_radius;
 
         // Group and fuse.
         std::vector<TopoDS_Shape> final_solids;
 
         if (fuse_mode == 0 /*per_path*/) {
-            final_solids = solids;
+            if (solid_fillet > 0.0) {
+                for (const auto& s : solids) {
+                    TopoDS_Shape f = apply_edge_fillet(s, solid_fillet);
+                    final_solids.push_back(f);
+                }
+            } else {
+                final_solids = solids;
+            }
             std::fprintf(stderr,
                 "[occt-bridge] export: per_path — %zu bodies\n",
                 final_solids.size());
@@ -1026,6 +1034,8 @@ int32_t occt_export_shapes_step(
                     layer, group.size());
                 TopoDS_Shape merged = fuse_group(group, fuzzy, d);
                 merged = heal_shape(merged);
+                if (solid_fillet > 0.0 && !merged.IsNull())
+                    merged = apply_edge_fillet(merged, solid_fillet);
                 if (!merged.IsNull()) final_solids.push_back(merged);
             }
 
@@ -1034,6 +1044,8 @@ int32_t occt_export_shapes_step(
                 "[occt-bridge] whole_model: fusing %zu bodies\n", solids.size());
             TopoDS_Shape merged = fuse_group(solids, fuzzy, d);
             merged = heal_shape(merged);
+            if (solid_fillet > 0.0 && !merged.IsNull())
+                merged = apply_edge_fillet(merged, solid_fillet);
             if (!merged.IsNull()) final_solids.push_back(merged);
         }
 

@@ -31,13 +31,14 @@ pub mod sys {
 
     #[repr(C)]
     pub struct OcctParams {
-        pub radius:          f64,
-        pub junction_delta:  f64,
-        pub fuzzy_tolerance: f64,
-        pub fuse_mode:       i32,
-        pub use_pipe_shell:  i32,
-        pub max_segments:    i32,
-        pub fillet_radius:   f64,   // corner fillet radius (0 = sharp miter)
+        pub radius:               f64,
+        pub junction_delta:       f64,
+        pub fuzzy_tolerance:      f64,
+        pub fuse_mode:            i32,
+        pub use_pipe_shell:       i32,
+        pub max_segments:         i32,
+        pub fillet_radius:        f64,   // per-path edge fillet (0 = none)
+        pub solid_fillet_radius:  f64,   // post-fuse solid edge fillet (0 = none)
     }
 
     #[repr(C)]
@@ -99,27 +100,32 @@ pub enum FuseMode {
 
 #[derive(Debug, Clone)]
 pub struct OcctParams {
-    pub radius:          f64,
-    pub junction_delta:  f64,
-    pub fuzzy_tolerance: f64,
-    pub fuse_mode:       FuseMode,
-    pub use_pipe_shell:  bool,
-    pub max_segments:    usize,
-    /// Corner fillet radius in mm. 0.0 = sharp miter (no fillet).
-    pub fillet_radius:   f64,
+    pub radius:               f64,
+    pub junction_delta:       f64,
+    pub fuzzy_tolerance:      f64,
+    pub fuse_mode:            FuseMode,
+    pub use_pipe_shell:       bool,
+    pub max_segments:         usize,
+    /// Per-path edge fillet radius (mm). 0.0 = no fillet.
+    /// Applied to each individual path solid after sweeping (Phase 1).
+    pub fillet_radius:        f64,
+    /// Post-fuse solid edge fillet radius (mm). 0.0 = no fillet.
+    /// Applied to each assembled group solid after fuse + heal (Phase 2).
+    pub solid_fillet_radius:  f64,
 }
 
 impl Default for OcctParams {
     fn default() -> Self {
         let r = 0.2_f64;
         Self {
-            radius:          r,
-            junction_delta:  (0.005 * r).min(0.003),
-            fuzzy_tolerance: 0.001,
-            fuse_mode:       FuseMode::PerLayer,
-            use_pipe_shell:  false,
-            max_segments:    0,
-            fillet_radius:   0.0,
+            radius:               r,
+            junction_delta:       (0.005 * r).min(0.003),
+            fuzzy_tolerance:      0.001,
+            fuse_mode:            FuseMode::PerLayer,
+            use_pipe_shell:       false,
+            max_segments:         0,
+            fillet_radius:        0.0,
+            solid_fillet_radius:  0.0,
         }
     }
 }
@@ -166,13 +172,14 @@ impl Drop for ShapeHandle {
 
 fn make_c_params(p: &OcctParams) -> sys::OcctParams {
     sys::OcctParams {
-        radius:          p.radius,
-        junction_delta:  p.junction_delta,
-        fuzzy_tolerance: p.fuzzy_tolerance,
-        fuse_mode:       p.fuse_mode as i32,
-        use_pipe_shell:  if p.use_pipe_shell { 1 } else { 0 },
-        max_segments:    p.max_segments as i32,
-        fillet_radius:   p.fillet_radius,
+        radius:               p.radius,
+        junction_delta:       p.junction_delta,
+        fuzzy_tolerance:      p.fuzzy_tolerance,
+        fuse_mode:            p.fuse_mode as i32,
+        use_pipe_shell:       if p.use_pipe_shell { 1 } else { 0 },
+        max_segments:         p.max_segments as i32,
+        fillet_radius:        p.fillet_radius,
+        solid_fillet_radius:  p.solid_fillet_radius,
     }
 }
 
