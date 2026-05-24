@@ -51,11 +51,11 @@ impl SidebarTab {
     fn label(self) -> &'static str {
         match self {
             SidebarTab::File     => "File",
-            SidebarTab::Look     => "Look",
-            SidebarTab::Model    => "Model",
+            SidebarTab::Look     => "Appearance",
+            SidebarTab::Model    => "Geometry",
             SidebarTab::Layers   => "Layers",
             SidebarTab::Export   => "Export",
-            SidebarTab::Scaffold => "Scaffold",
+            SidebarTab::Scaffold => "Scaffold Builder",
         }
     }
 }
@@ -166,6 +166,9 @@ struct App {
     // ── UI ──────────────────────────────────────────────────────────────────
     /// Currently active inspector tab.
     active_tab: SidebarTab,
+    /// Source file name (or "Scaffold" after generation).  Used by the top
+    /// bar and status bar so the user always knows what's loaded.
+    file_name: Option<String>,
 }
 
 impl Default for App {
@@ -205,6 +208,7 @@ impl Default for App {
             scaffold_params: PShapeScaffoldParams::default(),
             scaffold_status: None,
             active_tab:      SidebarTab::File,
+            file_name:       None,
         }
     }
 }
@@ -236,6 +240,11 @@ impl App {
 
         let Ok(text) = std::fs::read_to_string(&path) else { return; };
         let result   = gcode_parser::parse(&text);
+
+        // Capture filename for the top / status bar
+        self.file_name = path.file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_owned());
 
         let bmin = Vec3::from(result.bounds_min);
         let bmax = Vec3::from(result.bounds_max);
@@ -508,68 +517,50 @@ impl App {
         self.dirty = false;
     }
 
-    // ── Top bar (compact: title · view buttons · theme) ─────────────────────
+    // ── Top bar (app brand · filename · view group) ─────────────────────────
 
-    fn show_topbar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    fn show_topbar(&mut self, _ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = Palette::for_theme(self.theme);
         ui.horizontal(|ui| {
-            // App title (left)
+            // App brand mark — bullet acts as a logo dot
+            ui.label(RichText::new("●").color(p.accent).size(14.0));
+            ui.add_space(2.0);
             ui.label(
                 RichText::new("G-code Studio")
                     .strong()
                     .size(14.0)
                     .color(p.fg_primary),
             );
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new("·")
-                    .color(p.fg_muted),
-            );
 
-            // File name (subtle)
-            if let Some(ref _parsed) = self.parsed {
-                ui.label(
-                    RichText::new("model loaded")
-                        .small()
-                        .color(p.fg_secondary),
-                );
-            } else {
-                ui.label(
-                    RichText::new("no file")
-                        .small()
-                        .color(p.fg_muted),
-                );
+            // Filename pill — shows what's currently loaded
+            if let Some(ref name) = self.file_name {
+                ui.add_space(10.0);
+                // Truncate long names so the bar doesn't blow up
+                let display = if name.chars().count() > 42 {
+                    let chunk: String = name.chars().take(40).collect();
+                    format!("{chunk}…")
+                } else {
+                    name.clone()
+                };
+                egui::Frame::none()
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(display)
+                                .size(12.0)
+                                .color(p.fg_secondary),
+                        );
+                    });
             }
 
-            // View buttons — centred
+            // Right side: view-preset segmented group + Fit
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Theme toggle on the far right
-                let (glyph, tip) = if self.theme.is_dark() {
-                    ("☀", "Light theme")
-                } else {
-                    ("☾", "Dark theme")
-                };
-                if ui.button(RichText::new(glyph).size(14.0))
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    self.theme = self.theme.toggled();
-                    theme::apply(ctx, self.theme);
-                }
-
-                ui.add_space(8.0);
-
-                // View preset buttons (rendered right-to-left in this layout —
-                // first call is rightmost, so list reverses to read ISO→Right
-                // visually).
-                if ui.button(RichText::new("Right").size(12.0)).clicked() { self.camera.set_right(); }
-                if ui.button(RichText::new("Front").size(12.0)).clicked() { self.camera.set_front(); }
-                if ui.button(RichText::new("Top").size(12.0)).clicked()   { self.camera.set_top(); }
-                if ui.button(RichText::new("ISO").size(12.0)).clicked()   { self.camera.set_iso(); }
-
-                ui.add_space(6.0);
+                // Fit always visible (action, not a preset)
                 if ui.button(RichText::new("Fit").size(12.0))
-                    .on_hover_text("Fit view to model")
+                    .on_hover_text("Frame the model in view")
                     .clicked()
                 {
                     if let Some(ref pa) = self.parsed {
@@ -579,8 +570,39 @@ impl App {
                         );
                     }
                 }
+
+                ui.add_space(6.0);
+
+                // View presets — drawn as a single segmented pill group
+                egui::Frame::none()
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .rounding(egui::Rounding::same(7.0))
+                    .inner_margin(egui::Margin::same(2.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 1.0;
+                            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+                            // Drawn right-to-left in parent layout
+                            Self::seg_button(ui, "Right", &p, || self.camera.set_right());
+                            Self::seg_button(ui, "Front", &p, || self.camera.set_front());
+                            Self::seg_button(ui, "Top",   &p, || self.camera.set_top());
+                            Self::seg_button(ui, "ISO",   &p, || self.camera.set_iso());
+                        });
+                    });
             });
         });
+    }
+
+    /// Flat, tight-padding button used inside the view-preset pill group.
+    fn seg_button(ui: &mut egui::Ui, label: &str, p: &Palette, mut on_click: impl FnMut()) {
+        let btn = egui::Button::new(
+            RichText::new(label).size(12.0).color(p.fg_secondary),
+        )
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .rounding(egui::Rounding::same(5.0));
+        if ui.add(btn).clicked() { on_click(); }
     }
 
     // ── Status bar (bottom) ─────────────────────────────────────────────────
@@ -588,51 +610,64 @@ impl App {
     fn show_statusbar(&mut self, ui: &mut egui::Ui) {
         let p = Palette::for_theme(self.theme);
         ui.horizontal(|ui| {
-            // Left: file stats
+            // Left cluster: status dot · filename · stats
             if let Some(ref parsed) = self.parsed {
-                let dot = RichText::new("●")
-                    .color(p.success)
-                    .size(10.0);
-                ui.label(dot);
+                ui.label(RichText::new("●").color(p.success).size(10.0));
+                if let Some(ref name) = self.file_name {
+                    ui.label(
+                        RichText::new(name)
+                            .size(12.0)
+                            .color(p.fg_primary)
+                            .strong(),
+                    );
+                    ui.label(RichText::new("·").color(p.fg_muted));
+                }
                 ui.label(
                     RichText::new(format!(
-                        "{} layers · {} segments · {} triangles",
+                        "{}  layers   ·   {}  segs   ·   {}  tri",
                         parsed.layer_count,
-                        parsed.segments.len(),
-                        self.mesh.1.len() / 3,
+                        Self::fmt_count(parsed.segments.len()),
+                        Self::fmt_count(self.mesh.1.len() / 3),
                     ))
                     .small()
                     .color(p.fg_secondary),
                 );
             } else {
-                let dot = RichText::new("○")
-                    .color(p.fg_muted)
-                    .size(10.0);
-                ui.label(dot);
+                ui.label(RichText::new("○").color(p.fg_muted).size(10.0));
                 ui.label(
-                    RichText::new("No file loaded").small().color(p.fg_muted),
-                );
-            }
-
-            // Right: GPU / render mode hint
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new("PBR · MSAA ×4 · wgpu")
+                    RichText::new("No file loaded — open a G-code or generate a scaffold")
                         .small()
                         .color(p.fg_muted),
                 );
+            }
 
-                // B-Rep export progress / status, if any
+            // Right cluster: render-mode badge · B-Rep status
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Render-pipeline badge (subtle pill)
+                egui::Frame::none()
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .rounding(egui::Rounding::same(5.0))
+                    .inner_margin(egui::Margin::symmetric(6.0, 1.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("PBR · MSAA ×4 · wgpu")
+                                .size(10.0)
+                                .color(p.fg_muted),
+                        );
+                    });
+
                 if let Some(ref exp) = self.brep_export {
                     let pct = exp.progress.load(Ordering::Relaxed) as f32 / 100.0;
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
                     ui.label(
-                        RichText::new(format!("B-Rep  {}%", (pct * 100.0) as u8))
+                        RichText::new(format!("B-Rep export  {}%", (pct * 100.0) as u8))
                             .small()
-                            .color(p.accent),
+                            .color(p.accent)
+                            .strong(),
                     );
                 } else if let Some(ref s) = self.brep_status {
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
                     let col = if s.starts_with('✓') { p.success } else { p.error };
                     ui.label(RichText::new(s).small().color(col));
                 }
@@ -640,15 +675,142 @@ impl App {
         });
     }
 
-    // ── Inspector (tabbed sidebar) ──────────────────────────────────────────
+    /// Format a number with K / M suffix once it crosses the thresholds.
+    fn fmt_count(n: usize) -> String {
+        if      n >= 1_000_000 { format!("{:.1}M", n as f32 / 1_000_000.0) }
+        else if n >= 1_000     { format!("{:.1}K", n as f32 / 1_000.0) }
+        else                   { format!("{n}") }
+    }
+
+    // ── Activity bar (vertical icon strip — VS-Code/Linear pattern) ─────────
+
+    fn show_activity_bar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let p = Palette::for_theme(self.theme);
+
+        // Tab metadata: (variant, icon-glyph, short label, tooltip)
+        const TABS: &[(SidebarTab, &str, &str, &str)] = &[
+            (SidebarTab::File,     "▤", "File",   "Open a G-code file · inspect stats"),
+            (SidebarTab::Look,     "◐", "Look",   "Material · render · display options"),
+            (SidebarTab::Model,    "⬡", "Model",  "Tube geometry · transform"),
+            (SidebarTab::Layers,   "≡", "Layers", "Layer range · section filters"),
+            (SidebarTab::Export,   "↗", "Export", "STL · OBJ · STEP · B-Rep CAD"),
+            (SidebarTab::Scaffold, "⬢", "Build",  "Parametric scaffold generator"),
+        ];
+
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for &(tab, icon, label, tip) in TABS {
+                let active = self.active_tab == tab;
+                if Self::activity_button(ui, icon, label, active, &p)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.active_tab = tab;
+                }
+            }
+
+            // Push theme toggle to bottom
+            ui.allocate_space(egui::vec2(0.0, ui.available_height() - 56.0));
+
+            // Theme toggle as a smaller activity item
+            let (glyph, label, tip) = if self.theme.is_dark() {
+                ("☀", "Light", "Switch to light theme")
+            } else {
+                ("☾", "Dark", "Switch to dark theme")
+            };
+            if Self::activity_button(ui, glyph, label, false, &p)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                self.theme = self.theme.toggled();
+                theme::apply(ctx, self.theme);
+            }
+        });
+    }
+
+    /// Single activity-bar entry — icon stacked over a tiny label, with an
+    /// accent left-bar + tinted background when active.  Returns the Response
+    /// so callers can chain `.on_hover_text(...)`.
+    fn activity_button(
+        ui:     &mut egui::Ui,
+        icon:   &str,
+        label:  &str,
+        active: bool,
+        p:      &Palette,
+    ) -> egui::Response {
+        let size = egui::vec2(60.0, 54.0);
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let painter = ui.painter();
+
+        // Background fill (active or hovered)
+        if active {
+            painter.rect_filled(
+                rect.shrink(4.0),
+                egui::Rounding::same(8.0),
+                p.accent_soft,
+            );
+        } else if resp.hovered() {
+            painter.rect_filled(
+                rect.shrink(4.0),
+                egui::Rounding::same(8.0),
+                p.bg_card_hover,
+            );
+        }
+
+        // Active left-accent rail
+        if active {
+            let rail = egui::Rect::from_min_max(
+                rect.left_top() + egui::vec2(0.0, 10.0),
+                rect.left_bottom() + egui::vec2(3.0, -10.0),
+            );
+            painter.rect_filled(rail, egui::Rounding::same(2.0), p.accent);
+        }
+
+        let icon_color  = if active { p.accent } else { p.fg_secondary };
+        let label_color = if active { p.fg_primary } else { p.fg_muted };
+
+        painter.text(
+            rect.center() + egui::vec2(0.0, -8.0),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            egui::FontId::proportional(18.0),
+            icon_color,
+        );
+        painter.text(
+            rect.center() + egui::vec2(0.0, 14.0),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(10.0),
+            label_color,
+        );
+
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp
+    }
+
+    // ── Inspector content (right of activity bar) ───────────────────────────
 
     fn show_inspector(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let p = Palette::for_theme(self.theme);
         egui::Frame::none()
             .inner_margin(egui::Margin::symmetric(12.0, 12.0))
             .show(ui, |ui| {
-                self.tab_strip(ui, &p);
+                // Heading for the active tab — gives content area context
+                ui.label(
+                    RichText::new(self.active_tab.label())
+                        .heading()
+                        .color(p.fg_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(self.tab_subtitle())
+                        .small()
+                        .color(p.fg_muted),
+                );
                 ui.add_space(12.0);
+
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
@@ -664,42 +826,15 @@ impl App {
             });
     }
 
-    /// Segmented-control tab strip — pill-shaped active state with accent fill.
-    fn tab_strip(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        const TABS: &[SidebarTab] = &[
-            SidebarTab::File,
-            SidebarTab::Look,
-            SidebarTab::Model,
-            SidebarTab::Layers,
-            SidebarTab::Export,
-            SidebarTab::Scaffold,
-        ];
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x  = 4.0;
-            ui.spacing_mut().button_padding  = egui::vec2(8.0, 5.0);
-
-            for &tab in TABS {
-                let active = self.active_tab == tab;
-                let text = if active {
-                    RichText::new(tab.label())
-                        .color(p.fg_on_accent)
-                        .strong()
-                        .size(12.0)
-                } else {
-                    RichText::new(tab.label())
-                        .color(p.fg_secondary)
-                        .size(12.0)
-                };
-                let btn = egui::Button::new(text)
-                    .fill(if active { p.accent } else { Color32::TRANSPARENT })
-                    .stroke(Stroke::NONE)
-                    .rounding(egui::Rounding::same(7.0));
-                if ui.add(btn).clicked() {
-                    self.active_tab = tab;
-                }
-            }
-        });
+    fn tab_subtitle(&self) -> &'static str {
+        match self.active_tab {
+            SidebarTab::File     => "Open files and inspect counts",
+            SidebarTab::Look     => "Material · display · render options",
+            SidebarTab::Model    => "Geometry · transform · placement",
+            SidebarTab::Layers   => "Range slider and section filters",
+            SidebarTab::Export   => "Triangle mesh and CAD B-Rep formats",
+            SidebarTab::Scaffold => "Parametric U-shape filament lattice",
+        }
     }
 
     /// Reusable card container — title + content in a rounded surface.
@@ -1005,7 +1140,7 @@ impl App {
             });
         }
 
-        Self::card(ui, t, Some("SECTION TYPES"), |ui| {
+        Self::card(ui, t, Some("SECTION FILTERS"), |ui| {
             const SECTIONS: &[SectionType] = &[
                 SectionType::Perimeter,
                 SectionType::InnerPerimeter,
@@ -1019,28 +1154,63 @@ impl App {
                 SectionType::Unknown,
             ];
 
-            for &sec in SECTIONS {
-                let [r, g, b, _] = section_color(sec);
-                let col = Color32::from_rgb(
-                    (r * 255.0) as u8,
-                    (g * 255.0) as u8,
-                    (b * 255.0) as u8,
-                );
-                ui.horizontal(|ui| {
-                    // Color swatch
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(10.0, 10.0),
-                        egui::Sense::hover(),
+            // Bulk action row
+            ui.horizontal(|ui| {
+                if ui.small_button("All").clicked() {
+                    for &sec in SECTIONS { self.section_visible[sec as usize] = true; }
+                    self.dirty = true;
+                }
+                if ui.small_button("None").clicked() {
+                    for &sec in SECTIONS { self.section_visible[sec as usize] = false; }
+                    self.dirty = true;
+                }
+                if ui.small_button("Invert").clicked() {
+                    for &sec in SECTIONS {
+                        let i = sec as usize;
+                        self.section_visible[i] = !self.section_visible[i];
+                    }
+                    self.dirty = true;
+                }
+            });
+            ui.add_space(8.0);
+
+            // Coloured chip toggles — visual + tactile
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                for &sec in SECTIONS {
+                    let visible = self.section_visible[sec as usize];
+                    let [cr, cg, cb, _] = section_color(sec);
+                    let col = Color32::from_rgb(
+                        (cr * 255.0) as u8,
+                        (cg * 255.0) as u8,
+                        (cb * 255.0) as u8,
                     );
-                    ui.painter().rect_filled(rect, 2.0, col);
-                    if ui.checkbox(
-                        &mut self.section_visible[sec as usize],
-                        RichText::new(sec.label()).color(p.fg_primary),
-                    ).changed() {
+
+                    let bg = if visible {
+                        // Mix section colour with card bg for a tinted pill
+                        Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(),
+                            if t.is_dark() { 50 } else { 35 })
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let stroke_col = if visible { col } else { p.border };
+                    let label_col  = if visible { p.fg_primary } else { p.fg_muted };
+
+                    let btn = egui::Button::new(
+                        RichText::new(sec.label())
+                            .size(11.0)
+                            .color(label_col),
+                    )
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0, stroke_col))
+                    .rounding(egui::Rounding::same(12.0));
+
+                    if ui.add(btn).clicked() {
+                        self.section_visible[sec as usize] = !visible;
                         self.dirty = true;
                     }
-                });
-            }
+                }
+            });
         });
     }
 
@@ -1302,6 +1472,14 @@ impl App {
                 self.parsed_original = Some(result.clone());
                 self.parsed          = Some(result);
 
+                // Synthetic filename so the user can see what's currently in
+                // the viewport.
+                self.file_name = Some(format!(
+                    "Scaffold {:.0}×{:.0} mm",
+                    self.scaffold_params.structure_length,
+                    self.scaffold_params.structure_width,
+                ));
+
                 // Reset transform angles — the scaffold is already in its
                 // intended pose.
                 self.transform_rx = 0.0;
@@ -1526,20 +1704,75 @@ impl App {
         );
         ui.painter().add(cb);
 
-        // "No file" hint
+        // Empty state — friendly call-to-action when no model is loaded
         if self.parsed.is_none() {
-            let hint = Palette::for_theme(self.theme).fg_muted;
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Open a G-code file to start",
-                egui::FontId::proportional(18.0),
-                hint,
-            );
+            self.draw_empty_state(ui, rect);
         }
 
         // Orientation gizmo overlay (drawn last, on top of the 3D view)
         self.draw_gizmo(ui, rect);
+    }
+
+    /// Centered hint shown over the viewport when no model is loaded.
+    /// Pure painter — no widgets — so it sits cleanly on top of the wgpu output.
+    fn draw_empty_state(&self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let p = Palette::for_theme(self.theme);
+        let painter = ui.painter_at(rect);
+        let center = rect.center();
+
+        // Subtle backdrop card so the text reads against the gradient
+        let card_w = 360.0;
+        let card_h = 140.0;
+        let card_rect = egui::Rect::from_center_size(center, egui::vec2(card_w, card_h));
+        let card_bg = if self.theme.is_dark() {
+            Color32::from_rgba_unmultiplied(15, 15, 20, 170)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 200)
+        };
+        let card_ring = if self.theme.is_dark() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+        } else {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 18)
+        };
+        painter.rect(
+            card_rect,
+            egui::Rounding::same(14.0),
+            card_bg,
+            Stroke::new(1.0, card_ring),
+        );
+
+        // Big glyph
+        painter.text(
+            center + Vec2::new(0.0, -34.0),
+            egui::Align2::CENTER_CENTER,
+            "▤",
+            egui::FontId::proportional(28.0),
+            p.accent,
+        );
+        // Headline
+        painter.text(
+            center + Vec2::new(0.0, 2.0),
+            egui::Align2::CENTER_CENTER,
+            "Open a G-code file",
+            egui::FontId::proportional(16.0),
+            p.fg_primary,
+        );
+        // Hint
+        painter.text(
+            center + Vec2::new(0.0, 26.0),
+            egui::Align2::CENTER_CENTER,
+            "or use the Build tab to generate a scaffold",
+            egui::FontId::proportional(12.0),
+            p.fg_muted,
+        );
+        // Tertiary hint
+        painter.text(
+            center + Vec2::new(0.0, 48.0),
+            egui::Align2::CENTER_CENTER,
+            "Left-drag orbits  ·  Middle-drag pans  ·  Scroll zooms",
+            egui::FontId::proportional(10.0),
+            p.fg_muted,
+        );
     }
 }
 
@@ -1574,12 +1807,21 @@ impl eframe::App for App {
             .frame(theme::statusbar_frame(t))
             .show(ctx, |ui| { self.show_statusbar(ui); });
 
-        // Left inspector — tabbed sidebar with cards
+        // Activity bar — vertical navigation strip on the far left
+        egui::SidePanel::left("activity_bar")
+            .frame(theme::activity_bar_frame(t))
+            .resizable(false)
+            .exact_width(60.0)
+            .show(ctx, |ui| {
+                self.show_activity_bar(ctx, ui);
+            });
+
+        // Inspector — cards for the active tab
         egui::SidePanel::left("inspector")
             .frame(theme::sidebar_frame(t))
             .resizable(false)
-            .min_width(340.0)
-            .max_width(340.0)
+            .min_width(304.0)
+            .max_width(304.0)
             .show(ctx, |ui| {
                 self.show_inspector(ctx, ui);
             });

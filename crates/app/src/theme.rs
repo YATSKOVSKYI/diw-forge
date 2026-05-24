@@ -349,6 +349,18 @@ pub fn statusbar_frame(theme: Theme) -> egui::Frame {
         .inner_margin(Margin { left: 14.0, right: 14.0, top: 5.0, bottom: 5.0 })
 }
 
+/// Activity bar (left-most vertical strip) — slightly darker than the panel
+/// so it reads as a distinct navigation surface.
+pub fn activity_bar_frame(theme: Theme) -> egui::Frame {
+    let bg = match theme {
+        Theme::Light => Color32::from_rgb(0xF4, 0xF4, 0xF6),
+        Theme::Dark  => Color32::from_rgb(0x06, 0x06, 0x08),
+    };
+    egui::Frame::none()
+        .fill(bg)
+        .inner_margin(Margin { left: 0.0, right: 0.0, top: 10.0, bottom: 10.0 })
+}
+
 /// Sidebar (left/right) — solid panel fill, no internal margins (cards add their own).
 pub fn sidebar_frame(theme: Theme) -> egui::Frame {
     let p = Palette::for_theme(theme);
