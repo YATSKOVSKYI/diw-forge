@@ -39,11 +39,13 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 pub struct Uniforms {
-    pub view_proj:  [[f32; 4]; 4],
-    pub camera_pos: [f32; 3],
-    pub _pad0:      f32,
-    pub light_dir:  [f32; 3],
-    pub _pad1:      f32,
+    pub view_proj:  [[f32; 4]; 4],  // 64 bytes
+    pub camera_pos: [f32; 3],       // 12 bytes
+    pub _pad0:      f32,            //  4 bytes
+    pub light_dir:  [f32; 3],       // 12 bytes
+    pub _pad1:      f32,            //  4 bytes
+    pub bg_top:     [f32; 4],       // 16 bytes — gradient top colour (linear)
+    pub bg_bottom:  [f32; 4],       // 16 bytes — gradient bottom colour (linear)
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +140,7 @@ impl Offscreen {
 
 pub struct GcodeRenderer {
     pipeline:    wgpu::RenderPipeline,
+    bg_pipeline: wgpu::RenderPipeline,  // fullscreen gradient background
     vertex_buf:  wgpu::Buffer,
     index_buf:   wgpu::Buffer,
     uniform_buf: wgpu::Buffer,
@@ -246,6 +249,54 @@ impl GcodeRenderer {
             multiview:   None,
         });
 
+        // ── Background gradient pipeline ───────────────────────────────────
+        //
+        // Draws a fullscreen triangle with a top-to-bottom gradient derived
+        // from bg_top / bg_bottom in the Uniforms buffer.  Drawn first in the
+        // offscreen pass (before grid and tubes) so all empty pixels show the
+        // gradient.  No depth write, depth compare Always — always paints all
+        // pixels regardless of the depth buffer state.
+
+        let bg_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label:  Some("bg_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("background.wgsl").into()),
+        });
+
+        let bg_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label:  Some("bg_pipeline"),
+            layout: Some(&pl),   // same layout as tube pipeline (shares Uniforms)
+            vertex: wgpu::VertexState {
+                module:              &bg_shader,
+                entry_point:         "vs_main",
+                buffers:             &[],   // fullscreen triangle, no VB
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module:              &bg_shader,
+                entry_point:         "fs_main",
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format:     target_format,
+                    blend:      None,  // replace — background is always solid
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology:  wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format:              DEPTH_FORMAT,
+                depth_write_enabled: false,              // don't pollute depth buffer
+                depth_compare:       wgpu::CompareFunction::Always,
+                stencil:             wgpu::StencilState::default(),
+                bias:                wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview:   None,
+        });
+
         // ── Blit pipeline ──────────────────────────────────────────────────
 
         let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -314,13 +365,13 @@ impl GcodeRenderer {
             label:             Some("blit_sampler"),
             address_mode_u:    wgpu::AddressMode::ClampToEdge,
             address_mode_v:    wgpu::AddressMode::ClampToEdge,
-            mag_filter:        wgpu::FilterMode::Nearest,
-            min_filter:        wgpu::FilterMode::Nearest,
+            mag_filter:        wgpu::FilterMode::Linear,  // bilinear — no jaggies on blit
+            min_filter:        wgpu::FilterMode::Linear,
             ..Default::default()
         });
 
         Self {
-            pipeline, vertex_buf, index_buf, uniform_buf, bind_group,
+            pipeline, bg_pipeline, vertex_buf, index_buf, uniform_buf, bind_group,
             index_count: 0, vert_cap: INIT_VERT_BYTES, idx_cap: INIT_IDX_BYTES,
             target_format,
             offscreen: None,
@@ -370,6 +421,13 @@ impl GcodeRenderer {
         self.offscreen = Some(Offscreen::new(
             device, w, h, self.target_format, &self.blit_bgl, &self.blit_sampler,
         ));
+    }
+
+    /// Draw the fullscreen gradient background quad (call before grid/mesh).
+    pub fn paint_background<'a>(&'a self, rp: &mut wgpu::RenderPass<'a>) {
+        rp.set_pipeline(&self.bg_pipeline);
+        rp.set_bind_group(0, &self.bind_group, &[]);
+        rp.draw(0..3, 0..1);
     }
 
     /// Draw the tube mesh into `rp` (must have a depth attachment).
@@ -540,8 +598,6 @@ pub struct ViewerCallback {
     pub show_grid:   bool,
     /// 3-D viewport in physical pixels: [x, y, width, height].
     pub viewport_px: [f32; 4],
-    /// Clear colour for the offscreen pass (linear RGB, alpha = 1).
-    pub clear_color: [f32; 4],
 }
 
 impl egui_wgpu::CallbackTrait for ViewerCallback {
@@ -596,12 +652,9 @@ impl egui_wgpu::CallbackTrait for ViewerCallback {
                     view:           color_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load:  wgpu::LoadOp::Clear(wgpu::Color {
-                            r: self.clear_color[0] as f64,
-                            g: self.clear_color[1] as f64,
-                            b: self.clear_color[2] as f64,
-                            a: self.clear_color[3] as f64,
-                        }),
+                        // Transparent clear — the background gradient quad fills
+                        // all pixels on the first draw call (paint_background).
+                        load:  wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -618,11 +671,17 @@ impl egui_wgpu::CallbackTrait for ViewerCallback {
 
             rp.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
 
+            // 1. Gradient background (always — fills every pixel)
+            r.paint_background(&mut rp);
+
+            // 2. Grid (semi-transparent, blends over background)
             if self.show_grid {
                 if let Some(g) = resources.get::<GridRenderer>() {
                     g.paint(&mut rp);
                 }
             }
+
+            // 3. Tube mesh (opaque, writes depth)
             r.paint_mesh(&mut rp);
         }
 

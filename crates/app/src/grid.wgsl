@@ -6,6 +6,8 @@ struct Uniforms {
     _pad0     : f32,
     light_dir : vec3<f32>,
     _pad1     : f32,
+    bg_top    : vec4<f32>,   // unused here
+    bg_bottom : vec4<f32>,
 }
 
 @group(0) @binding(0)

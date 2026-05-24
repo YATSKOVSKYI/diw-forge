@@ -51,7 +51,9 @@ pub struct Palette {
     pub bg_card_hover:  Color32,
     pub bg_card_active: Color32,
     pub bg_input:       Color32, // text-edit / extreme bg
-    pub bg_viewport:    Color32, // 3D scene clear colour
+    pub bg_viewport:      Color32, // 3D scene clear colour
+    pub bg_grad_top:      Color32, // viewport gradient top
+    pub bg_grad_bottom:   Color32, // viewport gradient bottom
 
     // Text
     pub fg_primary:   Color32,
@@ -80,6 +82,8 @@ impl Palette {
                 bg_card_active: Color32::from_rgb(0xE3, 0xE3, 0xE8),
                 bg_input:       Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 bg_viewport:    Color32::from_rgb(0xE2, 0xE3, 0xE8),
+                bg_grad_top:    Color32::from_rgb(0xC2, 0xD2, 0xE8),
+                bg_grad_bottom: Color32::from_rgb(0xDC, 0xE8, 0xF6),
 
                 fg_primary:   Color32::from_rgb(0x1D, 0x1D, 0x1F),
                 fg_secondary: Color32::from_rgb(0x4B, 0x4B, 0x50),
@@ -101,6 +105,8 @@ impl Palette {
                 bg_card_active: Color32::from_rgb(0x3F, 0x3F, 0x44),
                 bg_input:       Color32::from_rgb(0x18, 0x18, 0x1A),
                 bg_viewport:    Color32::from_rgb(0x14, 0x15, 0x18),
+                bg_grad_top:    Color32::from_rgb(0x1C, 0x24, 0x36),
+                bg_grad_bottom: Color32::from_rgb(0x10, 0x13, 0x1E),
 
                 fg_primary:   Color32::from_rgb(0xF2, 0xF2, 0xF7),
                 fg_secondary: Color32::from_rgb(0xC7, 0xC7, 0xCC),
@@ -114,6 +120,17 @@ impl Palette {
                 shadow:   Color32::from_rgba_unmultiplied(0,   0,   0,   90),
             },
         }
+    }
+
+    /// Convert any palette Color32 to a linear-light `[f32; 4]`.
+    pub fn to_linear(c: Color32) -> [f32; 4] {
+        let [r, g, b, a] = c.to_array();
+        [
+            srgb_to_linear(r as f32 / 255.0),
+            srgb_to_linear(g as f32 / 255.0),
+            srgb_to_linear(b as f32 / 255.0),
+            a as f32 / 255.0,
+        ]
     }
 
     /// Viewport clear colour as a wgpu-friendly `[f32; 4]` (linear).
