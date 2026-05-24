@@ -82,8 +82,8 @@ impl Palette {
                 bg_card_active: Color32::from_rgb(0xE3, 0xE3, 0xE8),
                 bg_input:       Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 bg_viewport:    Color32::from_rgb(0xE2, 0xE3, 0xE8),
-                bg_grad_top:    Color32::from_rgb(0xC2, 0xD2, 0xE8),
-                bg_grad_bottom: Color32::from_rgb(0xDC, 0xE8, 0xF6),
+                bg_grad_top:    Color32::from_rgb(0x7A, 0xA0, 0xC0),  // FreeCAD sky
+                bg_grad_bottom: Color32::from_rgb(0xD6, 0xE4, 0xEE),  // pale ground
 
                 fg_primary:   Color32::from_rgb(0x1D, 0x1D, 0x1F),
                 fg_secondary: Color32::from_rgb(0x4B, 0x4B, 0x50),
@@ -105,8 +105,8 @@ impl Palette {
                 bg_card_active: Color32::from_rgb(0x3F, 0x3F, 0x44),
                 bg_input:       Color32::from_rgb(0x18, 0x18, 0x1A),
                 bg_viewport:    Color32::from_rgb(0x14, 0x15, 0x18),
-                bg_grad_top:    Color32::from_rgb(0x1C, 0x24, 0x36),
-                bg_grad_bottom: Color32::from_rgb(0x10, 0x13, 0x1E),
+                bg_grad_top:    Color32::from_rgb(0x1E, 0x30, 0x50),  // FreeCAD dark sky
+                bg_grad_bottom: Color32::from_rgb(0x0C, 0x15, 0x20),  // dark ground
 
                 fg_primary:   Color32::from_rgb(0xF2, 0xF2, 0xF7),
                 fg_secondary: Color32::from_rgb(0xC7, 0xC7, 0xCC),
