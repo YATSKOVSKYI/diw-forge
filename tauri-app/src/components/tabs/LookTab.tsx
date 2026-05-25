@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import { cn } from "@/lib/utils";
-import { type EnvironmentPreset, type MaterialState, type ShadowQuality } from "@/lib/types";
+import { type EnvironmentPreset, type MaterialState, type ShadowQuality, type SubstrateState } from "@/lib/types";
 
 const PRESETS: { key: MaterialState["preset"]; label: string; m: number; r: number; tip: string }[] = [
   { key: "matte",  label: "Matte",  m: 0.0, r: 0.85, tip: "Painted / matte plastic" },
@@ -33,6 +33,18 @@ const SHADOW_QUALITIES: { key: ShadowQuality; label: string; tip: string }[] = [
   { key: "ultra",  label: "Ultra",  tip: "8192 shadow map - heavy" },
 ];
 
+type GlassPreset = Pick<SubstrateState, "color" | "transmission" | "roughness" | "ior">;
+const GLASS_PRESETS: { label: string; tip: string; p: GlassPreset }[] = [
+  { label: "Clear",   tip: "Optically clear borosilicate glass",
+    p: { color: "#ddeeff", transmission: 0.96, roughness: 0.02, ior: 1.52 } },
+  { label: "Blue",    tip: "Tinted laboratory slide glass",
+    p: { color: "#7ab8e0", transmission: 0.88, roughness: 0.04, ior: 1.52 } },
+  { label: "Frosted", tip: "Acid-etched / sandblasted glass",
+    p: { color: "#e0eaf2", transmission: 0.72, roughness: 0.55, ior: 1.52 } },
+  { label: "Crystal", tip: "High-IOR lead crystal",
+    p: { color: "#f0f0ff", transmission: 0.97, roughness: 0.01, ior: 2.10 } },
+];
+
 export function LookTab() {
   const mat            = useApp((s) => s.material);
   const setMaterial    = useApp((s) => s.setMaterial);
@@ -44,6 +56,8 @@ export function LookTab() {
   const setShowGrid    = useApp((s) => s.setShowGrid);
   const setShowTravel  = useApp((s) => s.setShowTravel);
   const setBrepPreview = useApp((s) => s.setBrepPreview);
+  const substrate      = useApp((s) => s.substrate);
+  const setSubstrate   = useApp((s) => s.setSubstrate);
   const hdriInput = useRef<HTMLInputElement>(null);
   const [hdriName, setHdriName] = useState<string | null>(null);
 
@@ -276,6 +290,69 @@ export function LookTab() {
             />
           )}
         </div>
+      </Section>
+
+      {/* ── Substrate / print plate ──────────────────────────────────────── */}
+      <Section title="Substrate">
+        <Switch
+          label="Glass print plate"
+          hint="Transparent plate on which the scaffold rests"
+          checked={substrate.enabled}
+          onChange={(v) => setSubstrate({ enabled: v })}
+        />
+
+        {substrate.enabled && (
+          <>
+            {/* Glass presets */}
+            <div className="grid grid-cols-4 gap-1 pt-0.5">
+              {GLASS_PRESETS.map((gp) => {
+                const active =
+                  substrate.color        === gp.p.color        &&
+                  substrate.transmission === gp.p.transmission &&
+                  substrate.roughness    === gp.p.roughness     &&
+                  substrate.ior          === gp.p.ior;
+                return (
+                  <button
+                    key={gp.label}
+                    type="button"
+                    title={gp.tip}
+                    onClick={() => setSubstrate(gp.p)}
+                    className={cn(
+                      "h-8 rounded-lg text-[11px] font-medium transition-all border",
+                      active
+                        ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                        : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+                    )}
+                  >
+                    {gp.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Dimensions */}
+            <Slider label="Width, mm"     value={substrate.width}         min={5}   max={200} step={1}    digits={0} onChange={(v) => setSubstrate({ width: v })} />
+            <Slider label="Depth, mm"     value={substrate.depth}         min={5}   max={200} step={1}    digits={0} onChange={(v) => setSubstrate({ depth: v })} />
+            <Slider label="Thickness, mm" value={substrate.thickness}     min={0.5} max={15}  step={0.1}  digits={1} onChange={(v) => setSubstrate({ thickness: v })} />
+            <Slider label="Corner radius" value={substrate.corner_radius} min={0}   max={12}  step={0.1}  digits={1} onChange={(v) => setSubstrate({ corner_radius: v })} />
+
+            {/* Optical properties */}
+            <Slider label="Transmission"  value={substrate.transmission}  min={0}   max={1}   step={0.01} digits={2} onChange={(v) => setSubstrate({ transmission: v })} />
+            <Slider label="Roughness"     value={substrate.roughness}     min={0}   max={1}   step={0.01} digits={2} onChange={(v) => setSubstrate({ roughness: v })} />
+            <Slider label="IOR"           value={substrate.ior}           min={1.0} max={2.5} step={0.01} digits={2} onChange={(v) => setSubstrate({ ior: v })} />
+
+            {/* Tint colour */}
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[12px] text-muted-foreground">Tint color</span>
+              <input
+                type="color"
+                value={substrate.color}
+                onChange={(e) => setSubstrate({ color: e.target.value })}
+                className="w-8 h-8 rounded-md border border-border bg-transparent cursor-pointer"
+              />
+            </div>
+          </>
+        )}
       </Section>
 
       <Section title="Display">
