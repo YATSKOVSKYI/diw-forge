@@ -3280,6 +3280,7 @@ dependencies = [
  "bytemuck",
  "gcode-parser",
  "glam",
+ "serde",
 ]
 
 [[package]]

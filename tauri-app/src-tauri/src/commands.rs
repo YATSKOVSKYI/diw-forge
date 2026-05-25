@@ -8,11 +8,13 @@
 use std::fs;
 use std::path::PathBuf;
 
-use gcode_parser::ParseResult;
+use gcode_parser::{ParseResult, SectionType};
+use mesh_gen::{build_brep_preview_mesh, build_tube_mesh, TubeParams};
 use scaffold_gen::{
     compute_layout, generate_p_shape_scaffold, snap_to_clean_tile,
     LayoutSummary, PShapeScaffoldParams,
 };
+use serde::Serialize;
 
 // ── Health check ────────────────────────────────────────────────────────────
 
@@ -69,4 +71,84 @@ pub fn snap_scaffold_pitch(params: PShapeScaffoldParams) -> PShapeScaffoldParams
     let mut p = params;
     snap_to_clean_tile(&mut p);
     p
+}
+
+// ── Mesh building ───────────────────────────────────────────────────────────
+
+/// SoA mesh representation sent to the Three.js viewport.  Each array holds
+/// raw f32/u32 values; the JS side wraps them in Float32Array/Uint32Array
+/// and feeds them into a `THREE.BufferGeometry` directly.
+#[derive(Serialize)]
+pub struct MeshData {
+    pub positions: Vec<f32>,    // x,y,z per vertex
+    pub normals:   Vec<f32>,    // x,y,z per vertex
+    pub colors:    Vec<f32>,    // r,g,b,a per vertex
+    pub indices:   Vec<u32>,
+    pub vertex_count: u32,
+    pub index_count:  u32,
+}
+
+/// Convert mesh-gen output (interleaved [`Vertex`]) into SoA arrays — much
+/// cheaper to consume on the JS side and matches Three.js' BufferAttribute
+/// expectations.
+fn pack(verts: Vec<mesh_gen::Vertex>, indices: Vec<u32>) -> MeshData {
+    let n = verts.len();
+    let mut positions = Vec::with_capacity(n * 3);
+    let mut normals   = Vec::with_capacity(n * 3);
+    let mut colors    = Vec::with_capacity(n * 4);
+    for v in &verts {
+        positions.extend_from_slice(&v.position);
+        normals.extend_from_slice(&v.normal);
+        colors.extend_from_slice(&v.color);
+    }
+    let index_count  = indices.len() as u32;
+    MeshData {
+        positions, normals, colors, indices,
+        vertex_count: n as u32,
+        index_count,
+    }
+}
+
+fn make_section_mask(visible: &[bool]) -> [bool; SectionType::COUNT] {
+    let mut mask = [true; SectionType::COUNT];
+    for (i, &b) in visible.iter().take(SectionType::COUNT).enumerate() {
+        mask[i] = b;
+    }
+    mask
+}
+
+/// Build the tube mesh for the supplied parse-result.  Heavy command — only
+/// call when geometry-affecting params actually changed.
+#[tauri::command]
+pub fn build_mesh(
+    parsed:          ParseResult,
+    params:          TubeParams,
+    show_travel:     bool,
+    section_visible: Vec<bool>,
+    layer_min:       u32,
+    layer_max:       u32,
+) -> MeshData {
+    let mask = make_section_mask(&section_visible);
+    let (verts, idxs) = build_tube_mesh(
+        &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
+    );
+    pack(verts, idxs)
+}
+
+/// Capsule-union "B-Rep preview" mesh — sphere joints + cylinders, identical
+/// to the geometry of the B-Rep STEP export.
+#[tauri::command]
+pub fn build_brep_preview(
+    parsed:          ParseResult,
+    params:          TubeParams,
+    show_travel:     bool,
+    section_visible: Vec<bool>,
+    layer_min:       u32,
+    layer_max:       u32,
+) -> MeshData {
+    let mask = make_section_mask(&section_visible);
+    let (verts, idxs) = build_brep_preview_mesh(
+        &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
+    );
+    pack(verts, idxs)
 }

@@ -45,7 +45,7 @@ pub struct Vertex {
 }
 
 /// Parameters controlling tube appearance.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TubeParams {
     /// Filament diameter in **millimetres** (e.g. 0.4 for a 0.4 mm nozzle).
     pub diameter:    f32,
