@@ -313,6 +313,9 @@ export interface SubstrateState {
   thickness:     number;
   /** Edge-rounding radius in mm (0 = sharp corners). */
   corner_radius: number;
+  /** Plate XY centre offset from scene origin in mm. */
+  cx:            number;
+  cy:            number;
   /** Tint colour (hex). */
   color:         string;
   /** 0 = frosted / opaque, 1 = fully transmissive glass. */
@@ -329,6 +332,8 @@ export const DEFAULT_SUBSTRATE: SubstrateState = {
   depth:         30.0,
   thickness:     3.0,
   corner_radius: 1.5,
+  cx:            0,
+  cy:            0,
   color:         "#c8dff0",
   transmission:  0.92,
   roughness:     0.04,

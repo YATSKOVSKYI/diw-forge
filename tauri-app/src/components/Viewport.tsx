@@ -123,10 +123,22 @@ export function Viewport() {
       // Use scaffold's ground-truth filament_diameter and layer_spacing so bead
       // size and Z-squash match the path that was actually generated.
       // tube.diameter is kept as a fallback for imported G-code (no scaffold).
+      //
+      // zOffset: when place_on_bed is active the 3D mesh is shifted so its
+      // bottom touches Z = substrateLift (= substrate.thickness when enabled, else 0).
+      // The simulation must apply the same lift so beads rest on the glass surface.
+      // Formula mirrors applyModelTransform: -(bounds_min_z - bead_radius) + substrateLift
+      const substrateLift = (transform.place_on_bed && substrate.enabled)
+        ? substrate.thickness
+        : 0;
+      const zOffset = transform.place_on_bed
+        ? -(parsed.bounds_min[2] - scaffold.filament_diameter / 2) + substrateLift
+        : 0;
       const totalDist = scene.setSimSegments(parsed.segments, showTravel, {
         filamentDiameter: scaffold.filament_diameter,
         layerSpacing:     scaffold.layer_spacing,
         material,
+        zOffset,
       });
       simTotalRef.current   = totalDist;
       simFloatRef.current   = 0;
@@ -136,7 +148,7 @@ export function Viewport() {
       scene.clearSim();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sim.mode, parsed, showTravel, scaffold.filament_diameter, scaffold.layer_spacing]);
+  }, [sim.mode, parsed, showTravel, scaffold.filament_diameter, scaffold.layer_spacing, transform.place_on_bed, substrate.enabled, substrate.thickness]);
 
   // ── Live material sync while simulation is active ─────────────────────────
   // Lightweight: only updates bead surface + colours; does NOT reset playback.

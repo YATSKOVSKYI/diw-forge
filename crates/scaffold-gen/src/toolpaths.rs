@@ -195,7 +195,11 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
     let mut out = Vec::new();
 
     for layer_index in 0..p.layer_count {
-        let z       = layer_index as f32 * p.layer_spacing;
+        // Layer centre-height: first layer is at Z = layer_spacing (nozzle
+        // height above the substrate), not Z = 0.  This ensures the bead's
+        // lower face (centre − half-height) is at a positive Z so it sits
+        // *on top of* the glass plate whose top surface is at Z = 0.
+        let z       = (layer_index + 1) as f32 * p.layer_spacing;
         let rotated = p.alternate_layer_rotation && (layer_index & 1 == 1);
         let reverse = p.alternate_path_direction && (layer_index & 1 == 1);
 
@@ -611,7 +615,8 @@ mod tests {
         let p = p();
         let paths = build_p_shape_toolpaths(&p);
         for tp in &paths {
-            let expected = tp.layer_index as f32 * p.layer_spacing;
+            // Layer 0 → Z = layer_spacing, layer 1 → 2·layer_spacing, etc.
+            let expected = (tp.layer_index + 1) as f32 * p.layer_spacing;
             for pt in &tp.points {
                 assert!((pt[2] - expected).abs() < 1e-4);
             }

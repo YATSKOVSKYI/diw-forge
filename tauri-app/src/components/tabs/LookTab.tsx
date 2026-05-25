@@ -336,6 +336,21 @@ export function LookTab() {
             <Slider label="Thickness, mm" value={substrate.thickness}     min={0.5} max={15}  step={0.1}  digits={1} onChange={(v) => setSubstrate({ thickness: v })} />
             <Slider label="Corner radius" value={substrate.corner_radius} min={0}   max={12}  step={0.1}  digits={1} onChange={(v) => setSubstrate({ corner_radius: v })} />
 
+            {/* XY placement */}
+            <Slider label="Center X, mm" value={substrate.cx} min={-100} max={100} step={0.5} digits={1} onChange={(v) => setSubstrate({ cx: v })} />
+            <Slider label="Center Y, mm" value={substrate.cy} min={-100} max={100} step={0.5} digits={1} onChange={(v) => setSubstrate({ cy: v })} />
+            <Button
+              variant="outline"
+              size="sm"
+              full
+              onClick={() => {
+                const c = sceneRef.get()?.getModelCenter();
+                if (c) setSubstrate({ cx: c[0], cy: c[1] });
+              }}
+            >
+              Center under model
+            </Button>
+
             {/* Optical properties */}
             <Slider label="Transmission"  value={substrate.transmission}  min={0}   max={1}   step={0.01} digits={2} onChange={(v) => setSubstrate({ transmission: v })} />
             <Slider label="Roughness"     value={substrate.roughness}     min={0}   max={1}   step={0.01} digits={2} onChange={(v) => setSubstrate({ roughness: v })} />

@@ -63,6 +63,9 @@ export class ThreeScene {
   // ── Glass substrate plate ──────────────────────────────────────────────────
   private substrateMesh: THREE.Mesh | null = null;
   private substrateMat:  THREE.MeshPhysicalMaterial | null = null;
+  /** Z lift applied to the model when substrate is enabled (= substrate.thickness).
+   *  Keeps the model bottom flush with the substrate top surface. */
+  private substrateLift = 0;
   private grid:     THREE.GridHelper;
   private gridGroup: THREE.Group;
   private ground:   THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
@@ -470,7 +473,13 @@ export class ThreeScene {
     const size = new THREE.Vector3().subVectors(bounds.max, bounds.min);
     const span = Math.max(size.x, size.y, 20) * 2.2;
     const groundSize = Math.max(span, 120);
-    const floorZ = bounds.min.z - Math.max(0.025, size.z * 0.015);
+    // Raw floor sits just below the lowest geometry point.
+    // When the substrate is active the model is lifted by substrateLift, so
+    // bounds.min.z = substrateLift.  Without correction the floor would appear
+    // inside the glass plate.  Subtract substrateLift to keep the floor at or
+    // below Z = 0 (the substrate bottom / grid level).
+    const rawFloorZ = bounds.min.z - Math.max(0.025, size.z * 0.015);
+    const floorZ    = rawFloorZ - this.substrateLift;
 
     this.ground.position.set(center.x, center.y, floorZ);
     this.ground.scale.set(groundSize, groundSize, 1);
@@ -520,7 +529,9 @@ export class ThreeScene {
       : this.transformState.xy === "corner"
         ? -rotatedBox.min.y
         : 0;
-    const tz = this.transformState.place_on_bed ? -rotatedBox.min.z : 0;
+    // When place_on_bed is active, lift the model so its bottom touches the
+    // substrate top surface (Z = substrateLift).  Zero when no substrate.
+    const tz = this.transformState.place_on_bed ? -rotatedBox.min.z + this.substrateLift : 0;
 
     const finalMatrix = new THREE.Matrix4()
       .makeTranslation(tx, ty, tz)
@@ -571,6 +582,14 @@ export class ThreeScene {
     (this.grid.material as THREE.Material).opacity     = 0.55;
     this.grid.rotation.x = Math.PI / 2;
     this.gridGroup.add(this.grid);
+  }
+
+  /** Returns the XY centre of the current model in world space, or null. */
+  getModelCenter(): [number, number] | null {
+    if (!this.lastBounds) return null;
+    const cx = (this.lastBounds.min.x + this.lastBounds.max.x) * 0.5;
+    const cy = (this.lastBounds.min.y + this.lastBounds.max.y) * 0.5;
+    return [cx, cy];
   }
 
   /** Frame the camera around the current model's bounding box. */
@@ -694,7 +713,12 @@ export class ThreeScene {
       this.substrateMat.dispose();
       this.substrateMat = null;
     }
-    if (!s.enabled) return;
+    if (!s.enabled) {
+      // No plate — lower model back to Z = 0.
+      this.substrateLift = 0;
+      this.applyModelTransform();
+      return;
+    }
 
     // ── Geometry ─────────────────────────────────────────────────────────────
     // Clamp radius so it never exceeds half of the smallest dimension.
@@ -728,13 +752,19 @@ export class ThreeScene {
 
     // ── Mesh ──────────────────────────────────────────────────────────────────
     this.substrateMesh = new THREE.Mesh(geom, this.substrateMat);
-    // Top surface at Z = 0: centre the box at Z = −thickness / 2.
-    this.substrateMesh.position.set(0, 0, -s.thickness / 2);
+    // The plate sits ON the grid: bottom surface at Z = 0, top at Z = +thickness.
+    // Centre of the box is therefore at Z = +thickness / 2.
+    // cx/cy shift the plate in XY so it can be centred under the model.
+    this.substrateMesh.position.set(s.cx, s.cy, s.thickness / 2);
     this.substrateMesh.castShadow    = false;   // glass transmits light
     this.substrateMesh.receiveShadow = true;
     // Render after opaque objects so physical-transmission sampling is correct.
     this.substrateMesh.renderOrder   = 10;
     this.scene.add(this.substrateMesh);
+
+    // Lift the model by the plate thickness so it sits on top of the glass.
+    this.substrateLift = s.thickness;
+    this.applyModelTransform();
   }
 
   // ── Print simulation ─────────────────────────────────────────────────────────
@@ -765,6 +795,10 @@ export class ThreeScene {
   // Covers the open cylinder ends and merges arc-corner clusters into a smooth blob.
   // Instance count mirrors simExtrudeTotal — one sphere per extrusion segment start.
   private simCapMesh: THREE.InstancedMesh | null = null;
+
+  // Last MaterialState passed to setSimSegments — used in setSimProgress to colour
+  // the live extrusion geometry to match the current section.
+  private simMaterialState: MaterialState | null = null;
 
   private simNozzleGroup:     THREE.Group    | null = null;
   private simNozzleMaterials: THREE.Material[]       = [];
@@ -804,11 +838,17 @@ export class ThreeScene {
     const pasteMat = new THREE.MeshStandardMaterial({
       color: 0xddd4be, metalness: 0.0, roughness: 0.94,
     });
-    // Dark disk at the nozzle tip to show the dispensing opening
-    const tipMat = new THREE.MeshStandardMaterial({
-      color: 0x111111, metalness: 0.6, roughness: 0.4,
+    // Ring end-cap material — DoubleSide so it's visible from any angle
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: 0xb8c4cc, metalness: 0.88, roughness: 0.16,
+      side: THREE.DoubleSide,
     });
-    mats.push(steel, barrelMat, pasteMat, tipMat);
+    // Inner bore — dark BackSide surface makes the channel look hollow
+    const boreMat = new THREE.MeshBasicMaterial({
+      color: 0x020203,
+      side: THREE.BackSide,
+    });
+    mats.push(steel, barrelMat, pasteMat, ringMat, boreMat);
 
     // ── Geometry helpers ───────────────────────────────────────────────────
     const addCyl = (
@@ -835,24 +875,101 @@ export class ThreeScene {
       group.add(mesh);
     };
 
-    // ── Needle — straight cylinder, no taper ──────────────────────────────
-    // Inner diameter = filament diameter; wall is min 0.12 mm, min 35 % of innerR.
-    // Outer radius is kept at a minimum of 0.40 mm so the needle is always visible.
-    const innerR  = filamentDiameter / 2;
-    const wallThk = Math.max(0.12, innerR * 0.35);
-    const outerR  = Math.max(0.40, innerR + wallThk);
+    // ── Needle — hollow dispensing tube ──────────────────────────────────
+    // Inner bore  = filament diameter (the channel through which paste flows).
+    // Outer radius adds a thin stainless wall (~30 % of bore radius, min 0.10 mm).
+    // The tube is OPEN-ENDED so the bore is visible at both ends.
+    const innerR     = filamentDiameter / 2;
+    // Wall ~15 % of bore radius (half of the previous 30 %) so the tube looks fine
+    // and realistic without being visually chunky.
+    const wallThk    = Math.max(0.05, innerR * 0.15);
+    const outerR     = Math.max(0.24, innerR + wallThk);
+    const NEEDLE_LEN = 22.0;
+    const SEGS       = 24;
 
-    // Straight needle tube: Z 0..22 (centered at 11)
-    addCyl(outerR, outerR, 22.0, 11.0, steel);
-
-    // Flat dark disk at Z=0 — shows the dispensing opening
-    const tipDisk = new THREE.Mesh(
-      new THREE.CircleGeometry(outerR, 20),
-      tipMat,
+    // Outer barrel — open-ended so end rings and bore are visible
+    const outerMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(outerR, outerR, NEEDLE_LEN, SEGS, 1, true),
+      steel,
     );
-    tipDisk.rotation.x = Math.PI;   // face downward (−Z direction)
-    tipDisk.position.z = 0;
-    group.add(tipDisk);
+    outerMesh.rotation.x = Math.PI / 2;
+    outerMesh.position.z = NEEDLE_LEN / 2;
+    group.add(outerMesh);
+
+    // Tip annular face (Z = 0) — metal ring showing the wall cross-section.
+    // RingGeometry lies in the XY plane facing +Z; flip to face downward (−Z).
+    const tipRing = new THREE.Mesh(
+      new THREE.RingGeometry(innerR, outerR, SEGS),
+      ringMat,
+    );
+    tipRing.rotation.x = Math.PI;
+    tipRing.position.z = 0.001;   // ε above Z=0 prevents z-fighting with floor
+    group.add(tipRing);
+
+    // Top annular face (Z = NEEDLE_LEN) — default orientation faces +Z
+    const topRing = new THREE.Mesh(
+      new THREE.RingGeometry(innerR, outerR, SEGS),
+      ringMat,
+    );
+    topRing.position.z = NEEDLE_LEN - 0.001;
+    group.add(topRing);
+
+    // Inner bore surface — BackSide dark cylinder; shows a dark hollow at the tip
+    const boreMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(innerR, innerR, NEEDLE_LEN, SEGS, 1, true),
+      boreMat,
+    );
+    boreMesh.rotation.x = Math.PI / 2;
+    boreMesh.position.z = NEEDLE_LEN / 2;
+    group.add(boreMesh);
+
+    // ── Live extrusion material ────────────────────────────────────────────
+    // Separate from pasteMat so its colour can be updated every frame to match
+    // the current section's colour (perimeter, infill, etc.).
+    // roughness / metalness mirror the Look-tab material settings at start;
+    // updateSimMaterial() keeps them in sync during playback.
+    const extrusionMat = new THREE.MeshStandardMaterial({
+      color:           0xddd4be,
+      roughness:       Math.max(pasteMat.roughness, 0.045),
+      metalness:       pasteMat.metalness,
+      envMapIntensity: 0.1,
+    });
+    mats.push(extrusionMat);
+
+    // ── 90-degree extrusion elbow ──────────────────────────────────────────
+    // Wrapped in a sub-group so it can be rotated each frame by setSimProgress
+    // to always point OPPOSITE to the travel direction (paste trails behind).
+    //
+    // Shape: exits the bore going −Z (downward from the tip), curves 90° to
+    // go in the −X direction (the initial "backward" reference direction).
+    // setSimProgress rotates this group around Z to match actual travel angle.
+    const elbowGroup = new THREE.Group();
+    group.add(elbowGroup);
+    group.userData.elbowGroup  = elbowGroup;
+    group.userData.extrusionMat = extrusionMat;
+
+    const bendR = innerR * 2.0;          // quarter-circle bend radius
+    const elbowCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(0,         0, 0),        // start: bore exit at nozzle tip
+      new THREE.Vector3(0,         0, -bendR),   // control: tangent going straight −Z
+      new THREE.Vector3(-bendR * 2, 0, -bendR),  // end: horizontal, pointing −X (behind nozzle)
+    );
+    const elbowTube = new THREE.TubeGeometry(
+      elbowCurve,
+      10,              // tubular segments
+      innerR * 0.95,  // tube radius ≈ bore radius
+      12,              // radial segments
+      false,
+    );
+    elbowGroup.add(new THREE.Mesh(elbowTube, extrusionMat));
+
+    // Small squashed sphere at the bore exit — the "wet" bead at the deposition point.
+    const pasteDrop = new THREE.Mesh(
+      new THREE.SphereGeometry(innerR * 1.3, 12, 8),
+      extrusionMat,
+    );
+    pasteDrop.scale.set(1.1, 1.1, 0.5);
+    elbowGroup.add(pasteDrop);   // rotates with the elbow group
 
     // ── Luer-lock / mount ─────────────────────────────────────────────────
     addCyl(7.0,  outerR, 8.0,  26.0, steel);   // luer:    Z 22..30
@@ -904,11 +1021,20 @@ export class ThreeScene {
        *  so each bead fills exactly one layer height — matching the 3D view. */
       layerSpacing?: number;
       material: MaterialState;
+      /** Vertical offset (mm) applied to every segment position so that the
+       *  simulation matches the `place_on_bed` transform of the 3D-mesh view.
+       *  Pass `-(bounds_min_z - filament_radius)` when place_on_bed is active. */
+      zOffset?: number;
     },
   ): number {
     this.clearSim();
     const n = segments.length;
     if (n === 0) return 0;
+
+    // Store material state for live extrusion colour updates in setSimProgress.
+    this.simMaterialState = params.material;
+
+    const zOff = params.zOffset ?? 0;
 
     // Keep reference for lightweight colour updates in updateSimMaterial().
     this.simSegments = segments;
@@ -928,11 +1054,17 @@ export class ThreeScene {
     let minX =  Infinity, minY =  Infinity, minZ =  Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
-    // Pass 1 — distances, cumulative counts, bounding box
+    // Pass 1 — distances, cumulative counts, bounding box.
+    // zOff is applied to every Z so the nozzle-tracking positions match the
+    // visual bead positions in the scene (place_on_bed alignment).
     for (let i = 0; i < n; i++) {
       const seg = segments[i];
-      allPos.set(seg.start, i * 6);
-      allPos.set(seg.end,   i * 6 + 3);
+      allPos[i * 6]     = seg.start[0];
+      allPos[i * 6 + 1] = seg.start[1];
+      allPos[i * 6 + 2] = seg.start[2] + zOff;
+      allPos[i * 6 + 3] = seg.end[0];
+      allPos[i * 6 + 4] = seg.end[1];
+      allPos[i * 6 + 5] = seg.end[2] + zOff;
 
       const dx = seg.end[0] - seg.start[0];
       const dy = seg.end[1] - seg.start[1];
@@ -943,7 +1075,8 @@ export class ThreeScene {
       for (const pt of [seg.start, seg.end]) {
         if (pt[0] < minX) minX = pt[0]; if (pt[0] > maxX) maxX = pt[0];
         if (pt[1] < minY) minY = pt[1]; if (pt[1] > maxY) maxY = pt[1];
-        if (pt[2] < minZ) minZ = pt[2]; if (pt[2] > maxZ) maxZ = pt[2];
+        const pz = pt[2] + zOff;
+        if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz;
       }
 
       if (seg.is_extrusion) extrIdx++;
@@ -1016,15 +1149,19 @@ export class ThreeScene {
       this.simExtrudeMesh.castShadow     = true;
       this.simExtrudeMesh.receiveShadow  = true;
       this.simExtrudeMesh.renderOrder    = 0;
+      // Disable frustum culling: Three.js uses the *unit* bounding sphere of
+      // the template geometry, which is tiny and gets clipped as soon as the
+      // camera moves close.  All instances span the full model extent so we
+      // must always draw them.
+      this.simExtrudeMesh.frustumCulled  = false;
 
       // ── Junction sphere caps ──────────────────────────────────────────────
-      // One flattened sphere per extrusion segment, placed at the segment START.
-      // Purpose:
-      //   • Covers the open cylinder ends so no hollow interior is visible.
-      //   • At arc corners (24 short sub-segments), the dense cluster of spheres
-      //     naturally merges into a smooth rounded blob — no more "ribbed ball".
-      //   • Z-scale = zSquash so the sphere is squashed to the same height as the
-      //     bead cross-section.
+      // TWO spheres per extrusion segment: cap[2·i] = segment START, cap[2·i+1]
+      // = segment END.  The doubled count ensures that the final extended leg
+      // endpoint (from extend_leg_ends) always gets a sphere, fixing the missing
+      // cap at each leg terminus that was invisible before.
+      // Interior junctions share a position (end[i] == start[i+1]) but the
+      // overlap is harmless with InstancedMesh.
       const capGeom = new THREE.SphereGeometry(beadR, 16, 12);
       const capMat  = new THREE.MeshStandardMaterial({
         color:           0xffffff,
@@ -1032,11 +1169,12 @@ export class ThreeScene {
         metalness:       params.material.metallic,
         envMapIntensity: envInt,
       });
-      this.simCapMesh  = new THREE.InstancedMesh(capGeom, capMat, extrudeTotal);
+      this.simCapMesh  = new THREE.InstancedMesh(capGeom, capMat, extrudeTotal * 2);
       this.simCapMesh.count         = 0;
       this.simCapMesh.castShadow    = true;
       this.simCapMesh.receiveShadow = true;
       this.simCapMesh.renderOrder   = 0;
+      this.simCapMesh.frustumCulled = false;
 
       // Reusable scratch objects — avoids per-segment heap allocations
       const dummy    = new THREE.Object3D();
@@ -1052,8 +1190,10 @@ export class ThreeScene {
         const seg = segments[i];
         if (!seg.is_extrusion) continue;
 
-        _start.set(seg.start[0], seg.start[1], seg.start[2]);
-        _end  .set(seg.end[0],   seg.end[1],   seg.end[2]);
+        // zOff lifts every bead to match place_on_bed + substrate offset — must be
+        // applied here (visual positions) as well as in allPos (nozzle tracking).
+        _start.set(seg.start[0], seg.start[1], seg.start[2] + zOff);
+        _end  .set(seg.end[0],   seg.end[1],   seg.end[2]   + zOff);
         _dir  .subVectors(_end, _start);
         const len = _dir.length();
 
@@ -1074,13 +1214,20 @@ export class ThreeScene {
         dummy.updateMatrix();
         this.simExtrudeMesh.setMatrixAt(extrI, dummy.matrix);
 
-        // Sphere cap at segment start — squashed to match bead cross-section.
-        // No rotation needed (sphere is symmetric); Z-scale = zSquash only.
-        dummyCap.position.copy(_start);
+        // Sphere caps at segment START (index 2·i) and END (index 2·i+1).
+        // Two caps per segment ensures the final extended endpoint (extend_leg_ends)
+        // always gets a sphere.  Interior junctions share a position (end[i] == start[i+1])
+        // — the overlap is harmless with InstancedMesh.
         dummyCap.scale.set(1, 1, zSquash);
         dummyCap.quaternion.identity();
+
+        dummyCap.position.copy(_start);
         dummyCap.updateMatrix();
-        this.simCapMesh.setMatrixAt(extrI, dummyCap.matrix);
+        this.simCapMesh.setMatrixAt(extrI * 2, dummyCap.matrix);
+
+        dummyCap.position.copy(_end);
+        dummyCap.updateMatrix();
+        this.simCapMesh.setMatrixAt(extrI * 2 + 1, dummyCap.matrix);
 
         // Colour: respect material override or use per-section palette.
         if (params.material.override_color) {
@@ -1089,7 +1236,8 @@ export class ThreeScene {
           _col.set(SECTION_COLOR[seg.section] ?? "#cccccc");
         }
         this.simExtrudeMesh.setColorAt(extrI, _col);
-        this.simCapMesh.setColorAt(extrI, _col);
+        this.simCapMesh.setColorAt(extrI * 2,     _col);
+        this.simCapMesh.setColorAt(extrI * 2 + 1, _col);
 
         extrI++;
       }
@@ -1134,17 +1282,20 @@ export class ThreeScene {
     }
     const segIdx = Math.min(lo, n - 1);
 
-    // Reveal extrusion beads + sphere caps up to current position — just bumps
-    // draw counts, no GPU data re-upload needed.
-    if (this.simExtrudeCountAt) {
-      const bCount = this.simExtrudeCountAt[segIdx];
+    // ── Reveal extrusion beads ───────────────────────────────────────────────
+    // Only reveal COMPLETED segments — hide the current one so the bead never
+    // appears ahead of the moving nozzle.  The live extrusion elbow (below)
+    // visually represents the bead currently being deposited.
+    if (this.simExtrudeCountAt && this.simSegments) {
+      const rawCount          = this.simExtrudeCountAt[segIdx];
+      const currentIsExtrude  = this.simSegments[segIdx]?.is_extrusion ?? false;
+      const bCount            = Math.max(0, rawCount - (currentIsExtrude ? 1 : 0));
       if (this.simExtrudeMesh) this.simExtrudeMesh.count = bCount;
-      if (this.simCapMesh)     this.simCapMesh.count     = bCount;
+      // Two cap spheres per extrusion segment (start + end), so cap count = 2 × bead count.
+      if (this.simCapMesh)     this.simCapMesh.count     = bCount * 2;
     }
 
-    // Move nozzle — lerp within the current segment for smooth travel.
-    // Binary search lands on the first segment whose cumDist >= distanceMm,
-    // so we interpolate t = (distanceMm - segStart) / segLen  ∈ [0,1].
+    // ── Move nozzle + update live extrusion ──────────────────────────────────
     if (this.simNozzleGroup) {
       if (distanceMm > 0 && segIdx < n) {
         const prevDist = segIdx > 0 ? cumDist[segIdx - 1] : 0;
@@ -1155,11 +1306,34 @@ export class ThreeScene {
         const off1 = segIdx * 6 + 3; // end   of segment
         const pos  = this.simAllPositions;
 
+        // Tip exactly at the filament centre-line.
         this.simNozzleGroup.position.set(
           pos[off0]     + (pos[off1]     - pos[off0])     * t,
           pos[off0 + 1] + (pos[off1 + 1] - pos[off0 + 1]) * t,
           pos[off0 + 2] + (pos[off1 + 2] - pos[off0 + 2]) * t,
         );
+
+        // ── Rotate extrusion elbow to trail behind the nozzle ─────────────
+        // The elbow curve was built pointing in −X.  Rotating it around Z by
+        // the travel angle makes the exit face the direction the nozzle came
+        // FROM (opposite to travel = "behind"), so paste always trails behind.
+        const elbowGroup = this.simNozzleGroup.userData.elbowGroup as THREE.Group | null;
+        if (elbowGroup) {
+          const dx = pos[off1]     - pos[off0];
+          const dy = pos[off1 + 1] - pos[off0 + 1];
+          elbowGroup.rotation.z = Math.atan2(dy, dx);
+        }
+
+        // ── Sync extrusion colour to current section / material override ───
+        const extrusionMat = this.simNozzleGroup.userData.extrusionMat as THREE.MeshStandardMaterial | null;
+        if (extrusionMat && this.simSegments && this.simMaterialState) {
+          const seg = this.simSegments[segIdx];
+          const hex = this.simMaterialState.override_color
+            ? this.simMaterialState.color
+            : (SECTION_COLOR[seg.section] ?? "#cccccc");
+          extrusionMat.color.set(hex);
+        }
+
         this.simNozzleGroup.visible = true;
       } else {
         this.simNozzleGroup.visible = false;
@@ -1196,6 +1370,18 @@ export class ThreeScene {
       capMat.needsUpdate     = true;
     }
 
+    // ── Live extrusion material (elbow + paste drop) ────────────────────────
+    if (this.simNozzleGroup) {
+      const extrusionMat = this.simNozzleGroup.userData.extrusionMat as THREE.MeshStandardMaterial | null;
+      if (extrusionMat) {
+        extrusionMat.roughness       = beadMat.roughness;
+        extrusionMat.metalness       = beadMat.metalness;
+        extrusionMat.envMapIntensity = envInt;
+        extrusionMat.needsUpdate     = true;
+      }
+    }
+    this.simMaterialState = mat;
+
     // ── Per-instance colours ───────────────────────────────────────────────
     // Re-stamp every instance so colour-override toggle takes effect live.
     if (this.simSegments) {
@@ -1206,8 +1392,10 @@ export class ThreeScene {
         col.set(mat.override_color ? mat.color : SECTION_COLOR[seg.section] ?? "#cccccc");
         if (this.simExtrudeMesh.instanceColor)
           this.simExtrudeMesh.setColorAt(extrI, col);
-        if (this.simCapMesh?.instanceColor)
-          this.simCapMesh.setColorAt(extrI, col);
+        if (this.simCapMesh?.instanceColor) {
+          this.simCapMesh.setColorAt(extrI * 2,     col);
+          this.simCapMesh.setColorAt(extrI * 2 + 1, col);
+        }
         extrI++;
         if (extrI >= this.simExtrudeTotal) break;
       }
@@ -1250,6 +1438,7 @@ export class ThreeScene {
     this.simTotalDist      = 0;
     this.simExtrudeTotal   = 0;
     this.simSegments       = null;
+    this.simMaterialState  = null;
 
     // Restore floor/shadow frustum to defaults; setMesh will re-establish
     // proper bounds as soon as the tube mesh is rebuilt after sim exit.
