@@ -5,7 +5,7 @@ import { FileText, Move3d } from "lucide-react";
 import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
 import {
-  SECTION_TYPE_BY_INDEX, type MeshData,
+  sectionVisibilityMask, type MeshData,
 } from "@/lib/types";
 import { useApp } from "@/store";
 import { cn } from "@/lib/utils";
@@ -63,13 +63,12 @@ export function Viewport() {
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const section_visible = SECTION_TYPE_BY_INDEX.map((s) => secVis[s]);
         const cmd = brepPrev ? "build_brep_preview" : "build_mesh";
         const data = await invoke<MeshData>(cmd, {
           parsed,
           params: tube,
           showTravel,
-          sectionVisible: section_visible,
+          sectionVisible: sectionVisibilityMask(secVis),
           layerMin,
           layerMax,
         });

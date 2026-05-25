@@ -8,6 +8,7 @@ import {
   type BrepFilletState, type SectionType,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_BREP_FILLET, SECTION_TYPES,
+  SECTION_TYPE_BY_INDEX,
 } from "@/lib/types";
 
 interface AppState {
@@ -111,7 +112,7 @@ export const useApp = create<AppState>((set) => ({
   setLayerMax: (v) => set({ layerMax: v }),
 
   sectionVisible: Object.fromEntries(
-    SECTION_TYPES.map((s) => [s, true]),
+    SECTION_TYPE_BY_INDEX.map((s) => [s, true]),
   ) as Record<SectionType, boolean>,
   toggleSection: (sec) => set((s) => ({
     sectionVisible: { ...s.sectionVisible, [sec]: !s.sectionVisible[sec] },

@@ -97,6 +97,12 @@ export const SECTION_TYPE_BY_INDEX: SectionType[] = [
   "unknown",        // 10
 ];
 
+export function sectionVisibilityMask(
+  visible: Partial<Record<SectionType, boolean>>,
+): boolean[] {
+  return SECTION_TYPE_BY_INDEX.map((section) => visible[section] ?? true);
+}
+
 export const SECTION_LABEL: Record<SectionType, string> = {
   perimeter:       "Perimeter",
   inner_perimeter: "Inner Wall",

@@ -7,7 +7,7 @@ import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
 import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
-import { SECTION_TYPE_BY_INDEX, type BrepExportResult, type ExportResult } from "@/lib/types";
+import { sectionVisibilityMask, type BrepExportResult, type ExportResult } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type Format = "stl" | "obj" | "step";
@@ -29,7 +29,7 @@ export function ExportTab() {
   const disabled = !parsed || busy !== null;
 
   function sectionVec(): boolean[] {
-    return SECTION_TYPE_BY_INDEX.map((s) => sectionVis[s]);
+    return sectionVisibilityMask(sectionVis);
   }
 
   async function exportMesh(format: Format) {
