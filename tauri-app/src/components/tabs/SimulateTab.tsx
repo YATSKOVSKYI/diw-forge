@@ -125,14 +125,14 @@ export function SimulateTab() {
           label="Speed"
           unit="mm/s"
           value={sim.speed}
-          min={5}
-          max={600}
-          step={5}
-          digits={0}
+          min={0.1}
+          max={100}
+          step={0.1}
+          digits={1}
           onChange={(v) => setSim({ speed: v })}
         />
         <p className="text-[11px] text-muted-foreground -mt-1">
-          60 mm/s = real ceramic/FDM printer speed.  Use the ×N buttons on the playback bar for quick switching.
+          1 mm/s = real-time ceramic extrusion.  Use the preset buttons on the playback bar for quick switching.
         </p>
       </Section>
 

@@ -675,6 +675,10 @@ export class ThreeScene {
   // InstancedMesh of unit-cylinder beads — one instance per extrusion segment.
   // Progressive reveal via .count; responds to scene lighting + casts shadows.
   private simExtrudeMesh: THREE.InstancedMesh | null = null;
+  // Total allocated instance capacity (stored for updateSimMaterial colour re-sweep).
+  private simExtrudeTotal = 0;
+  // Segments reference kept so updateSimMaterial can re-apply per-section colours.
+  private simSegments: Segment[] | null = null;
 
   private simNozzleGroup:     THREE.Group    | null = null;
   private simNozzleMaterials: THREE.Material[]       = [];
@@ -682,20 +686,23 @@ export class ThreeScene {
   // ── Ceramic syringe extruder builder ─────────────────────────────────────
   //
   // Ceramic / paste printers use a dispensing syringe, NOT an FDM hot-end.
+  // The dispensing needle is a straight metal cylinder — NO cone or taper at
+  // the tip.  The inner diameter equals the filament diameter; the outer
+  // diameter adds a proportional wall (dispensing-needle gauge convention).
+  //
   // Assembly (Z-up, group origin = nozzle tip at the print surface):
   //
-  //   Z=0          nozzle tip  (group origin)
-  //   Z=0..2       needle bevel  (stainless, tapers r 0→0.6 mm)
-  //   Z=2..22      needle tube   (stainless, r=0.6 mm — dispensing needle)
-  //   Z=22..30     luer-lock     (stainless, cone r 0.6→7 mm)
-  //   Z=30..36     mount collar  (stainless, r=7 mm)
-  //   Z=36..96     syringe barrel ("bottom half" – dominant visual element)
-  //   Z=96..98     paste plug    (ceramic paste visible at barrel opening)
-  //   Z=33..37     finger flanges (two ear-tabs, ±18 mm in X)
+  //   Z=0          nozzle tip — flat end of the dispensing needle
+  //   Z=0..22      needle tube  (stainless, straight cylinder)
+  //   Z=22..30     luer-lock    (stainless, cone outerR→7 mm)
+  //   Z=30..36     mount collar (stainless, r=7 mm)
+  //   Z=36..96     syringe barrel (white plastic, r=13.5 mm)
+  //   Z=96..98     paste plug   (ceramic paste colour)
+  //   Z=33..37     finger flanges (two ear-tabs)
   //
   // CylinderGeometry is Y-up; rotation.x = +π/2 aligns it with Z so that
   // radiusTop → Z = centerZ + h/2 and radiusBottom → Z = centerZ − h/2.
-  private buildSimNozzle(): THREE.Group {
+  private buildSimNozzle(filamentDiameter: number): THREE.Group {
     const group = new THREE.Group();
     const mats  = this.simNozzleMaterials;
 
@@ -704,19 +711,20 @@ export class ThreeScene {
       color: 0xc6d0d8, metalness: 0.92, roughness: 0.12,
       envMapIntensity: 1.2,
     });
-    // Opaque white/off-white plastic barrel (full of ceramic paste — can't see through)
     const barrelMat = new THREE.MeshStandardMaterial({
       color: 0xeef1f4, metalness: 0.04, roughness: 0.38,
       envMapIntensity: 0.9,
     });
-    // Ceramic paste visible at the open top of the barrel
     const pasteMat = new THREE.MeshStandardMaterial({
       color: 0xddd4be, metalness: 0.0, roughness: 0.94,
     });
-    mats.push(steel, barrelMat, pasteMat);
+    // Dark disk at the nozzle tip to show the dispensing opening
+    const tipMat = new THREE.MeshStandardMaterial({
+      color: 0x111111, metalness: 0.6, roughness: 0.4,
+    });
+    mats.push(steel, barrelMat, pasteMat, tipMat);
 
     // ── Geometry helpers ───────────────────────────────────────────────────
-    // After rotation.x = +π/2: rTop → Z = cz + h/2,  rBot → Z = cz − h/2
     const addCyl = (
       rTop: number, rBot: number, h: number, cz: number,
       mat: THREE.Material, shadow = false,
@@ -731,7 +739,6 @@ export class ThreeScene {
       group.add(mesh);
     };
 
-    // Box: width=X, depth=Y, height=Z, centred at cz
     const addBox = (
       w: number, d: number, h: number, cz: number,
       mat: THREE.Material, shadow = false,
@@ -742,36 +749,48 @@ export class ThreeScene {
       group.add(mesh);
     };
 
-    // ── Needle ─────────────────────────────────────────────────────────────
-    // rBot=0 → tip at Z = 1.0 − 1.0 = 0 ✓
-    addCyl(0.6,  0,   2.0,  1.0, steel);          // bevel:   Z 0..2
-    addCyl(0.6,  0.6, 20.0, 12.0, steel);          // tube:    Z 2..22
-    // Luer-lock cone: rBot=0.6 at Z=22, rTop=7 at Z=30
-    addCyl(7.0,  0.6, 8.0,  26.0, steel);          // luer:    Z 22..30
-    addCyl(7.0,  7.0, 6.0,  33.0, steel);          // collar:  Z 30..36
+    // ── Needle — straight cylinder, no taper ──────────────────────────────
+    // Inner diameter = filament diameter; wall is min 0.12 mm, min 35 % of innerR.
+    // Outer radius is kept at a minimum of 0.40 mm so the needle is always visible.
+    const innerR  = filamentDiameter / 2;
+    const wallThk = Math.max(0.12, innerR * 0.35);
+    const outerR  = Math.max(0.40, innerR + wallThk);
 
-    // ── Syringe barrel ─────────────────────────────────────────────────────
-    addCyl(13.5, 13.5, 60.0, 66.0, barrelMat, true); // barrel: Z 36..96
-    addCyl(12.2, 12.2,  2.0, 97.0, pasteMat);        // paste:  Z 96..98
+    // Straight needle tube: Z 0..22 (centered at 11)
+    addCyl(outerR, outerR, 22.0, 11.0, steel);
 
-    // Finger-grip flanges (two ear-tabs on the barrel sides)
-    addBox(36, 7, 4, 35, steel, false);               // ears:   Z 33..37
+    // Flat dark disk at Z=0 — shows the dispensing opening
+    const tipDisk = new THREE.Mesh(
+      new THREE.CircleGeometry(outerR, 20),
+      tipMat,
+    );
+    tipDisk.rotation.x = Math.PI;   // face downward (−Z direction)
+    tipDisk.position.z = 0;
+    group.add(tipDisk);
 
-    // ── Lighting ───────────────────────────────────────────────────────────
-    // Neutral-warm point light at the nozzle tip — illuminates freshly
-    // laid material without orange/hot tint (ceramic stays cold).
+    // ── Luer-lock / mount ─────────────────────────────────────────────────
+    addCyl(7.0,  outerR, 8.0,  26.0, steel);   // luer:    Z 22..30
+    addCyl(7.0,  7.0,    6.0,  33.0, steel);   // collar:  Z 30..36
+
+    // ── Syringe barrel ────────────────────────────────────────────────────
+    addCyl(13.5, 13.5, 60.0, 66.0, barrelMat, true);  // barrel: Z 36..96
+    addCyl(12.2, 12.2,  2.0, 97.0, pasteMat);          // paste:  Z 96..98
+
+    // Finger-grip ear-tabs
+    addBox(36, 7, 4, 35, steel, false);                 // ears:   Z 33..37
+
+    // ── Lighting ──────────────────────────────────────────────────────────
     const nozzleLight = new THREE.PointLight(0xfff4e0, 14, 55, 1.7);
     nozzleLight.position.set(0, 0, 0);
     group.add(nozzleLight);
 
-    // Faint ambient fill around the barrel body
     const bodyLight = new THREE.PointLight(0xe8eeff, 3, 80, 1.5);
     bodyLight.position.set(0, 0, 60);
     group.add(bodyLight);
 
-    // ── Glow at nozzle exit (very subtle — ceramic doesn't glow) ───────────
+    // Very subtle glow sphere at nozzle tip (ceramic is cold — nearly invisible)
     const glowMat = new THREE.MeshBasicMaterial({
-      color: 0xfff0d0, transparent: true, opacity: 0.12,
+      color: 0xfff0d0, transparent: true, opacity: 0.10,
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
     mats.push(glowMat);
@@ -785,13 +804,22 @@ export class ThreeScene {
   /**
    * Load all segments into GPU buffers and return total path length (mm).
    * Travel segments move the nozzle but leave no visual trace.
-   * Also recomputes the shadow-camera frustum from the actual segment extents
-   * so the barrel casts crisp shadows even when no tube mesh is loaded.
+   *
+   * `params.filamentDiameter` controls bead radius and needle outer diameter
+   * so the simulation matches the tube mesh shown in the regular 3D view.
+   * `params.material` syncs roughness / metalness / colour-override.
    */
-  setSimSegments(segments: Segment[], _showTravel: boolean): number {
+  setSimSegments(
+    segments: Segment[],
+    _showTravel: boolean,
+    params: { filamentDiameter: number; material: MaterialState },
+  ): number {
     this.clearSim();
     const n = segments.length;
     if (n === 0) return 0;
+
+    // Keep reference for lightweight colour updates in updateSimMaterial().
+    this.simSegments = segments;
 
     // Count extrusion segments
     let extrudeTotal = 0;
@@ -852,22 +880,27 @@ export class ThreeScene {
     // Progressive reveal: set .count = N each frame (N = segments printed so
     // far).  Only the first N instance matrices are drawn; zero re-uploads.
     if (extrudeTotal > 0) {
-      // Unit cylinder along Y axis — we scale Y per-instance to segment length.
-      // 10 radial segments gives smooth highlight without excess triangles.
-      // Slightly flattened in Z (0.85× scale baked in) so adjacent layers
-      // have a visible gap and the cross-section looks like a squashed bead.
-      const beadGeom = new THREE.CylinderGeometry(0.22, 0.22, 1.0, 10, 1, false);
+      // Bead radius = half the filament diameter so the simulation cross-section
+      // matches the tube mesh rendered in the regular 3D view.
+      const beadR = params.filamentDiameter / 2;
 
-      // White base × instanceColor = pure instanceColor.
-      // Matte ceramic-like roughness; slight env-map for highlight.
+      // Unit cylinder (height = 1) along the Y axis.  Y is scaled per-instance
+      // to segment length; X/Z give the bead cross-section.
+      // Z is squashed to 0.75 × radius so adjacent layers stay visually distinct
+      // (the squash mimics the real flattening of extruded clay on deposition).
+      const beadGeom = new THREE.CylinderGeometry(beadR, beadR, 1.0, 10, 1, false);
+
+      // White base × instanceColor = final colour.
+      // Roughness / metalness mirror the Look-tab material settings.
       const beadMat = new THREE.MeshStandardMaterial({
         color:           0xffffff,
-        roughness:       0.68,
-        metalness:       0.0,
+        roughness:       Math.max(params.material.roughness, 0.045),
+        metalness:       params.material.metallic,
         envMapIntensity: 0.55,
       });
 
-      this.simExtrudeMesh = new THREE.InstancedMesh(beadGeom, beadMat, extrudeTotal);
+      this.simExtrudeTotal = extrudeTotal;
+      this.simExtrudeMesh  = new THREE.InstancedMesh(beadGeom, beadMat, extrudeTotal);
       this.simExtrudeMesh.count          = 0;   // start fully hidden
       this.simExtrudeMesh.castShadow     = true;
       this.simExtrudeMesh.receiveShadow  = true;
@@ -898,16 +931,22 @@ export class ThreeScene {
           dummy.quaternion.identity();
         } else {
           dummy.position.addVectors(_start, _end).multiplyScalar(0.5);
-          // Scale: X/Z = bead radius (identity), Y = segment length
-          // Z is squashed slightly so overlapping layers look distinct
-          dummy.scale.set(1, len, 0.82);
+          // X/Z = bead radius (geometry already has beadR);
+          // Y = segment length; Z squashed to 0.75 × radius to mimic clay
+          // flattening on deposition and keep adjacent layers visually distinct.
+          dummy.scale.set(1, len, 0.75);
           dummy.quaternion.setFromUnitVectors(yAxis, _dir.normalize());
         }
 
         dummy.updateMatrix();
         this.simExtrudeMesh.setMatrixAt(extrI, dummy.matrix);
 
-        _col.set(SECTION_COLOR[seg.section] ?? "#cccccc");
+        // Colour: respect material override or use per-section palette.
+        if (params.material.override_color) {
+          _col.set(params.material.color);
+        } else {
+          _col.set(SECTION_COLOR[seg.section] ?? "#cccccc");
+        }
         this.simExtrudeMesh.setColorAt(extrI, _col);
 
         extrI++;
@@ -922,7 +961,7 @@ export class ThreeScene {
 
     // ── Syringe extruder assembly ──────────────────────────────────────────
     this.simNozzleMaterials = [];
-    this.simNozzleGroup     = this.buildSimNozzle();
+    this.simNozzleGroup     = this.buildSimNozzle(params.filamentDiameter);
     this.simNozzleGroup.visible = false;
     this.scene.add(this.simNozzleGroup);
 
@@ -983,6 +1022,40 @@ export class ThreeScene {
   /** Total path distance in mm (available after setSimSegments). */
   getSimTotalDist(): number { return this.simTotalDist; }
 
+  /**
+   * Lightweight material sync — updates bead appearance without rebuilding
+   * geometry or resetting playback position.  Call when the user changes
+   * roughness / metalness / colour-override in the Look tab while sim is active.
+   */
+  updateSimMaterial(mat: MaterialState) {
+    if (!this.simExtrudeMesh) return;
+
+    // ── Bead surface properties ────────────────────────────────────────────
+    const beadMat = this.simExtrudeMesh.material as THREE.MeshStandardMaterial;
+    beadMat.roughness = Math.max(mat.roughness, 0.045);
+    beadMat.metalness = mat.metallic;
+    beadMat.needsUpdate = true;
+
+    // ── Per-instance colours ───────────────────────────────────────────────
+    // Re-stamp every instance so colour-override toggle takes effect live.
+    if (this.simExtrudeMesh.instanceColor && this.simSegments) {
+      const col = new THREE.Color();
+      let extrI = 0;
+      for (const seg of this.simSegments) {
+        if (!seg.is_extrusion) continue;
+        if (mat.override_color) {
+          col.set(mat.color);
+        } else {
+          col.set(SECTION_COLOR[seg.section] ?? "#cccccc");
+        }
+        this.simExtrudeMesh.setColorAt(extrI, col);
+        extrI++;
+        if (extrI >= this.simExtrudeTotal) break;
+      }
+      this.simExtrudeMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
   /** Remove all simulation geometry and free GPU resources. */
   clearSim() {
     if (this.simExtrudeMesh) {
@@ -1006,6 +1079,8 @@ export class ThreeScene {
     this.simAllCumDist     = null;
     this.simExtrudeCountAt = null;
     this.simTotalDist      = 0;
+    this.simExtrudeTotal   = 0;
+    this.simSegments       = null;
 
     // Restore floor/shadow frustum to defaults; setMesh will re-establish
     // proper bounds as soon as the tube mesh is rebuilt after sim exit.
