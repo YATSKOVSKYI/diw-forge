@@ -298,7 +298,7 @@ export const DEFAULT_SIM: SimState = {
   mode:     false,
   playing:  false,
   progress: 0,
-  speed:    60,    // mm/s — matches a typical FDM/ceramic printer perimeter speed
+  speed:    1.0,   // mm/s — typical ceramic extrusion deposition speed
 };
 
 // ── G-code export result ─────────────────────────────────────────────────────

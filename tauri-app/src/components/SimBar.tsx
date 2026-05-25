@@ -4,8 +4,13 @@
  *
  * Layout (bottom → top):
  *   ┌─────────────────────────────────────────────────────────────┐
- *   │  ▶ PLAY  ↺ RESET  ──────[progress]──────  1000/12345  1×   │
+ *   │  ▶ PLAY  ↺ RESET  ──────[progress]──────  12.3 / 240 mm  1 mm/s  │
  *   └─────────────────────────────────────────────────────────────┘
+ *
+ * Positioning: the motion.div is full-width (inset-x-0) and uses flex
+ * justify-center so the content is always centred in the 3D viewport.
+ * Avoiding CSS translate on the motion element prevents Framer Motion
+ * from clobbering the horizontal offset when it injects its own y-transform.
  */
 import { useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -13,18 +18,22 @@ import { Play, Pause, RotateCcw, Gauge } from "lucide-react";
 import { useApp } from "@/store";
 import { cn } from "@/lib/utils";
 
-// Speed presets in mm/s.  ×1 ≈ 60 mm/s matches a real mid-speed ceramic printer.
+// Speed presets in mm/s — from ultra-slow detail review to fast overview.
+// Ceramic extrusion is typically 1–15 mm/s; go slower to trace each bead.
 const SPEED_PRESETS = [
-  { label: "×¼",  value: 15  },   //  15 mm/s — very slow detail
-  { label: "×½",  value: 30  },   //  30 mm/s — slow
-  { label: "×1",  value: 60  },   //  60 mm/s — real-time (typical ceramic/FDM)
-  { label: "×2",  value: 120 },   // 120 mm/s
-  { label: "×5",  value: 300 },   // 300 mm/s
-  { label: "×10", value: 600 },   // 600 mm/s — fast overview
+  { label: "0.1",  value: 0.1   },  //  ultra slow — trace every bead
+  { label: "0.5",  value: 0.5   },  //  slow detail
+  { label: "1",    value: 1.0   },  //  real-time ceramic (default)
+  { label: "5",    value: 5.0   },  //  fast
+  { label: "20",   value: 20.0  },  //  very fast
+  { label: "100",  value: 100.0 },  //  overview sweep
 ];
 
+/** Float-safe equality for speed preset highlight. */
+const speedEq = (a: number, b: number) => Math.abs(a - b) < 0.001;
+
 interface Props {
-  /** Total segment count (from sim setup). */
+  /** Total path distance in mm (from sim setup). */
   totalSegments: number;
   /** Called when the user drags/clicks the progress bar. */
   onSeek: (progress: number) => void;
@@ -38,9 +47,9 @@ export function SimBar({ totalSegments, onSeek }: Props) {
 
   if (!sim.mode) return null;
 
-  const progress    = Math.min(Math.max(sim.progress, 0), 1);
-  const currentMm   = progress * totalSegments;          // totalSegments = totalDist mm
-  const currentSeg  = Math.round(progress * totalSegments);
+  const progress   = Math.min(Math.max(sim.progress, 0), 1);
+  const currentMm  = progress * totalSegments;
+  const currentSeg = Math.round(progress * totalSegments);
 
   // ── Progress bar interaction ───────────────────────────────────────────────
   function pointerOnTrack(e: React.PointerEvent) {
@@ -48,8 +57,6 @@ export function SimBar({ totalSegments, onSeek }: Props) {
     const rect = trackRef.current.getBoundingClientRect();
     const p    = Math.min(Math.max((e.clientX - rect.left) / rect.width, 0), 1);
     onSeek(p);
-
-    // Capture pointer so drag works outside the element
     trackRef.current.setPointerCapture(e.pointerId);
   }
 
@@ -63,7 +70,6 @@ export function SimBar({ totalSegments, onSeek }: Props) {
   // ── Helpers ────────────────────────────────────────────────────────────────
   function togglePlay() {
     if (sim.progress >= 1) {
-      // At end — restart
       onSeek(0);
       setSim({ playing: true });
     } else {
@@ -79,116 +85,126 @@ export function SimBar({ totalSegments, onSeek }: Props) {
   return (
     <AnimatePresence>
       {sim.mode && (
+        /*
+         * Use inset-x-0 + flex justify-center instead of left-1/2 -translate-x-1/2
+         * because Framer Motion replaces the `transform` CSS property when animating
+         * `y`, which would clobber Tailwind's translateX(-50%) and push the bar
+         * off-centre.  flex justify-center is immune to that issue.
+         */
         <motion.div
           key="simbar"
           initial={{ y: 80, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
+          animate={{ y: 0,  opacity: 1 }}
           exit  ={{ y: 80, opacity: 0 }}
           transition={{ type: "spring", stiffness: 340, damping: 32 }}
-          className={cn(
-            "absolute bottom-3 left-1/2 -translate-x-1/2",
-            "w-[min(680px,calc(100%-32px))]",
+          className="absolute inset-x-0 bottom-3 flex justify-center px-4 pointer-events-none"
+        >
+          <div className={cn(
+            "pointer-events-auto w-full max-w-[680px]",
             "glass shadow-2xl shadow-black/30",
             "rounded-2xl border border-border/50",
             "px-4 py-3",
-          )}
-        >
-          <div className="flex items-center gap-3">
+          )}>
+            <div className="flex items-center gap-3">
 
-            {/* Play / Pause */}
-            <button
-              type="button"
-              onClick={togglePlay}
-              title={sim.playing ? "Pause" : "Play"}
-              className={cn(
-                "flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center",
-                "transition-colors",
-                sim.playing
-                  ? "bg-primary text-primary-foreground hover:bg-primary/90"
-                  : "bg-secondary/80 text-foreground hover:bg-accent",
-              )}
-            >
-              {sim.playing
-                ? <Pause  className="w-4 h-4" />
-                : <Play   className="w-4 h-4" />}
-            </button>
-
-            {/* Reset */}
-            <button
-              type="button"
-              onClick={reset}
-              title="Reset to start"
-              className={cn(
-                "flex-shrink-0 w-8 h-8 rounded-xl flex items-center justify-center",
-                "bg-secondary/60 text-muted-foreground hover:text-foreground hover:bg-accent",
-                "transition-colors",
-              )}
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Progress track */}
-            <div className="flex-1 flex flex-col gap-1 min-w-0">
-              {/* Track */}
-              <div
-                ref={trackRef}
-                role="slider"
-                aria-valuemin={0}
-                aria-valuemax={totalSegments}
-                aria-valuenow={currentSeg}
-                tabIndex={0}
-                className="relative h-2 rounded-full bg-secondary/70 cursor-pointer group"
-                onPointerDown={pointerOnTrack}
-                onPointerMove={pointerMoveOnTrack}
-                onKeyDown={(e) => {
-                  const step = 0.01;
-                  if (e.key === "ArrowRight") onSeek(Math.min(progress + step, 1));
-                  if (e.key === "ArrowLeft")  onSeek(Math.max(progress - step, 0));
-                }}
+              {/* Play / Pause */}
+              <button
+                type="button"
+                onClick={togglePlay}
+                title={sim.playing ? "Pause" : "Play"}
+                className={cn(
+                  "flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center",
+                  "transition-colors",
+                  sim.playing
+                    ? "bg-primary text-primary-foreground hover:bg-primary/90"
+                    : "bg-secondary/80 text-foreground hover:bg-accent",
+                )}
               >
-                {/* Filled portion */}
-                <div
-                  className="absolute inset-y-0 left-0 rounded-full bg-primary transition-none"
-                  style={{ width: `${progress * 100}%` }}
-                />
-                {/* Thumb */}
-                <div
-                  className={cn(
-                    "absolute top-1/2 -translate-y-1/2 -translate-x-1/2",
-                    "w-3.5 h-3.5 rounded-full bg-primary border-2 border-background",
-                    "shadow-md opacity-0 group-hover:opacity-100 transition-opacity",
-                  )}
-                  style={{ left: `${progress * 100}%` }}
-                />
-              </div>
+                {sim.playing
+                  ? <Pause className="w-4 h-4" />
+                  : <Play  className="w-4 h-4" />}
+              </button>
 
-              {/* Distance counter */}
-              <div className="flex justify-between text-[10px] text-muted-foreground tabular-nums">
-                <span>{currentMm.toFixed(1)} mm</span>
-                <span>{totalSegments.toFixed(0)} mm total</span>
-              </div>
-            </div>
+              {/* Reset */}
+              <button
+                type="button"
+                onClick={reset}
+                title="Reset to start"
+                className={cn(
+                  "flex-shrink-0 w-8 h-8 rounded-xl flex items-center justify-center",
+                  "bg-secondary/60 text-muted-foreground hover:text-foreground hover:bg-accent",
+                  "transition-colors",
+                )}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
 
-            {/* Speed selector */}
-            <div className="flex-shrink-0 flex items-center gap-1.5">
-              <Gauge className="w-3 h-3 text-muted-foreground" />
-              <div className="flex gap-px rounded-lg border border-border/60 overflow-hidden bg-secondary/40">
-                {SPEED_PRESETS.map((p) => (
-                  <button
-                    key={p.value}
-                    type="button"
-                    onClick={() => setSim({ speed: p.value })}
+              {/* Progress track */}
+              <div className="flex-1 flex flex-col gap-1 min-w-0">
+                <div
+                  ref={trackRef}
+                  role="slider"
+                  aria-valuemin={0}
+                  aria-valuemax={totalSegments}
+                  aria-valuenow={currentSeg}
+                  tabIndex={0}
+                  className="relative h-2 rounded-full bg-secondary/70 cursor-pointer group"
+                  onPointerDown={pointerOnTrack}
+                  onPointerMove={pointerMoveOnTrack}
+                  onKeyDown={(e) => {
+                    const step = 0.01;
+                    if (e.key === "ArrowRight") onSeek(Math.min(progress + step, 1));
+                    if (e.key === "ArrowLeft")  onSeek(Math.max(progress - step, 0));
+                  }}
+                >
+                  {/* Filled portion */}
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full bg-primary transition-none"
+                    style={{ width: `${progress * 100}%` }}
+                  />
+                  {/* Thumb */}
+                  <div
                     className={cn(
-                      "px-2 h-6 text-[10px] font-medium transition-colors",
-                      sim.speed === p.value
-                        ? "bg-primary text-primary-foreground"
-                        : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                      "absolute top-1/2 -translate-y-1/2 -translate-x-1/2",
+                      "w-3.5 h-3.5 rounded-full bg-primary border-2 border-background",
+                      "shadow-md opacity-0 group-hover:opacity-100 transition-opacity",
                     )}
-                  >
-                    {p.label}
-                  </button>
-                ))}
+                    style={{ left: `${progress * 100}%` }}
+                  />
+                </div>
+
+                {/* Distance counter */}
+                <div className="flex justify-between text-[10px] text-muted-foreground tabular-nums">
+                  <span>{currentMm.toFixed(1)} mm</span>
+                  <span>{totalSegments.toFixed(0)} mm total</span>
+                </div>
               </div>
+
+              {/* Speed selector */}
+              <div className="flex-shrink-0 flex items-center gap-1">
+                <div className="flex flex-col items-center gap-0.5 mr-0.5">
+                  <Gauge className="w-3 h-3 text-muted-foreground" />
+                  <span className="text-[8px] text-muted-foreground leading-none">mm/s</span>
+                </div>
+                <div className="flex gap-px rounded-lg border border-border/60 overflow-hidden bg-secondary/40">
+                  {SPEED_PRESETS.map((p) => (
+                    <button
+                      key={p.value}
+                      type="button"
+                      onClick={() => setSim({ speed: p.value })}
+                      className={cn(
+                        "px-1.5 h-6 text-[10px] font-medium transition-colors",
+                        speedEq(sim.speed, p.value)
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                      )}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
             </div>
           </div>
         </motion.div>

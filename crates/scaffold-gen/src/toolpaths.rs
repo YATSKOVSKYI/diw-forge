@@ -201,6 +201,14 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
 
         let mut pts = build_layer_serpentine(p, rotated, z, reverse);
         if pts.len() < 2 { continue; }
+
+        // Round sharp 90° corners with circular arcs when a non-zero radius
+        // has been requested.  This must run before extend_leg_ends so the
+        // endpoint extension applies to the arc-rounded path.
+        if p.corner_radius > 1e-6 {
+            pts = round_corners(&pts, p.corner_radius);
+        }
+
         if p.extend_leg_ends {
             extend_endpoints(&mut pts, p.filament_diameter * 0.5);
         }
@@ -377,22 +385,152 @@ fn legs_that_fit(usable: f32, diameter: f32, pitch: f32) -> u32 {
 // Polyline → Segment conversion (matches gcode_parser output contract)
 // ───────────────────────────────────────────────────────────────────────────
 
+/// Replace each interior point in `pts` with a smooth circular arc of radius `r`.
+///
+/// The serpentine snake makes clean 90° turns; this function replaces each
+/// sharp corner with a quarter-circle arc sampled at `ARC_SEGS` points so the
+/// printed path looks realistic and the simulation nozzle glides smoothly
+/// around every turn.
+///
+/// Collinear points (dot > 0.999, i.e. angle < ~2.5°) are passed through
+/// unchanged.  The radius is clamped to 45% of the shorter adjacent segment so
+/// arcs never overlap even at very tight spacing.
+fn round_corners(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
+    const ARC_SEGS: usize = 8;
+
+    let n = pts.len();
+    if n < 3 || r <= 1e-6 {
+        return pts.to_vec();
+    }
+
+    // Each interior corner adds up to ARC_SEGS extra points.
+    let mut out = Vec::with_capacity(n + n * ARC_SEGS);
+
+    // The first point is never replaced.
+    out.push(pts[0]);
+
+    for i in 1..n - 1 {
+        let a = pts[i - 1];
+        let c = pts[i];       // corner point
+        let b = pts[i + 1];
+
+        // Incoming and outgoing 2-D vectors (all points share the same Z in
+        // one layer, so only XY curvature matters).
+        let in_dx = c[0] - a[0];
+        let in_dy = c[1] - a[1];
+        let in_len = (in_dx * in_dx + in_dy * in_dy).sqrt();
+
+        let out_dx = b[0] - c[0];
+        let out_dy = b[1] - c[1];
+        let out_len = (out_dx * out_dx + out_dy * out_dy).sqrt();
+
+        // Degenerate or zero-length adjacent segment — leave corner as-is.
+        if in_len < 1e-6 || out_len < 1e-6 {
+            out.push(c);
+            continue;
+        }
+
+        let ni = [in_dx / in_len, in_dy / in_len];
+        let no = [out_dx / out_len, out_dy / out_len];
+
+        // dot > 0.999 ≈ straight (< ~2.5°) — no rounding needed.
+        let dot = ni[0] * no[0] + ni[1] * no[1];
+        if dot > 0.999 {
+            out.push(c);
+            continue;
+        }
+
+        // Clamp radius so the arc fits within the shorter adjacent segment.
+        let rr = r.min(in_len.min(out_len) * 0.45);
+        if rr < 1e-6 {
+            out.push(c);
+            continue;
+        }
+
+        // Tangent points — where the arc touches the adjacent straight segments.
+        let entry = [c[0] - rr * ni[0], c[1] - rr * ni[1], c[2]];
+        let exit  = [c[0] + rr * no[0], c[1] + rr * no[1], c[2]];
+
+        // Arc centre — perpendicular to ni, directed toward the inside of the turn.
+        //   cross_z > 0  →  CCW (left turn)   →  centre is LEFT  of ni  → (−ni[1],  ni[0])
+        //   cross_z < 0  →  CW  (right turn)  →  centre is RIGHT of ni  → ( ni[1], −ni[0])
+        let cross_z = ni[0] * no[1] - ni[1] * no[0];
+        let (cx, cy) = if cross_z > 0.0 {
+            (entry[0] - ni[1] * rr, entry[1] + ni[0] * rr)
+        } else {
+            (entry[0] + ni[1] * rr, entry[1] - ni[0] * rr)
+        };
+
+        let a_start = (entry[1] - cy).atan2(entry[0] - cx);
+        let a_end   = (exit[1]  - cy).atan2(exit[0]  - cx);
+
+        // Normalise the angular span to the correct winding direction.
+        let mut da = a_end - a_start;
+        if cross_z > 0.0 {
+            if da <= 0.0 { da += 2.0 * std::f32::consts::PI; }   // CCW: positive
+        } else {
+            if da >= 0.0 { da -= 2.0 * std::f32::consts::PI; }   // CW: negative
+        }
+
+        // Emit the tangent entry point (replaces the sharp corner vertex).
+        out.push(entry);
+
+        // Emit ARC_SEGS arc samples (t = 1/ARC_SEGS … 1).  The last sample
+        // equals `exit` and acts as the arc exit tangent point.
+        for k in 1..=ARC_SEGS {
+            let t     = k as f32 / ARC_SEGS as f32;
+            let angle = a_start + da * t;
+            out.push([
+                cx + rr * angle.cos(),
+                cy + rr * angle.sin(),
+                c[2],
+            ]);
+        }
+        // `exit` is already in `out` as the final arc sample — no duplicate push.
+    }
+
+    // The last point is never replaced.
+    out.push(*pts.last().unwrap());
+
+    out
+}
+
 fn polylines_to_segments(paths: &[Toolpath]) -> Vec<Segment> {
+    // Subdivide every polyline edge into sub-segments no longer than this.
+    // 0.50 mm gives ~36 beads per 18 mm leg, matching real ceramic-printer G-code
+    // granularity and making the simulation nozzle travel smoothly bead-by-bead.
+    const MAX_SEG_LEN: f32 = 0.50;
+
     let mut segs = Vec::new();
     for tp in paths {
         for pair in tp.points.windows(2) {
-            // Drop zero-length segments (can occur for r=0 at coincident points).
-            let d = (pair[1][0] - pair[0][0]).abs()
-                  + (pair[1][1] - pair[0][1]).abs()
-                  + (pair[1][2] - pair[0][2]).abs();
-            if d < 1e-6 { continue; }
-            segs.push(Segment {
-                start:        pair[0],
-                end:          pair[1],
-                section:      SectionType::Perimeter,
-                layer:        tp.layer_index,
-                is_extrusion: true,
-            });
+            let sx = pair[1][0] - pair[0][0];
+            let sy = pair[1][1] - pair[0][1];
+            let sz = pair[1][2] - pair[0][2];
+            let len = (sx * sx + sy * sy + sz * sz).sqrt();
+            if len < 1e-6 { continue; }
+
+            // Number of sub-segments: at least 1, each ≤ MAX_SEG_LEN.
+            let n_sub = ((len / MAX_SEG_LEN).ceil() as usize).max(1);
+            for k in 0..n_sub {
+                let t0 = k as f32 / n_sub as f32;
+                let t1 = (k + 1) as f32 / n_sub as f32;
+                segs.push(Segment {
+                    start: [
+                        pair[0][0] + sx * t0,
+                        pair[0][1] + sy * t0,
+                        pair[0][2] + sz * t0,
+                    ],
+                    end: [
+                        pair[0][0] + sx * t1,
+                        pair[0][1] + sy * t1,
+                        pair[0][2] + sz * t1,
+                    ],
+                    section:      SectionType::Perimeter,
+                    layer:        tp.layer_index,
+                    is_extrusion: true,
+                });
+            }
         }
     }
     segs
