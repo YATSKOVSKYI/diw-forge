@@ -1,11 +1,12 @@
 //! Parameters and validation for the P-shape (U-shape) scaffold generator.
 
 use std::fmt;
+use serde::{Deserialize, Serialize};
 
 /// Geometric and topology parameters for a P-shape scaffold.
 ///
 /// All distances are in millimetres; rotation toggles are dimensionless.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct PShapeScaffoldParams {
     /// Overall scaffold length (X extent), mm.
     pub structure_length: f32,
@@ -77,7 +78,8 @@ impl Default for PShapeScaffoldParams {
 
 // ── Validation ───────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScaffoldError {
     NonPositive { field: &'static str, value: f32 },
     Negative { field: &'static str, value: f32 },

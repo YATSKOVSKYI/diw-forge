@@ -1,9 +1,12 @@
-//! Fast, single-pass G-code parser. No external dependencies.
+//! Fast, single-pass G-code parser.
 //!
 //! Supports Marlin, Klipper, PrusaSlicer, Simplify3D, and Bambu Studio dialects.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(usize)]
+#[serde(rename_all = "snake_case")]
 pub enum SectionType {
     Perimeter      = 0,
     InnerPerimeter = 1,
@@ -78,7 +81,7 @@ impl SectionType {
 }
 
 /// A single extruded or travel move.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Segment {
     pub start:        [f32; 3],
     pub end:          [f32; 3],
@@ -87,7 +90,7 @@ pub struct Segment {
     pub is_extrusion: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseResult {
     pub segments:    Vec<Segment>,
     pub layer_count: u32,

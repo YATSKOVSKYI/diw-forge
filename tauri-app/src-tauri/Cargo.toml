@@ -1,0 +1,38 @@
+[package]
+name        = "gcode-studio"
+version     = "0.1.0"
+description = "G-code Studio — 3D viewer and B-Rep exporter"
+authors     = ["Dmytro Yatskovskiy"]
+edition     = "2021"
+
+[lib]
+# Tauri 2 expects a `lib` target for mobile/iOS compatibility and clean
+# separation of business logic from the binary entry-point.
+name       = "gcode_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# ── Tauri ───────────────────────────────────────────────────────────────────
+tauri        = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs     = "2"
+
+# ── Serialization (IPC) ────────────────────────────────────────────────────
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# ── Existing project crates ────────────────────────────────────────────────
+gcode-parser = { path = "../../crates/gcode-parser" }
+mesh-gen     = { path = "../../crates/mesh-gen" }
+brep         = { path = "../../crates/brep" }
+scaffold-gen = { path = "../../crates/scaffold-gen" }
+
+# ── Misc ────────────────────────────────────────────────────────────────────
+log = "0.4"
+
+[features]
+# Custom protocol used by Tauri to serve the frontend in release builds.
+custom-protocol = ["tauri/custom-protocol"]

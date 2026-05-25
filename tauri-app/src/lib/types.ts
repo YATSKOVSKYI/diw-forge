@@ -1,0 +1,174 @@
+// TypeScript mirror of the Rust types exposed via Tauri IPC.
+// Hand-maintained for now; if the contract drifts, switch to `ts-rs` codegen.
+
+export type SectionType =
+  | "perimeter" | "inner_perimeter" | "infill" | "solid_infill"
+  | "support" | "skirt" | "brim" | "bridge" | "raft" | "travel" | "unknown";
+
+export interface Segment {
+  start:        [number, number, number];
+  end:          [number, number, number];
+  section:      SectionType;
+  layer:        number;
+  is_extrusion: boolean;
+}
+
+export interface ParseResult {
+  segments:    Segment[];
+  layer_count: number;
+  bounds_min:  [number, number, number];
+  bounds_max:  [number, number, number];
+  center:      [number, number, number];
+}
+
+// ── Scaffold generator types ────────────────────────────────────────────────
+
+export interface PShapeScaffoldParams {
+  structure_length: number;
+  structure_width:  number;
+  filament_diameter: number;
+  filament_spacing:  number;
+  layer_spacing:     number;
+  layer_count:       number;
+  u_shape_width:     number;
+  u_shape_length:    number;
+  edge_offset:       number;
+  corner_radius:     number;
+  alternate_layer_rotation: boolean;
+  alternate_path_direction: boolean;
+  fit_to_structure: boolean;
+  extend_leg_ends:  boolean;
+}
+
+export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
+  structure_length: 20.0,
+  structure_width:  20.0,
+  filament_diameter: 0.40,
+  filament_spacing:  1.20,
+  layer_spacing:     0.30,
+  layer_count:       6,
+  u_shape_width:     4.0,
+  u_shape_length:    18.0,
+  edge_offset:       0.0,
+  corner_radius:     0.0,
+  alternate_layer_rotation: true,
+  alternate_path_direction: false,
+  fit_to_structure: true,
+  extend_leg_ends:  false,
+};
+
+export interface OrientationLayout {
+  u_length:      number;
+  u_count:       number;
+  used_extent:   number;
+  usable_extent: number;
+  clean_tile:    boolean;
+}
+
+export interface LayoutSummary {
+  y_oriented:      OrientationLayout;
+  x_oriented:      OrientationLayout;
+  total_height:    number;
+  fully_clean:     boolean;
+  suggested_pitch: number;
+}
+
+// ── Section colors — mirror of mesh_gen::section_color ──────────────────────
+
+export const SECTION_TYPES: SectionType[] = [
+  "perimeter", "inner_perimeter", "bridge", "infill", "solid_infill",
+  "support", "skirt", "brim", "raft", "unknown",
+];
+
+export const SECTION_LABEL: Record<SectionType, string> = {
+  perimeter:       "Perimeter",
+  inner_perimeter: "Inner Wall",
+  infill:          "Infill",
+  solid_infill:    "Solid Fill",
+  support:         "Support",
+  skirt:           "Skirt",
+  brim:            "Brim",
+  bridge:          "Bridge",
+  raft:            "Raft",
+  travel:          "Travel",
+  unknown:         "Other",
+};
+
+export const SECTION_COLOR: Record<SectionType, string> = {
+  perimeter:       "#27d94d",
+  inner_perimeter: "#338cf2",
+  bridge:          "#f2d91a",
+  infill:          "#e6731a",
+  solid_infill:    "#f2b30d",
+  support:         "#a633cc",
+  skirt:           "#66e6e6",
+  brim:            "#66e6e6",
+  raft:            "#6666d9",
+  travel:          "#8c8c8c",
+  unknown:         "#cccccc",
+};
+
+// ── UI state ────────────────────────────────────────────────────────────────
+
+export type Tab =
+  | "file" | "look" | "model" | "layers" | "export" | "scaffold";
+
+export type Theme = "light" | "dark";
+
+export interface TubeState {
+  diameter:    number;   // mm
+  sides:       number;   // polygon resolution
+  miter_limit: number;   // 1 = bevel, 5 = sharp
+}
+
+export const DEFAULT_TUBE: TubeState = {
+  diameter:    0.40,
+  sides:       6,
+  miter_limit: 3.0,
+};
+
+export type XyPlacement = "keep" | "center" | "corner";
+
+export interface TransformState {
+  rx: number;          // degrees
+  ry: number;
+  rz: number;
+  place_on_bed: boolean;
+  xy: XyPlacement;
+}
+
+export const DEFAULT_TRANSFORM: TransformState = {
+  rx: 0, ry: 0, rz: 0,
+  place_on_bed: true,
+  xy: "corner",
+};
+
+export interface BrepFilletState {
+  per_path_enabled: boolean;
+  per_path_radius:  number;
+  solid_enabled:    boolean;
+  solid_radius:     number;
+}
+
+export const DEFAULT_BREP_FILLET: BrepFilletState = {
+  per_path_enabled: false,
+  per_path_radius:  0.2,
+  solid_enabled:    false,
+  solid_radius:     0.1,
+};
+
+export interface MaterialState {
+  metallic:  number;
+  roughness: number;
+  preset:    "matte" | "satin" | "gloss" | "metal" | "polish" | "custom";
+  override_color: boolean;
+  color:     string;  // hex
+}
+
+export const DEFAULT_MATERIAL: MaterialState = {
+  metallic:  0.0,
+  roughness: 0.75,
+  preset:    "matte",
+  override_color: false,
+  color:     "#c0c8d8",
+};
