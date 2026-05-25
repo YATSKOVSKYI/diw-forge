@@ -16,11 +16,12 @@
 //!     B-Rep sweep, STEP export) processes them identically to imported G-code.
 
 use gcode_parser::{ParseResult, Segment, SectionType};
+use serde::{Deserialize, Serialize};
 
 use crate::params::{PShapeScaffoldParams, ScaffoldError};
 
 /// A single generated centre-line: ordered 3-D points.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Toolpath {
     pub layer_index: u32,
     pub path_index:  u32,
@@ -31,7 +32,7 @@ pub struct Toolpath {
 // Layout summary — derived geometry used by both the generator and the UI
 // ───────────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct OrientationLayout {
     /// Effective leg length (Y for unrotated layers, X for rotated ones).
     pub u_length:       f32,
@@ -47,7 +48,7 @@ pub struct OrientationLayout {
     pub clean_tile:     bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct LayoutSummary {
     /// Layout for an unrotated (Y-leg) layer.
     pub y_oriented: OrientationLayout,

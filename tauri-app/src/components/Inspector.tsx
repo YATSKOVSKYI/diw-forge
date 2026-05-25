@@ -1,0 +1,64 @@
+import { AnimatePresence, motion } from "framer-motion";
+import { useApp } from "@/store";
+import { type Tab } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { FileTab }     from "@/components/tabs/FileTab";
+import { LookTab }     from "@/components/tabs/LookTab";
+import { ModelTab }    from "@/components/tabs/ModelTab";
+import { LayersTab }   from "@/components/tabs/LayersTab";
+import { ExportTab }   from "@/components/tabs/ExportTab";
+import { ScaffoldTab } from "@/components/tabs/ScaffoldTab";
+
+const TITLES: Record<Tab, { title: string; sub: string }> = {
+  file:     { title: "File",     sub: "Open and inspect files" },
+  look:     { title: "Look",     sub: "Material · display · render" },
+  model:    { title: "Model",    sub: "Geometry · transform" },
+  layers:   { title: "Layers",   sub: "Range and section filters" },
+  export:   { title: "Export",   sub: "Triangle mesh · CAD B-Rep" },
+  scaffold: { title: "Scaffold", sub: "Parametric U-shape lattice" },
+};
+
+export function Inspector() {
+  const tab = useApp((s) => s.tab);
+  const meta = TITLES[tab];
+
+  return (
+    <div
+      className={cn(
+        "w-[320px] h-full flex flex-col",
+        "border-r border-border/50 bg-card/30 backdrop-blur-xl"
+      )}
+    >
+      <div className="px-4 pt-4 pb-3 border-b border-border/40">
+        <h2 className="text-[15px] font-semibold tracking-tight">{meta.title}</h2>
+        <p className="text-[11px] text-muted-foreground mt-0.5">{meta.sub}</p>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-3 py-3">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={tab}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit   ={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="space-y-2.5"
+          >
+            <TabContent tab={tab} />
+          </motion.div>
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}
+
+function TabContent({ tab }: { tab: Tab }) {
+  switch (tab) {
+    case "file":     return <FileTab />;
+    case "look":     return <LookTab />;
+    case "model":    return <ModelTab />;
+    case "layers":   return <LayersTab />;
+    case "export":   return <ExportTab />;
+    case "scaffold": return <ScaffoldTab />;
+  }
+}

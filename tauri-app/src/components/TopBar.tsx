@@ -1,0 +1,86 @@
+import { motion } from "framer-motion";
+import { Hexagon, Maximize2 } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { useApp } from "@/store";
+
+export function TopBar() {
+  const fileName = useApp((s) => s.fileName);
+
+  return (
+    <div
+      data-tauri-drag-region
+      className={cn(
+        "h-11 flex items-center gap-3 px-4 select-none",
+        "glass border-b border-border/50",
+      )}
+    >
+      {/* Brand */}
+      <div className="flex items-center gap-2 pointer-events-none">
+        <Hexagon className="w-4 h-4 text-primary" strokeWidth={2.25} fill="currentColor" />
+        <span className="font-semibold text-[13px] tracking-tight">
+          G-code Studio
+        </span>
+      </div>
+
+      {/* File pill */}
+      {fileName && (
+        <motion.div
+          initial={{ opacity: 0, y: -3 }}
+          animate={{ opacity: 1, y: 0 }}
+          className={cn(
+            "ml-2 px-2.5 py-1 rounded-md text-[12px]",
+            "bg-secondary/60 text-muted-foreground border border-border/50",
+            "max-w-[280px] truncate"
+          )}
+        >
+          {fileName}
+        </motion.div>
+      )}
+
+      {/* Right cluster: view presets + fit */}
+      <div className="ml-auto flex items-center gap-2 pointer-events-auto">
+        <ViewPresets />
+        <button
+          type="button"
+          className={cn(
+            "h-7 px-2.5 inline-flex items-center gap-1.5",
+            "text-[12px] text-muted-foreground hover:text-foreground",
+            "rounded-md border border-border/60 bg-card/60",
+            "transition-colors"
+          )}
+          title="Fit view to model"
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+          Fit
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ViewPresets() {
+  const presets = [
+    { label: "ISO",   key: "iso" },
+    { label: "Top",   key: "top" },
+    { label: "Front", key: "front" },
+    { label: "Right", key: "right" },
+  ] as const;
+
+  return (
+    <div className="flex p-0.5 rounded-md border border-border/60 bg-card/60 gap-px">
+      {presets.map((p) => (
+        <button
+          key={p.key}
+          type="button"
+          className={cn(
+            "h-6 px-2.5 text-[11px] font-medium",
+            "text-muted-foreground hover:text-foreground",
+            "hover:bg-accent/60 rounded-[5px] transition-colors"
+          )}
+        >
+          {p.label}
+        </button>
+      ))}
+    </div>
+  );
+}
