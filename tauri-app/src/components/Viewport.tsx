@@ -1,25 +1,105 @@
+import { useEffect, useRef } from "react";
 import { motion } from "framer-motion";
+import { invoke } from "@tauri-apps/api/core";
 import { FileText, Move3d } from "lucide-react";
+import { ThreeScene } from "@/lib/threeScene";
+import { sceneRef } from "@/lib/sceneRef";
+import {
+  SECTION_TYPE_BY_INDEX, type MeshData,
+} from "@/lib/types";
 import { useApp } from "@/store";
 import { cn } from "@/lib/utils";
 
 /**
- * Placeholder viewport — real Three.js scene lands in Phase 3.
- * For now shows an empty state CTA so the layout is verifiable.
+ * 3D viewport — Three.js scene + PBR + MSAA + OrbitControls.
+ *
+ * The `ThreeScene` instance is created once on mount and torn down on
+ * unmount.  React effects only push deltas (new mesh, material updates,
+ * grid toggle, theme change) into it — no re-renders touch WebGL state.
  */
 export function Viewport() {
-  const fileName = useApp((s) => s.fileName);
+  const canvasRef  = useRef<HTMLCanvasElement>(null);
+  const localScene = useRef<ThreeScene | null>(null);
+
+  const parsed     = useApp((s) => s.parsed);
+  const tube       = useApp((s) => s.tube);
+  const showTravel = useApp((s) => s.showTravel);
+  const brepPrev   = useApp((s) => s.brepPreview);
+  const layerMin   = useApp((s) => s.layerMin);
+  const layerMax   = useApp((s) => s.layerMax);
+  const secVis     = useApp((s) => s.sectionVisible);
+  const material   = useApp((s) => s.material);
+  const showGrid   = useApp((s) => s.showGrid);
+  const theme      = useApp((s) => s.theme);
+  const fileName   = useApp((s) => s.fileName);
+
+  // ── Mount / unmount Three.js once ─────────────────────────────────────────
+  useEffect(() => {
+    if (!canvasRef.current) return;
+    const scene = new ThreeScene(theme);
+    scene.attach(canvasRef.current);
+    localScene.current = scene;
+    sceneRef.set(scene);            // expose to top-bar buttons
+    return () => {
+      scene.dispose();
+      localScene.current = null;
+      sceneRef.set(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ── Push material / grid / theme deltas into the scene ────────────────────
+  useEffect(() => { localScene.current?.setMaterial(material); }, [material]);
+  useEffect(() => { localScene.current?.setShowGrid(showGrid); }, [showGrid]);
+  useEffect(() => { localScene.current?.setTheme(theme); },      [theme]);
+
+  // ── Rebuild mesh when geometry-affecting inputs change ────────────────────
+  // Debounced so dragging the diameter slider doesn't spam IPC.
+  useEffect(() => {
+    if (!parsed) {
+      localScene.current?.setMesh(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const section_visible = SECTION_TYPE_BY_INDEX.map((s) => secVis[s]);
+        const cmd = brepPrev ? "build_brep_preview" : "build_mesh";
+        const data = await invoke<MeshData>(cmd, {
+          parsed,
+          params: tube,
+          showTravel,
+          sectionVisible: section_visible,
+          layerMin,
+          layerMax,
+        });
+        if (!cancelled) {
+          localScene.current?.setMesh(data);
+          localScene.current?.fitToBounds();
+        }
+      } catch (e) {
+        console.error("mesh build failed:", e);
+      }
+    }, 120);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis]);
 
   return (
     <div className="relative flex-1 h-full bg-background overflow-hidden">
-      {/* Faint dotted grid backdrop just to make the viewport read as a 3D area */}
+      {/* Faint dotted-pattern backdrop — gives the viewport visual depth
+          when nothing is loaded */}
       <div
         className={cn(
           "absolute inset-0",
-          "[background-image:radial-gradient(circle_at_1px_1px,hsl(var(--muted-foreground)/0.18)_1px,transparent_0)]",
-          "[background-size:16px_16px]"
+          "[background-image:radial-gradient(circle_at_1px_1px,hsl(var(--muted-foreground)/0.15)_1px,transparent_0)]",
+          "[background-size:18px_18px]",
         )}
         aria-hidden
+      />
+
+      <canvas
+        ref={canvasRef}
+        className="absolute inset-0 w-full h-full"
       />
 
       {!fileName && (
@@ -32,7 +112,7 @@ export function Viewport() {
             "flex flex-col items-center gap-3",
             "px-8 py-6 rounded-2xl",
             "glass shadow-2xl shadow-black/20",
-            "max-w-[420px] text-center"
+            "max-w-[420px] text-center pointer-events-none",
           )}
         >
           <div className="w-12 h-12 rounded-xl bg-primary/15 flex items-center justify-center">
@@ -48,12 +128,6 @@ export function Viewport() {
             <span>Left drag orbits  ·  Middle pans  ·  Scroll zooms</span>
           </div>
         </motion.div>
-      )}
-
-      {fileName && (
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-muted-foreground text-sm">
-          [ 3D viewport — Three.js renderer comes in Phase 3 ]
-        </div>
       )}
     </div>
   );

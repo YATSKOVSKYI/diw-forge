@@ -2,6 +2,7 @@
 members = [
     "crates/gcode-parser",
     "crates/mesh-gen",
+    "crates/mesh-export",
     "crates/app",
     "crates/brep",
     "crates/occt-bridge",
