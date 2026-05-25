@@ -63,7 +63,9 @@ export function StatusBar() {
           title={stats.gpu}
         >
           <Cpu className="w-3 h-3" />
-          <span className="text-[10px]">PBR · WebGL GPU</span>
+          <span className="text-[10px] max-w-[240px] truncate">
+            {shortGpuLabel(stats.gpu)}
+          </span>
         </div>
       </div>
     </div>
@@ -72,4 +74,13 @@ export function StatusBar() {
 
 function Dot() {
   return <span className="text-muted-foreground/50">·</span>;
+}
+
+function shortGpuLabel(gpu: string): string {
+  const normalized = gpu.replace(/^ANGLE \((.*)\)$/i, "$1");
+  if (/swiftshader|warp|software/i.test(normalized)) return "Software renderer";
+  if (/nvidia/i.test(normalized)) return normalized.match(/NVIDIA[^,)]*/i)?.[0] ?? "NVIDIA GPU";
+  if (/amd|radeon/i.test(normalized)) return normalized.match(/(AMD|Radeon)[^,)]*/i)?.[0] ?? "AMD GPU";
+  if (/intel/i.test(normalized)) return normalized.match(/Intel[^,)]*/i)?.[0] ?? "Intel GPU";
+  return normalized || "WebGL GPU";
 }
