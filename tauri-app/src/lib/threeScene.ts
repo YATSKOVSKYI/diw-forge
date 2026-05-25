@@ -15,9 +15,12 @@
 // internally so the React layer is purely declarative.
 
 import * as THREE from "three";
-import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
+import { OrbitControls }       from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment }     from "three/examples/jsm/environments/RoomEnvironment.js";
+import { RGBELoader }          from "three/examples/jsm/loaders/RGBELoader.js";
+import { LineSegments2 }       from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
+import { LineMaterial }        from "three/examples/jsm/lines/LineMaterial.js";
 import {
   DEFAULT_RENDER,
   DEFAULT_TRANSFORM,
@@ -603,6 +606,7 @@ export class ThreeScene {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.resizeObs?.disconnect();
     this.controls?.dispose();
+    this.clearSim();
     if (this.mesh) {
       this.modelGroup.remove(this.mesh);
       this.mesh.geometry.dispose();
@@ -654,88 +658,219 @@ export class ThreeScene {
     this.modelGroup.matrix.identity();
   }
 
-  // ── Print simulation ────────────────────────────────────────────────────────
+  // ── Print simulation ─────────────────────────────────────────────────────────
+  //
+  // Uses LineSegments2 (worldUnits) for thick filament-width lines and a
+  // distance-based speed model (mm/s) so playback matches real printer speed.
+  //
+  // Architecture:
+  //   • simAllPositions   – (sx,sy,sz,ex,ey,ez) × all segs for nozzle tracking
+  //   • simAllCumDist     – cumulative distance (mm) at end of each segment
+  //   • simExtrudeCountAt – how many extrusion segs precede each segment
+  //   • simExtrudeGeom    – LineSegments2 with ALL extrusion segs pre-loaded;
+  //                         instanceCount is changed each frame to reveal segs
 
-  // Flat array of (start.x, start.y, start.z, end.x, end.y, end.z) per segment.
-  private simPositions: Float32Array | null = null;
-  private simSegCount  = 0;
-  private simLinesSeg: THREE.LineSegments | null = null;
-  private simNozzle:   THREE.Mesh | null = null;
-  private simNozzleLight: THREE.PointLight | null = null;
-  private simNozzleGroup: THREE.Group | null = null;
+  private simAllPositions:   Float32Array | null = null;
+  private simAllCumDist:     Float32Array | null = null;
+  private simExtrudeCountAt: Int32Array   | null = null;
+  private simTotalDist = 0;
 
-  /**
-   * Upload all segments as a cheap LineSegments geometry.
-   * Returns the total number of drawable segments after filtering.
-   */
-  setSimSegments(segments: Segment[], showTravel: boolean): number {
-    this.clearSim();
+  private simExtrudeGeom: LineSegmentsGeometry | null = null;
+  private simExtrudeMat:  LineMaterial         | null = null;
+  private simExtrudeObj:  LineSegments2        | null = null;
 
-    const filtered = showTravel ? segments : segments.filter((s) => s.is_extrusion);
-    const n = filtered.length;
-    if (n === 0) return 0;
+  private simNozzleGroup:     THREE.Group    | null = null;
+  private simNozzleMaterials: THREE.Material[]       = [];
 
-    const positions = new Float32Array(n * 6);
-    const colors    = new Float32Array(n * 6); // RGB (0..1) per vertex, 2 verts/seg
+  // ── Extruder assembly builder ─────────────────────────────────────────────
+  //
+  // Creates a realistic FDM/ceramic extruder:
+  //
+  //   Z=0          nozzle tip (group origin — sits at the current print point)
+  //   Z=0..2.5     nozzle cone     (brass, tapers from r=0 to r=1 mm)
+  //   Z=2.5..4.5   nozzle barrel   (brass, r=1 mm)
+  //   Z=4.5..8.5   heat block      (brass, 5.5×5.5×4 mm)
+  //   Z=8.5..13.5  heat break      (steel, r=0.55 mm)
+  //   Z=13.5..18.5 carriage body   (aluminium, 14×9×5 mm)
+  //
+  // The scene is Z-up.  CylinderGeometry is Y-up by default, so every
+  // cylinder mesh gets rotation.x = +π/2 to align its axis with Z.
+  // After that rotation, radiusTop ends up at Z=+height/2 and radiusBottom
+  // at Z=−height/2, so `position.z = centerZ` places it correctly.
+  private buildSimNozzle(): THREE.Group {
+    const group = new THREE.Group();
+    const mats  = this.simNozzleMaterials;
 
-    for (let i = 0; i < n; i++) {
-      const seg = filtered[i];
-      positions.set(seg.start, i * 6);
-      positions.set(seg.end,   i * 6 + 3);
+    const brass = new THREE.MeshStandardMaterial({
+      color: 0xcd8820, metalness: 0.88, roughness: 0.20,
+    });
+    const steel = new THREE.MeshStandardMaterial({
+      color: 0xb2bcc8, metalness: 0.90, roughness: 0.16,
+    });
+    const alum = new THREE.MeshStandardMaterial({
+      color: 0x8e96a8, metalness: 0.72, roughness: 0.40,
+    });
+    mats.push(brass, steel, alum);
 
-      const c = new THREE.Color(SECTION_COLOR[seg.section] ?? "#cccccc");
-      colors.set([c.r, c.g, c.b], i * 6);
-      colors.set([c.r, c.g, c.b], i * 6 + 3);
-    }
+    // Cylinder running along Z.  rTop ends up at Z=centerZ+h/2 (wide end);
+    // rBot ends up at Z=centerZ-h/2.  For the nozzle cone, rBot=0 = the tip.
+    const addCyl = (rTop: number, rBot: number, h: number, cz: number, mat: THREE.Material) => {
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, h, 12, 1, false), mat);
+      mesh.rotation.x = Math.PI / 2;
+      mesh.position.z = cz;
+      group.add(mesh);
+    };
 
-    this.simPositions = positions;
-    this.simSegCount  = n;
+    // Box centred at cz in Z (width = X, depth = Y, height = Z).
+    const addBox = (w: number, d: number, h: number, cz: number, mat: THREE.Material) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, d, h), mat);
+      mesh.position.z = cz;
+      group.add(mesh);
+    };
 
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geom.setAttribute("color",    new THREE.BufferAttribute(colors, 3));
-    geom.setDrawRange(0, 0);
+    // rTop=1.0 (base) ends at Z=2.5; rBot=0 (tip) ends at Z=0 ✓
+    addCyl(1.0,  0,    2.5,  1.25, brass);   // nozzle cone:   Z 0..2.5
+    addCyl(1.0,  1.0,  2.0,  3.5,  brass);   // nozzle barrel: Z 2.5..4.5
+    addBox(5.5,  5.5,  4.0,  6.5,  brass);   // heat block:    Z 4.5..8.5
+    addCyl(0.55, 0.55, 5.0, 11.0,  steel);   // heat break:    Z 8.5..13.5
+    addBox(14,   9,    5.0, 16.0,  alum);    // carriage:      Z 13.5..18.5
 
-    const mat = new THREE.LineBasicMaterial({ vertexColors: true, linewidth: 1 });
-    this.simLinesSeg = new THREE.LineSegments(geom, mat);
-    this.scene.add(this.simLinesSeg);
+    // Warm nozzle PointLight at tip (fast decay, orange)
+    const nozzleLight = new THREE.PointLight(0xff8800, 22, 38, 2.3);
+    nozzleLight.position.set(0, 0, 0);
+    group.add(nozzleLight);
 
-    // ── Nozzle indicator ────────────────────────────────────────────────────
-    this.simNozzleGroup = new THREE.Group();
+    // Red-hot glow from heat block
+    const blockLight = new THREE.PointLight(0xff3300, 4, 18, 2.0);
+    blockLight.position.set(0, 0, 6.5);
+    group.add(blockLight);
 
-    // Glowing core sphere
-    const sphereGeom = new THREE.SphereGeometry(0.55, 10, 8);
-    const sphereMat  = new THREE.MeshBasicMaterial({ color: 0xff6600 });
-    this.simNozzle   = new THREE.Mesh(sphereGeom, sphereMat);
-    this.simNozzleGroup.add(this.simNozzle);
+    // Soft additive glow at nozzle exit
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: 0xff7700, transparent: true, opacity: 0.20,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    mats.push(glowMat);
+    const glow = new THREE.Mesh(new THREE.SphereGeometry(1.6, 10, 8), glowMat);
+    glow.position.z = 0.3;
+    group.add(glow);
 
-    // Soft point light so the nozzle illuminates surrounding geometry
-    this.simNozzleLight = new THREE.PointLight(0xff8844, 8, 30, 2);
-    this.simNozzleGroup.add(this.simNozzleLight);
-
-    this.simNozzleGroup.visible = false;
-    this.scene.add(this.simNozzleGroup);
-
-    return n;
+    return group;
   }
 
   /**
-   * Draw line segments up to `segIdx` and move the nozzle indicator there.
-   * Call this every animation frame.
+   * Load all segments into GPU buffers and return total path length (mm).
+   * Travel segments move the nozzle but leave no visual trace.
    */
-  setSimProgress(segIdx: number) {
-    if (!this.simLinesSeg || !this.simPositions) return;
+  setSimSegments(segments: Segment[], _showTravel: boolean): number {
+    this.clearSim();
+    const n = segments.length;
+    if (n === 0) return 0;
 
-    // setDrawRange(start, count): count = vertex count, 2 verts per segment line
-    this.simLinesSeg.geometry.setDrawRange(0, segIdx * 2);
+    // Count extrusion segments
+    let extrudeTotal = 0;
+    for (const seg of segments) { if (seg.is_extrusion) extrudeTotal++; }
 
+    // Allocate arrays
+    const allPos         = new Float32Array(n * 6);
+    const cumDist        = new Float32Array(n);
+    const extrudeCountAt = new Int32Array(n);
+    const extrPos        = new Float32Array(extrudeTotal * 6);
+    const extrCol        = new Float32Array(extrudeTotal * 6);
+
+    let totalDist = 0;
+    let extrIdx   = 0;
+
+    // Build data arrays
+    for (let i = 0; i < n; i++) {
+      const seg = segments[i];
+      allPos.set(seg.start, i * 6);
+      allPos.set(seg.end,   i * 6 + 3);
+
+      const dx = seg.end[0] - seg.start[0];
+      const dy = seg.end[1] - seg.start[1];
+      const dz = seg.end[2] - seg.start[2];
+      totalDist += Math.sqrt(dx * dx + dy * dy + dz * dz);
+      cumDist[i] = totalDist;
+
+      if (seg.is_extrusion) {
+        extrPos.set(seg.start, extrIdx * 6);
+        extrPos.set(seg.end,   extrIdx * 6 + 3);
+        const col = new THREE.Color(SECTION_COLOR[seg.section] ?? "#cccccc");
+        extrCol.set([col.r, col.g, col.b], extrIdx * 6);
+        extrCol.set([col.r, col.g, col.b], extrIdx * 6 + 3);
+        extrIdx++;
+      }
+      extrudeCountAt[i] = extrIdx;
+    }
+
+    this.simAllPositions   = allPos;
+    this.simAllCumDist     = cumDist;
+    this.simExtrudeCountAt = extrudeCountAt;
+    this.simTotalDist      = totalDist;
+
+    // Extrusion geometry — all segments pre-loaded, instanceCount drives reveal
+    if (extrudeTotal > 0) {
+      this.simExtrudeGeom = new LineSegmentsGeometry();
+      this.simExtrudeGeom.setPositions(extrPos);
+      this.simExtrudeGeom.setColors(extrCol);
+      this.simExtrudeGeom.instanceCount = 0;
+
+      this.simExtrudeMat = new LineMaterial({
+        vertexColors: true,
+        linewidth:    0.46,   // world mm — matches typical nozzle diameter
+        worldUnits:   true,
+        depthTest:    true,
+        transparent:  false,
+      });
+
+      this.simExtrudeObj = new LineSegments2(this.simExtrudeGeom, this.simExtrudeMat);
+      this.simExtrudeObj.renderOrder = 1;
+      this.scene.add(this.simExtrudeObj);
+    }
+
+    // Extruder assembly (nozzle + carriage, lit by scene lights)
+    this.simNozzleMaterials = [];
+    this.simNozzleGroup     = this.buildSimNozzle();
+    this.simNozzleGroup.visible = false;
+    this.scene.add(this.simNozzleGroup);
+
+    return totalDist;
+  }
+
+  /**
+   * Advance the simulation to `distanceMm` along the path.
+   * Finds current segment via binary search on cumulative distances.
+   * Call every animation frame — O(log n).
+   */
+  setSimProgress(distanceMm: number) {
+    if (!this.simAllCumDist || !this.simAllPositions) return;
+
+    const cumDist = this.simAllCumDist;
+    const n       = cumDist.length;
+
+    // Binary search — first segment whose cumDist >= distanceMm
+    let lo = 0, hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cumDist[mid] < distanceMm) lo = mid + 1;
+      else                            hi = mid;
+    }
+    const segIdx = Math.min(lo, n - 1);
+
+    // Reveal extrusion lines up to current position
+    if (this.simExtrudeGeom && this.simExtrudeCountAt) {
+      this.simExtrudeGeom.instanceCount = this.simExtrudeCountAt[segIdx];
+    }
+
+    // Move nozzle to end of current segment
     if (this.simNozzleGroup) {
-      if (segIdx > 0 && segIdx <= this.simSegCount) {
-        const off = (segIdx - 1) * 6 + 3;          // end point of last drawn seg
+      if (distanceMm > 0 && segIdx < n) {
+        const off = segIdx * 6 + 3;   // end point of current segment
         this.simNozzleGroup.position.set(
-          this.simPositions[off],
-          this.simPositions[off + 1],
-          this.simPositions[off + 2],
+          this.simAllPositions[off],
+          this.simAllPositions[off + 1],
+          this.simAllPositions[off + 2],
         );
         this.simNozzleGroup.visible = true;
       } else {
@@ -744,28 +879,33 @@ export class ThreeScene {
     }
   }
 
-  /** Remove all simulation geometry. */
+  /** Total path distance in mm (available after setSimSegments). */
+  getSimTotalDist(): number { return this.simTotalDist; }
+
+  /** Remove all simulation geometry and free GPU resources. */
   clearSim() {
-    if (this.simLinesSeg) {
-      this.scene.remove(this.simLinesSeg);
-      this.simLinesSeg.geometry.dispose();
-      (this.simLinesSeg.material as THREE.Material).dispose();
-      this.simLinesSeg = null;
+    if (this.simExtrudeObj) {
+      this.scene.remove(this.simExtrudeObj);
+      this.simExtrudeGeom?.dispose();
+      this.simExtrudeMat?.dispose();
+      this.simExtrudeObj  = null;
+      this.simExtrudeGeom = null;
+      this.simExtrudeMat  = null;
     }
+
     if (this.simNozzleGroup) {
       this.scene.remove(this.simNozzleGroup);
-      if (this.simNozzle) {
-        this.simNozzle.geometry.dispose();
-        (this.simNozzle.material as THREE.Material).dispose();
-      }
-      this.simNozzleGroup = null;
-      this.simNozzle      = null;
-      this.simNozzleLight = null;
+      this.simNozzleGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+      });
+      for (const mat of this.simNozzleMaterials) mat.dispose();
+      this.simNozzleMaterials = [];
+      this.simNozzleGroup     = null;
     }
-    this.simPositions = null;
-    this.simSegCount  = 0;
-  }
 
-  /** Total number of drawable segments (set after setSimSegments). */
-  getSimSegCount(): number { return this.simSegCount; }
+    this.simAllPositions   = null;
+    this.simAllCumDist     = null;
+    this.simExtrudeCountAt = null;
+    this.simTotalDist      = 0;
+  }
 }

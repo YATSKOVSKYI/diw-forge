@@ -122,16 +122,17 @@ export function SimulateTab() {
       {/* ── Speed ──────────────────────────────────────────────────────────── */}
       <Section title="Playback speed">
         <Slider
-          label="Segments / sec"
+          label="Speed"
+          unit="mm/s"
           value={sim.speed}
-          min={50}
-          max={12000}
-          step={50}
+          min={5}
+          max={600}
+          step={5}
           digits={0}
           onChange={(v) => setSim({ speed: v })}
         />
         <p className="text-[11px] text-muted-foreground -mt-1">
-          800 = real-time on most machines.  Increase for a quick overview.
+          60 mm/s = real ceramic/FDM printer speed.  Use the ×N buttons on the playback bar for quick switching.
         </p>
       </Section>
 
