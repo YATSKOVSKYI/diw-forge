@@ -5,8 +5,35 @@
 
 mod commands;
 
+#[cfg(target_os = "windows")]
+fn prefer_high_performance_gpu() {
+    const GPU_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+        --force_high_performance_gpu \
+        --ignore-gpu-blocklist \
+        --use-angle=d3d11 \
+        --enable-gpu-rasterization \
+        --enable-oop-rasterization \
+        --enable-zero-copy";
+
+    match std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+        Ok(existing) if existing.contains("--force_high_performance_gpu") => {}
+        Ok(existing) if !existing.trim().is_empty() => {
+            std::env::set_var(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                format!("{existing} {GPU_ARGS}"),
+            );
+        }
+        _ => std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", GPU_ARGS),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn prefer_high_performance_gpu() {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    prefer_high_performance_gpu();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())

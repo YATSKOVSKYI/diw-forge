@@ -21,6 +21,7 @@
         "minHeight": 640,
         "resizable": true,
         "fullscreen": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force_high_performance_gpu --ignore-gpu-blocklist --use-angle=d3d11 --enable-gpu-rasterization --enable-oop-rasterization --enable-zero-copy",
         "transparent": true,
         "decorations": true,
         "windowEffects": {
