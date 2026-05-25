@@ -29,14 +29,17 @@ export function Viewport() {
   const layerMax   = useApp((s) => s.layerMax);
   const secVis     = useApp((s) => s.sectionVisible);
   const material   = useApp((s) => s.material);
+  const render     = useApp((s) => s.render);
   const showGrid   = useApp((s) => s.showGrid);
   const theme      = useApp((s) => s.theme);
   const fileName   = useApp((s) => s.fileName);
+  const setStats   = useApp((s) => s.setRenderStats);
 
   // ── Mount / unmount Three.js once ─────────────────────────────────────────
   useEffect(() => {
     if (!canvasRef.current) return;
     const scene = new ThreeScene(theme);
+    scene.setStatsCallback(setStats);
     scene.attach(canvasRef.current);
     localScene.current = scene;
     sceneRef.set(scene);            // expose to top-bar buttons
@@ -50,6 +53,7 @@ export function Viewport() {
 
   // ── Push material / grid / theme deltas into the scene ────────────────────
   useEffect(() => { localScene.current?.setMaterial(material); }, [material]);
+  useEffect(() => { localScene.current?.setRender(render); }, [render]);
   useEffect(() => { localScene.current?.setShowGrid(showGrid); }, [showGrid]);
   useEffect(() => { localScene.current?.setTheme(theme); },      [theme]);
 

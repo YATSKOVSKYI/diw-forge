@@ -138,6 +138,11 @@ export type Tab =
 
 export type Theme = "light" | "dark";
 
+export type EnvironmentPreset =
+  | "studio" | "softbox" | "warm" | "cool" | "neutral" | "custom" | "none";
+
+export type ShadowQuality = "low" | "medium" | "high" | "ultra";
+
 // Mirror of the Rust `MeshData` returned by `build_mesh` IPC.
 export interface MeshData {
   positions:    number[];
@@ -227,4 +232,44 @@ export const DEFAULT_MATERIAL: MaterialState = {
   preset:    "matte",
   override_color: false,
   color:     "#c0c8d8",
+};
+
+export interface RenderState {
+  environment: EnvironmentPreset;
+  exposure: number;
+  env_intensity: number;
+  show_fps: boolean;
+  pixel_ratio: number;
+  shadows: boolean;
+  shadow_quality: ShadowQuality;
+  shadow_strength: number;
+  shadow_softness: number;
+  studio_floor: boolean;
+}
+
+export const DEFAULT_RENDER: RenderState = {
+  environment: "studio",
+  exposure: 1.05,
+  env_intensity: 1.15,
+  show_fps: true,
+  pixel_ratio: 1.5,
+  shadows: true,
+  shadow_quality: "high",
+  shadow_strength: 0.72,
+  shadow_softness: 0.55,
+  studio_floor: true,
+};
+
+export interface RenderStats {
+  fps: number;
+  frame_ms: number;
+  triangles: number;
+  gpu: string;
+}
+
+export const DEFAULT_RENDER_STATS: RenderStats = {
+  fps: 0,
+  frame_ms: 0,
+  triangles: 0,
+  gpu: "WebGL",
 };

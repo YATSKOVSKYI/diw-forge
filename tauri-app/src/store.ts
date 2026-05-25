@@ -5,9 +5,9 @@ import { create } from "zustand";
 import {
   type Tab, type Theme, type ParseResult, type PShapeScaffoldParams,
   type MaterialState, type TubeState, type TransformState,
-  type BrepFilletState, type SectionType,
+  type BrepFilletState, type SectionType, type RenderState, type RenderStats,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
-  DEFAULT_BREP_FILLET, SECTION_TYPES,
+  DEFAULT_BREP_FILLET, DEFAULT_RENDER, DEFAULT_RENDER_STATS, SECTION_TYPES,
   SECTION_TYPE_BY_INDEX,
 } from "@/lib/types";
 
@@ -36,6 +36,12 @@ interface AppState {
   // Material
   material: MaterialState;
   setMaterial: (m: Partial<MaterialState>) => void;
+
+  // Render
+  render: RenderState;
+  renderStats: RenderStats;
+  setRender: (r: Partial<RenderState>) => void;
+  setRenderStats: (stats: RenderStats) => void;
 
   // Layer range (visible from..to)
   layerMin: number;
@@ -105,6 +111,11 @@ export const useApp = create<AppState>((set) => ({
 
   material: DEFAULT_MATERIAL,
   setMaterial: (m) => set((s) => ({ material: { ...s.material, ...m } })),
+
+  render: DEFAULT_RENDER,
+  renderStats: DEFAULT_RENDER_STATS,
+  setRender: (r) => set((s) => ({ render: { ...s.render, ...r } })),
+  setRenderStats: (renderStats) => set({ renderStats }),
 
   layerMin: 0,
   layerMax: 0,

@@ -16,20 +16,30 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { type MeshData } from "./types";
-
-interface MaterialState {
-  metallic:  number;
-  roughness: number;
-  override_color: boolean;
-  color:     string;
-}
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
+import {
+  DEFAULT_RENDER,
+  type EnvironmentPreset,
+  type MaterialState,
+  type MeshData,
+  type RenderState,
+  type RenderStats,
+  type ShadowQuality,
+} from "./types";
 
 type View = "iso" | "top" | "front" | "right";
 
 const SCENE_BACKGROUND: Record<"light" | "dark", number> = {
   light: 0xf8f8fa,
   dark:  0x08080b,
+};
+
+const SHADOW_MAP_SIZE: Record<ShadowQuality, number> = {
+  low: 1024,
+  medium: 2048,
+  high: 4096,
+  ultra: 8192,
 };
 
 export class ThreeScene {
@@ -42,12 +52,25 @@ export class ThreeScene {
   private material: THREE.MeshStandardMaterial;
   private grid:     THREE.GridHelper;
   private gridGroup: THREE.Group;
+  private ground:   THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
+  private keyLight: THREE.DirectionalLight;
+  private fillLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private lightTarget: THREE.Object3D;
+  private pmrem: THREE.PMREMGenerator;
+  private envTarget: THREE.WebGLRenderTarget | null = null;
+  private renderState: RenderState = DEFAULT_RENDER;
   private theme:    "light" | "dark";
 
   private canvas?: HTMLCanvasElement;
   private resizeObs?: ResizeObserver;
   private rafId?: number;
   private running = true;
+  private statsCb: ((stats: RenderStats) => void) | null = null;
+  private statsFrames = 0;
+  private statsLastTime = 0;
+  private gpuLabel = "WebGL";
   private lastBounds: { min: THREE.Vector3; max: THREE.Vector3 } | null = null;
 
   constructor(theme: "light" | "dark") {
@@ -58,11 +81,15 @@ export class ThreeScene {
       premultipliedAlpha: false,
       powerPreference: "high-performance",
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping       = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMapping       = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = DEFAULT_RENDER.exposure;
+    this.renderer.shadowMap.enabled = DEFAULT_RENDER.shadows;
+    this.renderer.shadowMap.type = THREE.VSMShadowMap;
     this.renderer.setClearColor(SCENE_BACKGROUND[theme], 1);
+    this.applyPixelRatio();
+    this.updateGpuLabel();
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(SCENE_BACKGROUND[theme]);
@@ -82,19 +109,45 @@ export class ThreeScene {
       side: THREE.DoubleSide,
     });
 
-    // ── Lights — PBR three-light studio (Z-up world) ───────────────────────
-    // Key (warm sun, upper-front-right)
-    const key = new THREE.DirectionalLight(0xfff0e0, 3.0);
-    key.position.set(100, -80, 140);
-    this.scene.add(key);
-    // Fill (cool, opposite side)
-    const fill = new THREE.DirectionalLight(0x88a0c8, 1.2);
-    fill.position.set(-80, 60, 80);
-    this.scene.add(fill);
-    // Hemisphere ambient — sky from +Z, warm ground from -Z
-    const hemi = new THREE.HemisphereLight(0xb0c8e8, 0x4a3a30, 0.6);
-    hemi.position.set(0, 0, 1);
-    this.scene.add(hemi);
+    // ── Fusion-like studio lighting (Z-up world) ───────────────────────────
+    this.lightTarget = new THREE.Object3D();
+    this.scene.add(this.lightTarget);
+
+    this.keyLight = new THREE.DirectionalLight(0xfff4e5, 2.65);
+    this.keyLight.position.set(120, -130, 210);
+    this.keyLight.target = this.lightTarget;
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(
+      SHADOW_MAP_SIZE[DEFAULT_RENDER.shadow_quality],
+      SHADOW_MAP_SIZE[DEFAULT_RENDER.shadow_quality],
+    );
+    this.keyLight.shadow.camera.near = 1;
+    this.keyLight.shadow.camera.far = 900;
+    this.keyLight.shadow.bias = -0.00008;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.scene.add(this.keyLight);
+
+    this.fillLight = new THREE.DirectionalLight(0xb9c8ff, 0.72);
+    this.fillLight.position.set(-180, 120, 150);
+    this.scene.add(this.fillLight);
+
+    this.rimLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    this.rimLight.position.set(-90, -170, 95);
+    this.scene.add(this.rimLight);
+
+    this.hemiLight = new THREE.HemisphereLight(0xdde8ff, 0x2a241e, 0.36);
+    this.hemiLight.position.set(0, 0, 1);
+    this.scene.add(this.hemiLight);
+
+    const groundMat = new THREE.MeshStandardMaterial({
+      color: theme === "dark" ? 0x101116 : 0xf0f1f3,
+      roughness: 0.62,
+      metalness: 0.0,
+    });
+    this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), groundMat);
+    this.ground.receiveShadow = true;
+    this.ground.renderOrder = -2;
+    this.scene.add(this.ground);
 
     // ── Grid ───────────────────────────────────────────────────────────────
     // 10 mm major divisions, 60 cells = 600x600 mm bed visual.
@@ -112,6 +165,9 @@ export class ThreeScene {
     this.gridGroup = new THREE.Group();
     this.gridGroup.add(this.grid);
     this.scene.add(this.gridGroup);
+
+    this.setRender(DEFAULT_RENDER);
+    this.setEnvironment(DEFAULT_RENDER.environment);
   }
 
   /** Hook the renderer up to a real DOM canvas + start the render loop. */
@@ -129,12 +185,18 @@ export class ThreeScene {
         premultipliedAlpha: false,
         powerPreference: "high-performance",
       });
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-      this.renderer.toneMapping       = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.0;
+      this.renderer.toneMapping       = THREE.AgXToneMapping;
+      this.renderer.toneMappingExposure = this.renderState.exposure;
+      this.renderer.shadowMap.enabled = this.renderState.shadows;
+      this.renderer.shadowMap.type = THREE.VSMShadowMap;
       this.renderer.setClearColor(SCENE_BACKGROUND[this.theme], 1);
+      this.applyPixelRatio();
+      this.updateGpuLabel();
       old.dispose();
+      this.pmrem.dispose();
+      this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.setEnvironment(this.renderState.environment);
     }
 
     this.controls = new OrbitControls(this.camera, canvas);
@@ -152,13 +214,15 @@ export class ThreeScene {
     this.resizeObs.observe(canvas.parentElement ?? canvas);
     this.resize();
 
-    const loop = () => {
+    this.statsLastTime = performance.now();
+    const loop = (now: number) => {
       if (!this.running) return;
       this.controls?.update();
       this.renderer.render(this.scene, this.camera);
+      this.updateStats(now);
       this.rafId = requestAnimationFrame(loop);
     };
-    loop();
+    this.rafId = requestAnimationFrame(loop);
   }
 
   private resize() {
@@ -169,6 +233,55 @@ export class ThreeScene {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  setStatsCallback(cb: ((stats: RenderStats) => void) | null) {
+    this.statsCb = cb;
+  }
+
+  private updateStats(now: number) {
+    if (!this.statsCb || !this.renderState.show_fps) return;
+
+    this.statsFrames += 1;
+    const elapsed = now - this.statsLastTime;
+    if (elapsed < 500) return;
+
+    const fps = Math.round((this.statsFrames * 1000) / elapsed);
+    const frameMs = fps > 0 ? 1000 / fps : 0;
+    this.statsFrames = 0;
+    this.statsLastTime = now;
+    this.statsCb({
+      fps,
+      frame_ms: frameMs,
+      triangles: this.renderer.info.render.triangles,
+      gpu: this.gpuLabel,
+    });
+  }
+
+  private applyPixelRatio() {
+    const maxRatio = Math.max(0.5, this.renderState.pixel_ratio);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxRatio));
+    this.resize();
+  }
+
+  private updateGpuLabel() {
+    const gl = this.renderer.getContext();
+    const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = debugInfo
+      ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)
+      : null;
+    this.gpuLabel = typeof renderer === "string" && renderer.trim()
+      ? renderer
+      : "WebGL GPU";
+  }
+
+  private applyShadowQuality(quality: ShadowQuality) {
+    const size = SHADOW_MAP_SIZE[quality];
+    if (this.keyLight.shadow.mapSize.x === size) return;
+    this.keyLight.shadow.mapSize.set(size, size);
+    this.keyLight.shadow.map?.dispose();
+    this.keyLight.shadow.map = null;
+    this.keyLight.shadow.needsUpdate = true;
   }
 
   /** Replace the model.  Cleans up the previous mesh's GPU resources. */
@@ -192,6 +305,8 @@ export class ThreeScene {
     geom.computeBoundingSphere();
 
     this.mesh = new THREE.Mesh(geom, this.material);
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
     this.scene.add(this.mesh);
 
     if (geom.boundingBox) {
@@ -199,12 +314,14 @@ export class ThreeScene {
         min: geom.boundingBox.min.clone(),
         max: geom.boundingBox.max.clone(),
       };
+      this.updateGroundAndShadowCamera();
     }
   }
 
   setMaterial(m: MaterialState) {
     this.material.metalness = m.metallic;
     this.material.roughness = Math.max(m.roughness, 0.045);
+    this.material.envMapIntensity = this.renderState.env_intensity;
     if (m.override_color) {
       this.material.color.set(m.color);
       this.material.vertexColors = false;
@@ -215,6 +332,116 @@ export class ThreeScene {
     this.material.needsUpdate = true;
   }
 
+  setRender(r: RenderState) {
+    const environmentChanged = r.environment !== this.renderState.environment;
+    this.renderState = r;
+    this.renderer.toneMappingExposure = r.exposure;
+    this.renderer.shadowMap.enabled = r.shadows;
+    this.material.envMapIntensity = r.env_intensity;
+    this.material.needsUpdate = true;
+    this.applyPixelRatio();
+    this.applyShadowQuality(r.shadow_quality);
+
+    this.keyLight.castShadow = r.shadows;
+    this.ground.visible = r.studio_floor;
+    this.ground.receiveShadow = r.shadows;
+    this.keyLight.shadow.intensity = r.shadow_strength;
+    this.keyLight.shadow.radius = 1 + r.shadow_softness * 6;
+    this.keyLight.shadow.blurSamples = Math.round(4 + r.shadow_softness * 16);
+    this.updateEnvironmentLighting(r.environment);
+    this.updateGroundAndShadowCamera();
+    if (environmentChanged) this.setEnvironment(r.environment);
+  }
+
+  async loadHdriFile(file: File) {
+    const url = URL.createObjectURL(file);
+    try {
+      const texture = await new Promise<THREE.DataTexture>((resolve, reject) => {
+        new RGBELoader()
+          .setDataType(THREE.HalfFloatType)
+          .load(url, resolve, undefined, reject);
+      });
+      texture.mapping = THREE.EquirectangularReflectionMapping;
+      this.disposeEnvironment();
+      this.envTarget = this.pmrem.fromEquirectangular(texture);
+      this.scene.environment = this.envTarget.texture;
+      texture.dispose();
+      this.renderState = { ...this.renderState, environment: "custom" };
+      this.updateEnvironmentLighting("custom");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  private setEnvironment(environment: EnvironmentPreset) {
+    if (environment === "custom") return;
+    this.disposeEnvironment();
+
+    if (environment === "none") {
+      this.scene.environment = null;
+      return;
+    }
+
+    const room = new RoomEnvironment();
+    this.envTarget = this.pmrem.fromScene(room, 0.04);
+    room.dispose();
+    this.scene.environment = this.envTarget.texture;
+  }
+
+  private updateEnvironmentLighting(environment: EnvironmentPreset) {
+    const preset = {
+      studio:  { key: 2.65, fill: 0.72, rim: 0.80, hemi: 0.36, keyColor: 0xfff4e5, fillColor: 0xb9c8ff },
+      softbox: { key: 1.75, fill: 1.15, rim: 0.45, hemi: 0.55, keyColor: 0xffffff, fillColor: 0xdde6ff },
+      warm:    { key: 2.20, fill: 0.62, rim: 0.65, hemi: 0.42, keyColor: 0xffdfbd, fillColor: 0xffeee2 },
+      cool:    { key: 2.15, fill: 0.82, rim: 0.95, hemi: 0.38, keyColor: 0xddeaff, fillColor: 0x8fb2ff },
+      neutral: { key: 2.05, fill: 0.86, rim: 0.55, hemi: 0.45, keyColor: 0xffffff, fillColor: 0xd8dde8 },
+      custom:  { key: 1.45, fill: 0.42, rim: 0.36, hemi: 0.22, keyColor: 0xffffff, fillColor: 0xd8dde8 },
+      none:    { key: 2.85, fill: 0.35, rim: 0.30, hemi: 0.62, keyColor: 0xffffff, fillColor: 0xd8dde8 },
+    }[environment];
+
+    this.keyLight.intensity = preset.key;
+    this.fillLight.intensity = preset.fill;
+    this.rimLight.intensity = preset.rim;
+    this.hemiLight.intensity = preset.hemi;
+    this.keyLight.color.setHex(preset.keyColor);
+    this.fillLight.color.setHex(preset.fillColor);
+  }
+
+  private disposeEnvironment() {
+    this.envTarget?.dispose();
+    this.envTarget = null;
+  }
+
+  private updateGroundAndShadowCamera() {
+    const bounds = this.lastBounds;
+    if (!bounds) {
+      this.ground.scale.setScalar(600);
+      this.ground.position.set(0, 0, -0.04);
+      return;
+    }
+
+    const center = new THREE.Vector3().addVectors(bounds.min, bounds.max).multiplyScalar(0.5);
+    const size = new THREE.Vector3().subVectors(bounds.max, bounds.min);
+    const span = Math.max(size.x, size.y, 20) * 2.2;
+    const groundSize = Math.max(span, 120);
+    const floorZ = bounds.min.z - Math.max(0.025, size.z * 0.015);
+
+    this.ground.position.set(center.x, center.y, floorZ);
+    this.ground.scale.set(groundSize, groundSize, 1);
+    this.lightTarget.position.copy(center);
+
+    const shadowCam = this.keyLight.shadow.camera as THREE.OrthographicCamera;
+    const half = groundSize * 0.55;
+    shadowCam.left = -half;
+    shadowCam.right = half;
+    shadowCam.top = half;
+    shadowCam.bottom = -half;
+    shadowCam.near = 1;
+    shadowCam.far = Math.max(600, groundSize * 3.0);
+    shadowCam.updateProjectionMatrix();
+    this.keyLight.shadow.needsUpdate = true;
+  }
+
   setShowGrid(visible: boolean) {
     this.gridGroup.visible = visible;
   }
@@ -223,6 +450,7 @@ export class ThreeScene {
     this.theme = theme;
     this.scene.background = new THREE.Color(SCENE_BACKGROUND[theme]);
     this.renderer.setClearColor(SCENE_BACKGROUND[theme], 1);
+    this.ground.material.color.setHex(theme === "dark" ? 0x101116 : 0xf0f1f3);
 
     const major = theme === "dark" ? 0x3a4760 : 0x9aaac0;
     const minor = theme === "dark" ? 0x232a3a : 0xcad5e3;
@@ -279,6 +507,10 @@ export class ThreeScene {
     }
     this.material.dispose();
     this.grid.geometry.dispose();
+    this.ground.geometry.dispose();
+    this.ground.material.dispose();
+    this.disposeEnvironment();
+    this.pmrem.dispose();
     this.renderer.dispose();
   }
 }
