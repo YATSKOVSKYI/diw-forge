@@ -110,24 +110,36 @@ export function Viewport() {
   }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, sim.mode]);
 
   // ── Enter / exit simulation mode ──────────────────────────────────────────
+  // Re-runs when tube.diameter changes so bead size stays in sync with the
+  // Look-tab tube-diameter slider even while simulation is active.
   useEffect(() => {
     const scene = localScene.current;
     if (!scene) return;
 
     if (sim.mode && parsed) {
-      // Hide tube mesh, build simulation line geometry
-      // setSimSegments now returns total path distance in mm
-      const totalDist = scene.setSimSegments(parsed.segments, showTravel);
+      // Build simulation geometry with filament diameter and material matching
+      // the current 3D-view settings so both views look identical.
+      const totalDist = scene.setSimSegments(parsed.segments, showTravel, {
+        filamentDiameter: tube.diameter,
+        material,
+      });
       simTotalRef.current   = totalDist;
       simFloatRef.current   = 0;
       scene.setSimProgress(0);
       setSim({ progress: 0, playing: false });
     } else {
-      // Tear down simulation geometry
       scene.clearSim();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sim.mode, parsed, showTravel]);
+  }, [sim.mode, parsed, showTravel, tube.diameter]);
+
+  // ── Live material sync while simulation is active ─────────────────────────
+  // Lightweight: only updates bead surface + colours; does NOT reset playback.
+  useEffect(() => {
+    if (!sim.mode) return;
+    localScene.current?.updateSimMaterial(material);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [material, sim.mode]);
 
   // ── RAF animation loop for simulation playback ────────────────────────────
   useEffect(() => {
