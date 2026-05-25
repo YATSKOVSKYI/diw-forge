@@ -396,7 +396,10 @@ fn legs_that_fit(usable: f32, diameter: f32, pitch: f32) -> u32 {
 /// unchanged.  The radius is clamped to 45% of the shorter adjacent segment so
 /// arcs never overlap even at very tight spacing.
 fn round_corners(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
-    const ARC_SEGS: usize = 8;
+    // 24 samples per 90° arc → 3.75° per step.  At 3.75° the angle between
+    // adjacent bead directions is tiny, so seams between cylinder beads in the
+    // simulation are imperceptible even without explicit overlap.
+    const ARC_SEGS: usize = 24;
 
     let n = pts.len();
     if n < 3 || r <= 1e-6 {

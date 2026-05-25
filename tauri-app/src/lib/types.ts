@@ -50,7 +50,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   u_shape_width:     4.0,
   u_shape_length:    18.0,
   edge_offset:       0.0,
-  corner_radius:     0.0,
+  corner_radius:     0.50,  // 0.5 mm — smooth turns by default
   alternate_layer_rotation: true,
   alternate_path_direction: false,
   fit_to_structure: true,
@@ -299,6 +299,40 @@ export const DEFAULT_SIM: SimState = {
   playing:  false,
   progress: 0,
   speed:    1.0,   // mm/s — typical ceramic extrusion deposition speed
+};
+
+// ── Substrate / print plate ──────────────────────────────────────────────────
+
+export interface SubstrateState {
+  enabled:       boolean;
+  /** Plate X extent in mm. */
+  width:         number;
+  /** Plate Y extent in mm. */
+  depth:         number;
+  /** Plate Z thickness in mm. */
+  thickness:     number;
+  /** Edge-rounding radius in mm (0 = sharp corners). */
+  corner_radius: number;
+  /** Tint colour (hex). */
+  color:         string;
+  /** 0 = frosted / opaque, 1 = fully transmissive glass. */
+  transmission:  number;
+  /** Surface roughness (0 = mirror-smooth, 1 = fully diffuse). */
+  roughness:     number;
+  /** Index of refraction (glass ≈ 1.52, crystal ≈ 2.42). */
+  ior:           number;
+}
+
+export const DEFAULT_SUBSTRATE: SubstrateState = {
+  enabled:       false,
+  width:         30.0,
+  depth:         30.0,
+  thickness:     3.0,
+  corner_radius: 1.5,
+  color:         "#c8dff0",
+  transmission:  0.92,
+  roughness:     0.04,
+  ior:           1.52,
 };
 
 // ── G-code export result ─────────────────────────────────────────────────────

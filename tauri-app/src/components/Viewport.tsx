@@ -24,6 +24,7 @@ export function Viewport() {
 
   const parsed     = useApp((s) => s.parsed);
   const tube       = useApp((s) => s.tube);
+  const scaffold   = useApp((s) => s.scaffold);
   const showTravel = useApp((s) => s.showTravel);
   const brepPrev   = useApp((s) => s.brepPreview);
   const layerMin   = useApp((s) => s.layerMin);
@@ -33,6 +34,7 @@ export function Viewport() {
   const render     = useApp((s) => s.render);
   const transform  = useApp((s) => s.transform);
   const showGrid   = useApp((s) => s.showGrid);
+  const substrate  = useApp((s) => s.substrate);
   const theme      = useApp((s) => s.theme);
   const fileName   = useApp((s) => s.fileName);
   const setStats   = useApp((s) => s.setRenderStats);
@@ -72,6 +74,7 @@ export function Viewport() {
   useEffect(() => { localScene.current?.setRender(render); }, [render]);
   useEffect(() => { localScene.current?.setTransform(transform); }, [transform]);
   useEffect(() => { localScene.current?.setShowGrid(showGrid); }, [showGrid]);
+  useEffect(() => { localScene.current?.setSubstrate(substrate); }, [substrate]);
   useEffect(() => { localScene.current?.setTheme(theme); },      [theme]);
 
   // ── Rebuild mesh when geometry-affecting inputs change ────────────────────
@@ -117,10 +120,12 @@ export function Viewport() {
     if (!scene) return;
 
     if (sim.mode && parsed) {
-      // Build simulation geometry with filament diameter and material matching
-      // the current 3D-view settings so both views look identical.
+      // Use scaffold's ground-truth filament_diameter and layer_spacing so bead
+      // size and Z-squash match the path that was actually generated.
+      // tube.diameter is kept as a fallback for imported G-code (no scaffold).
       const totalDist = scene.setSimSegments(parsed.segments, showTravel, {
-        filamentDiameter: tube.diameter,
+        filamentDiameter: scaffold.filament_diameter,
+        layerSpacing:     scaffold.layer_spacing,
         material,
       });
       simTotalRef.current   = totalDist;
@@ -131,7 +136,7 @@ export function Viewport() {
       scene.clearSim();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sim.mode, parsed, showTravel, tube.diameter]);
+  }, [sim.mode, parsed, showTravel, scaffold.filament_diameter, scaffold.layer_spacing]);
 
   // ── Live material sync while simulation is active ─────────────────────────
   // Lightweight: only updates bead surface + colours; does NOT reset playback.

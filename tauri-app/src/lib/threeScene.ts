@@ -18,6 +18,7 @@ import * as THREE from "three";
 import { OrbitControls }       from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment }     from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RGBELoader }          from "three/examples/jsm/loaders/RGBELoader.js";
+import { RoundedBoxGeometry }  from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {
   DEFAULT_RENDER,
   DEFAULT_TRANSFORM,
@@ -29,6 +30,7 @@ import {
   type RenderStats,
   type Segment,
   type ShadowQuality,
+  type SubstrateState,
   type TransformState,
 } from "./types";
 
@@ -57,6 +59,10 @@ export class ThreeScene {
   private edgeLines: THREE.LineSegments | null = null;
   private material: THREE.MeshStandardMaterial;
   private edgeMaterial: THREE.LineBasicMaterial;
+
+  // ── Glass substrate plate ──────────────────────────────────────────────────
+  private substrateMesh: THREE.Mesh | null = null;
+  private substrateMat:  THREE.MeshPhysicalMaterial | null = null;
   private grid:     THREE.GridHelper;
   private gridGroup: THREE.Group;
   private ground:   THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
@@ -417,6 +423,7 @@ export class ThreeScene {
 
     if (environment === "none") {
       this.scene.environment = null;
+      if (this.substrateMat) this.substrateMat.envMap = null;
       return;
     }
 
@@ -424,6 +431,7 @@ export class ThreeScene {
     this.envTarget = this.pmrem.fromScene(room, 0.04);
     room.dispose();
     this.scene.environment = this.envTarget.texture;
+    if (this.substrateMat) this.substrateMat.envMap = this.envTarget.texture;
   }
 
   private updateEnvironmentLighting(environment: EnvironmentPreset) {
@@ -604,6 +612,11 @@ export class ThreeScene {
     this.resizeObs?.disconnect();
     this.controls?.dispose();
     this.clearSim();
+    if (this.substrateMesh) {
+      this.scene.remove(this.substrateMesh);
+      this.substrateMesh.geometry.dispose();
+    }
+    this.substrateMat?.dispose();
     if (this.mesh) {
       this.modelGroup.remove(this.mesh);
       this.mesh.geometry.dispose();
@@ -655,6 +668,75 @@ export class ThreeScene {
     this.modelGroup.matrix.identity();
   }
 
+  // ── Glass substrate plate ────────────────────────────────────────────────────
+  //
+  // The plate is placed with its TOP SURFACE at Z = 0 so that `place_on_bed`
+  // models (whose bottom is also at Z = 0) sit flush on the glass — no extra
+  // transform offset is needed.
+  //
+  // Geometry: RoundedBoxGeometry with configurable corner radius.
+  // Material: MeshPhysicalMaterial with physical `transmission` so the glass
+  //   correctly distorts background objects according to the IOR.  The renderer
+  //   automatically renders the scene to a temporary texture and applies it as
+  //   the transmission background, so the model shows through the plate.
+  //
+  // The plate never casts shadows (transparent glass casts no hard shadow).
+  // It does receive shadows so the model's footprint appears on the plate.
+
+  setSubstrate(s: SubstrateState) {
+    // ── Tear down previous plate ─────────────────────────────────────────────
+    if (this.substrateMesh) {
+      this.scene.remove(this.substrateMesh);
+      this.substrateMesh.geometry.dispose();
+      this.substrateMesh = null;
+    }
+    if (this.substrateMat) {
+      this.substrateMat.dispose();
+      this.substrateMat = null;
+    }
+    if (!s.enabled) return;
+
+    // ── Geometry ─────────────────────────────────────────────────────────────
+    // Clamp radius so it never exceeds half of the smallest dimension.
+    const maxR = Math.min(s.width, s.depth, s.thickness) * 0.49;
+    const r    = Math.max(0, Math.min(s.corner_radius, maxR));
+
+    const geom = r > 0.01
+      ? new RoundedBoxGeometry(s.width, s.depth, s.thickness, 4, r)
+      : new THREE.BoxGeometry(s.width, s.depth, s.thickness);
+
+    // ── Material — physically correct glass ──────────────────────────────────
+    this.substrateMat = new THREE.MeshPhysicalMaterial({
+      color:           new THREE.Color(s.color),
+      roughness:       Math.max(0, Math.min(1, s.roughness)),
+      metalness:       0.0,
+      transmission:    Math.max(0, Math.min(1, s.transmission)),
+      // `thickness` (scene units) controls how much the refraction path bends;
+      // matching the actual plate thickness gives the most realistic look.
+      thickness:       s.thickness,
+      ior:             Math.max(1.0, s.ior),
+      // Boost env-map intensity so the glass edge shows nice reflections.
+      envMapIntensity: 2.2,
+      transparent:     true,
+      opacity:         1.0,
+      side:            THREE.DoubleSide,
+      depthWrite:      false,   // transparent glass must not occlude depth buffer
+    });
+    if (this.envTarget) {
+      this.substrateMat.envMap = this.envTarget.texture;
+    }
+
+    // ── Mesh ──────────────────────────────────────────────────────────────────
+    this.substrateMesh = new THREE.Mesh(geom, this.substrateMat);
+    // Top surface at Z = 0: centre the box at Z = −thickness / 2.
+    this.substrateMesh.position.set(0, 0, -s.thickness / 2);
+    this.substrateMesh.castShadow    = false;   // glass transmits light
+    this.substrateMesh.receiveShadow = true;
+    // Render after opaque objects so physical-transmission sampling is correct.
+    this.substrateMesh.renderOrder   = 10;
+    this.scene.add(this.substrateMesh);
+  }
+
   // ── Print simulation ─────────────────────────────────────────────────────────
   //
   // Uses LineSegments2 (worldUnits) for thick filament-width lines and a
@@ -679,6 +761,10 @@ export class ThreeScene {
   private simExtrudeTotal = 0;
   // Segments reference kept so updateSimMaterial can re-apply per-section colours.
   private simSegments: Segment[] | null = null;
+  // Flattened-sphere InstancedMesh placed at every extrusion junction.
+  // Covers the open cylinder ends and merges arc-corner clusters into a smooth blob.
+  // Instance count mirrors simExtrudeTotal — one sphere per extrusion segment start.
+  private simCapMesh: THREE.InstancedMesh | null = null;
 
   private simNozzleGroup:     THREE.Group    | null = null;
   private simNozzleMaterials: THREE.Material[]       = [];
@@ -812,7 +898,13 @@ export class ThreeScene {
   setSimSegments(
     segments: Segment[],
     _showTravel: boolean,
-    params: { filamentDiameter: number; material: MaterialState },
+    params: {
+      filamentDiameter: number;
+      /** Actual layer height from scaffold params (mm).  Drives bead Z-squash
+       *  so each bead fills exactly one layer height — matching the 3D view. */
+      layerSpacing?: number;
+      material: MaterialState;
+    },
   ): number {
     this.clearSim();
     const n = segments.length;
@@ -880,15 +972,34 @@ export class ThreeScene {
     // Progressive reveal: set .count = N each frame (N = segments printed so
     // far).  Only the first N instance matrices are drawn; zero re-uploads.
     if (extrudeTotal > 0) {
-      // Bead radius = half the filament diameter so the simulation cross-section
-      // matches the tube mesh rendered in the regular 3D view.
+      // Bead radius = half the scaffold filament diameter (ground truth for the
+      // generated path) — matches the physical filament cross-section.
       const beadR = params.filamentDiameter / 2;
 
-      // Unit cylinder (height = 1) along the Y axis.  Y is scaled per-instance
-      // to segment length; X/Z give the bead cross-section.
-      // Z is squashed to 0.75 × radius so adjacent layers stay visually distinct
-      // (the squash mimics the real flattening of extruded clay on deposition).
-      const beadGeom = new THREE.CylinderGeometry(beadR, beadR, 1.0, 10, 1, false);
+      // Z-squash: scale the bead's Z extent so it fills exactly one layer height.
+      //   Full bead Z = filamentDiameter × zSquash  →  set = layerSpacing
+      //   → zSquash = layerSpacing / filamentDiameter
+      // Clamped to [0.1, 1.5] to avoid degenerate shapes while still handling
+      // widely-spaced layers (zSquash > 1 = bead taller than it is wide → gap
+      // between layers is visible).
+      const zSquash = params.layerSpacing != null
+        ? Math.max(0.1, Math.min(1.5, params.layerSpacing / params.filamentDiameter))
+        : 0.75;
+
+      // ── Shared env-map intensity ──────────────────────────────────────────
+      // Ceramic paste is nearly matte.  Keep env intensity very low so the
+      // environment map doesn't highlight polygon edges on the cylinder sides.
+      // Scales with metallic so metallic overrides still look reflective.
+      const envInt = 0.1 + params.material.metallic * 0.8;
+
+      // Open-ended cylinder, 64 radial sides.
+      //   • openEnded = true  → no flat cap disks at the ends; sphere-cap instances
+      //                         (below) cover those openings with smooth geometry.
+      //   • 64 sides          → each face subtends 5.6°, imperceptible as faceting
+      //                         even in close-up views.
+      // Y is scaled per-instance to segment length; X keeps beadR from geometry;
+      // Z will be squashed by zSquash to match the layer height.
+      const beadGeom = new THREE.CylinderGeometry(beadR, beadR, 1.0, 64, 1, true);
 
       // White base × instanceColor = final colour.
       // Roughness / metalness mirror the Look-tab material settings.
@@ -896,7 +1007,7 @@ export class ThreeScene {
         color:           0xffffff,
         roughness:       Math.max(params.material.roughness, 0.045),
         metalness:       params.material.metallic,
-        envMapIntensity: 0.55,
+        envMapIntensity: envInt,
       });
 
       this.simExtrudeTotal = extrudeTotal;
@@ -906,13 +1017,35 @@ export class ThreeScene {
       this.simExtrudeMesh.receiveShadow  = true;
       this.simExtrudeMesh.renderOrder    = 0;
 
+      // ── Junction sphere caps ──────────────────────────────────────────────
+      // One flattened sphere per extrusion segment, placed at the segment START.
+      // Purpose:
+      //   • Covers the open cylinder ends so no hollow interior is visible.
+      //   • At arc corners (24 short sub-segments), the dense cluster of spheres
+      //     naturally merges into a smooth rounded blob — no more "ribbed ball".
+      //   • Z-scale = zSquash so the sphere is squashed to the same height as the
+      //     bead cross-section.
+      const capGeom = new THREE.SphereGeometry(beadR, 16, 12);
+      const capMat  = new THREE.MeshStandardMaterial({
+        color:           0xffffff,
+        roughness:       Math.max(params.material.roughness, 0.045),
+        metalness:       params.material.metallic,
+        envMapIntensity: envInt,
+      });
+      this.simCapMesh  = new THREE.InstancedMesh(capGeom, capMat, extrudeTotal);
+      this.simCapMesh.count         = 0;
+      this.simCapMesh.castShadow    = true;
+      this.simCapMesh.receiveShadow = true;
+      this.simCapMesh.renderOrder   = 0;
+
       // Reusable scratch objects — avoids per-segment heap allocations
-      const dummy  = new THREE.Object3D();
-      const yAxis  = new THREE.Vector3(0, 1, 0);
-      const _start = new THREE.Vector3();
-      const _end   = new THREE.Vector3();
-      const _dir   = new THREE.Vector3();
-      const _col   = new THREE.Color();
+      const dummy    = new THREE.Object3D();
+      const dummyCap = new THREE.Object3D();
+      const yAxis    = new THREE.Vector3(0, 1, 0);
+      const _start   = new THREE.Vector3();
+      const _end     = new THREE.Vector3();
+      const _dir     = new THREE.Vector3();
+      const _col     = new THREE.Color();
 
       let extrI = 0;
       for (let i = 0; i < n; i++) {
@@ -932,14 +1065,22 @@ export class ThreeScene {
         } else {
           dummy.position.addVectors(_start, _end).multiplyScalar(0.5);
           // X/Z = bead radius (geometry already has beadR);
-          // Y = segment length; Z squashed to 0.75 × radius to mimic clay
-          // flattening on deposition and keep adjacent layers visually distinct.
-          dummy.scale.set(1, len, 0.75);
+          // Y = segment length × 1.10 so adjacent bead body overlaps slightly
+          // at the junction zones between sphere caps.
+          // Z squashed so bead height = layerSpacing.
+          dummy.scale.set(1, len * 1.10, zSquash);
           dummy.quaternion.setFromUnitVectors(yAxis, _dir.normalize());
         }
-
         dummy.updateMatrix();
         this.simExtrudeMesh.setMatrixAt(extrI, dummy.matrix);
+
+        // Sphere cap at segment start — squashed to match bead cross-section.
+        // No rotation needed (sphere is symmetric); Z-scale = zSquash only.
+        dummyCap.position.copy(_start);
+        dummyCap.scale.set(1, 1, zSquash);
+        dummyCap.quaternion.identity();
+        dummyCap.updateMatrix();
+        this.simCapMesh.setMatrixAt(extrI, dummyCap.matrix);
 
         // Colour: respect material override or use per-section palette.
         if (params.material.override_color) {
@@ -948,6 +1089,7 @@ export class ThreeScene {
           _col.set(SECTION_COLOR[seg.section] ?? "#cccccc");
         }
         this.simExtrudeMesh.setColorAt(extrI, _col);
+        this.simCapMesh.setColorAt(extrI, _col);
 
         extrI++;
       }
@@ -955,8 +1097,12 @@ export class ThreeScene {
       this.simExtrudeMesh.instanceMatrix.needsUpdate = true;
       if (this.simExtrudeMesh.instanceColor)
         this.simExtrudeMesh.instanceColor.needsUpdate = true;
+      this.simCapMesh.instanceMatrix.needsUpdate = true;
+      if (this.simCapMesh.instanceColor)
+        this.simCapMesh.instanceColor.needsUpdate = true;
 
       this.scene.add(this.simExtrudeMesh);
+      this.scene.add(this.simCapMesh);
     }
 
     // ── Syringe extruder assembly ──────────────────────────────────────────
@@ -988,10 +1134,12 @@ export class ThreeScene {
     }
     const segIdx = Math.min(lo, n - 1);
 
-    // Reveal extrusion beads up to current position — just bumps the draw count,
-    // no GPU data re-upload needed.
-    if (this.simExtrudeMesh && this.simExtrudeCountAt) {
-      this.simExtrudeMesh.count = this.simExtrudeCountAt[segIdx];
+    // Reveal extrusion beads + sphere caps up to current position — just bumps
+    // draw counts, no GPU data re-upload needed.
+    if (this.simExtrudeCountAt) {
+      const bCount = this.simExtrudeCountAt[segIdx];
+      if (this.simExtrudeMesh) this.simExtrudeMesh.count = bCount;
+      if (this.simCapMesh)     this.simCapMesh.count     = bCount;
     }
 
     // Move nozzle — lerp within the current segment for smooth travel.
@@ -1030,34 +1178,55 @@ export class ThreeScene {
   updateSimMaterial(mat: MaterialState) {
     if (!this.simExtrudeMesh) return;
 
+    const envInt = 0.1 + mat.metallic * 0.8;
+
     // ── Bead surface properties ────────────────────────────────────────────
     const beadMat = this.simExtrudeMesh.material as THREE.MeshStandardMaterial;
-    beadMat.roughness = Math.max(mat.roughness, 0.045);
-    beadMat.metalness = mat.metallic;
-    beadMat.needsUpdate = true;
+    beadMat.roughness       = Math.max(mat.roughness, 0.045);
+    beadMat.metalness       = mat.metallic;
+    beadMat.envMapIntensity = envInt;
+    beadMat.needsUpdate     = true;
+
+    // ── Cap sphere material (mirrors bead) ─────────────────────────────────
+    if (this.simCapMesh) {
+      const capMat = this.simCapMesh.material as THREE.MeshStandardMaterial;
+      capMat.roughness       = beadMat.roughness;
+      capMat.metalness       = beadMat.metalness;
+      capMat.envMapIntensity = envInt;
+      capMat.needsUpdate     = true;
+    }
 
     // ── Per-instance colours ───────────────────────────────────────────────
     // Re-stamp every instance so colour-override toggle takes effect live.
-    if (this.simExtrudeMesh.instanceColor && this.simSegments) {
+    if (this.simSegments) {
       const col = new THREE.Color();
       let extrI = 0;
       for (const seg of this.simSegments) {
         if (!seg.is_extrusion) continue;
-        if (mat.override_color) {
-          col.set(mat.color);
-        } else {
-          col.set(SECTION_COLOR[seg.section] ?? "#cccccc");
-        }
-        this.simExtrudeMesh.setColorAt(extrI, col);
+        col.set(mat.override_color ? mat.color : SECTION_COLOR[seg.section] ?? "#cccccc");
+        if (this.simExtrudeMesh.instanceColor)
+          this.simExtrudeMesh.setColorAt(extrI, col);
+        if (this.simCapMesh?.instanceColor)
+          this.simCapMesh.setColorAt(extrI, col);
         extrI++;
         if (extrI >= this.simExtrudeTotal) break;
       }
-      this.simExtrudeMesh.instanceColor.needsUpdate = true;
+      if (this.simExtrudeMesh.instanceColor)
+        this.simExtrudeMesh.instanceColor.needsUpdate = true;
+      if (this.simCapMesh?.instanceColor)
+        this.simCapMesh.instanceColor.needsUpdate = true;
     }
   }
 
   /** Remove all simulation geometry and free GPU resources. */
   clearSim() {
+    if (this.simCapMesh) {
+      this.scene.remove(this.simCapMesh);
+      this.simCapMesh.geometry.dispose();
+      (this.simCapMesh.material as THREE.Material).dispose();
+      this.simCapMesh = null;
+    }
+
     if (this.simExtrudeMesh) {
       this.scene.remove(this.simExtrudeMesh);
       this.simExtrudeMesh.geometry.dispose();

@@ -97,6 +97,9 @@ export function ScaffoldTab() {
         <NumberRow label="Spacing, mm" value={params.filament_spacing}
           step={0.05} digits={2}
           onChange={(v) => setScaffold({ filament_spacing: v })} />
+        <NumberRow label="Corner radius, mm" value={params.corner_radius}
+          step={0.05} digits={2}
+          onChange={(v) => setScaffold({ corner_radius: Math.max(0, v) })} />
       </Section>
 
       <Section title="Leg length">

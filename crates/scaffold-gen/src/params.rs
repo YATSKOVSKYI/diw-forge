@@ -67,7 +67,7 @@ impl Default for PShapeScaffoldParams {
             u_shape_width:     4.0,
             u_shape_length:    18.0,
             edge_offset:       0.0,
-            corner_radius:     0.0,
+            corner_radius:     0.50,  // 0.5 mm — smooth turns by default
             alternate_layer_rotation: true,
             alternate_path_direction: false,
             fit_to_structure: true,
