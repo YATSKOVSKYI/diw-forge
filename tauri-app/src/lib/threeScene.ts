@@ -799,9 +799,10 @@ export class ThreeScene {
   // Last MaterialState passed to setSimSegments — used in setSimProgress to colour
   // the live extrusion geometry to match the current section.
   private simMaterialState: MaterialState | null = null;
-  // Layer spacing from scaffold params — needed to position the nozzle at the
-  // TOP surface of the bead (bead centre + layerSpacing / 2).
-  private simLayerSpacing = 0.3;
+  // Vertical lift (mm) applied to the nozzle group so the elbow exit aligns with
+  // the bead centre-line.  Equals bendR = filamentDiameter/2 × 1.4, matching the
+  // QuadraticBezierCurve3 end-point offset used in buildSimNozzle.
+  private simNozzleLift = 0;
 
   private simNozzleGroup:     THREE.Group    | null = null;
   private simNozzleMaterials: THREE.Material[]       = [];
@@ -1028,9 +1029,10 @@ export class ThreeScene {
 
     // Store material state for live extrusion colour updates in setSimProgress.
     this.simMaterialState = params.material;
-    // Cache layer spacing so setSimProgress can lift the nozzle to the TOP
-    // surface of the bead (bead centre + layerSpacing / 2).
-    this.simLayerSpacing = params.layerSpacing ?? params.filamentDiameter;
+    // Compute the same bendR used by buildSimNozzle so setSimProgress can lift
+    // the nozzle group until the elbow's horizontal exit aligns with the bead
+    // centre-line: nozzle_Z = bead_center_Z + bendR.
+    this.simNozzleLift = (params.filamentDiameter / 2) * 1.4;
 
     const zOff = params.zOffset ?? 0;
 
@@ -1304,9 +1306,10 @@ export class ThreeScene {
         const off1 = segIdx * 6 + 3; // end   of segment
         const pos  = this.simAllPositions;
 
-        // Nozzle tip sits at the TOP surface of the bead, not its centre.
-        // Lift = half the layer spacing (bead radius in Z after squash).
-        const nozzleLift = this.simLayerSpacing / 2;
+        // Lift the nozzle so the elbow's horizontal exit aligns with the bead
+        // centre-line.  bendR (= filamentDiameter/2 × 1.4) is the local-Z offset
+        // from nozzle origin to the elbow end-point, so nozzle_Z = bead_Z + bendR.
+        const nozzleLift = this.simNozzleLift;
         this.simNozzleGroup.position.set(
           pos[off0]     + (pos[off1]     - pos[off0])     * t,
           pos[off0 + 1] + (pos[off1 + 1] - pos[off0 + 1]) * t,
@@ -1439,6 +1442,7 @@ export class ThreeScene {
     this.simExtrudeTotal   = 0;
     this.simSegments       = null;
     this.simMaterialState  = null;
+    this.simNozzleLift     = 0;
 
     // Restore floor/shadow frustum to defaults; setMesh will re-establish
     // proper bounds as soon as the tube mesh is rebuilt after sim exit.
