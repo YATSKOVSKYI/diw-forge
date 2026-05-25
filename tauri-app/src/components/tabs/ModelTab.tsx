@@ -34,7 +34,7 @@ export function ModelTab() {
         />
         <Slider
           label="Sides" unit=""
-          value={tube.sides} min={3} max={16} step={1} digits={0}
+          value={tube.sides} min={3} max={64} step={1} digits={0}
           onChange={(v) => setTube({ sides: Math.round(v) })}
         />
         {!brep && (

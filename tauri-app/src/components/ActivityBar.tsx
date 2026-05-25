@@ -1,6 +1,6 @@
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  FileText, Palette, Boxes, Layers3, Upload, Wrench, Sun, Moon,
+  FileText, Palette, Boxes, Layers3, Upload, Wrench, Sun, Moon, PlayCircle,
 } from "lucide-react";
 import { type Tab } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -14,12 +14,13 @@ interface TabDef {
 }
 
 const TABS: TabDef[] = [
-  { key: "file",     label: "File",     Icon: FileText, tip: "Open file · stats" },
-  { key: "look",     label: "Look",     Icon: Palette,  tip: "Material · render" },
-  { key: "model",    label: "Model",    Icon: Boxes,    tip: "Tube · transform" },
-  { key: "layers",   label: "Layers",   Icon: Layers3,  tip: "Range · section filters" },
-  { key: "export",   label: "Export",   Icon: Upload,   tip: "STL · OBJ · STEP · B-Rep" },
-  { key: "scaffold", label: "Build",    Icon: Wrench,   tip: "Scaffold generator" },
+  { key: "file",     label: "File",     Icon: FileText,   tip: "Open file · stats" },
+  { key: "look",     label: "Look",     Icon: Palette,    tip: "Material · render" },
+  { key: "model",    label: "Model",    Icon: Boxes,      tip: "Tube · transform" },
+  { key: "layers",   label: "Layers",   Icon: Layers3,    tip: "Range · section filters" },
+  { key: "export",   label: "Export",   Icon: Upload,     tip: "STL · OBJ · STEP · B-Rep" },
+  { key: "scaffold", label: "Build",    Icon: Wrench,     tip: "Scaffold generator" },
+  { key: "simulate", label: "Simulate", Icon: PlayCircle, tip: "Print simulation" },
 ];
 
 export function ActivityBar() {
