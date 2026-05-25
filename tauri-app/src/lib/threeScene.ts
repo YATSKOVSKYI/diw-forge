@@ -49,7 +49,9 @@ export class ThreeScene {
   private controls?: OrbitControls;
 
   private mesh:     THREE.Mesh | null = null;
+  private edgeLines: THREE.LineSegments | null = null;
   private material: THREE.MeshStandardMaterial;
+  private edgeMaterial: THREE.LineBasicMaterial;
   private grid:     THREE.GridHelper;
   private gridGroup: THREE.Group;
   private ground:   THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
@@ -107,6 +109,14 @@ export class ThreeScene {
       roughness: 0.75,
       envMapIntensity: 1.0,
       side: THREE.DoubleSide,
+    });
+    this.edgeMaterial = new THREE.LineBasicMaterial({
+      color: theme === "dark" ? 0xd6def2 : 0x1f2937,
+      transparent: true,
+      opacity: DEFAULT_RENDER.cad_edge_opacity,
+      depthTest: true,
+      depthWrite: false,
+      toneMapped: false,
     });
 
     // ── Fusion-like studio lighting (Z-up world) ───────────────────────────
@@ -286,11 +296,7 @@ export class ThreeScene {
 
   /** Replace the model.  Cleans up the previous mesh's GPU resources. */
   setMesh(data: MeshData | null) {
-    if (this.mesh) {
-      this.scene.remove(this.mesh);
-      this.mesh.geometry.dispose();
-      this.mesh = null;
-    }
+    this.clearMesh();
     if (!data || data.vertex_count === 0) {
       this.lastBounds = null;
       return;
@@ -308,6 +314,7 @@ export class ThreeScene {
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
     this.scene.add(this.mesh);
+    this.rebuildEdgeLines(geom);
 
     if (geom.boundingBox) {
       this.lastBounds = {
@@ -339,6 +346,16 @@ export class ThreeScene {
     this.renderer.shadowMap.enabled = r.shadows;
     this.material.envMapIntensity = r.env_intensity;
     this.material.needsUpdate = true;
+    this.edgeMaterial.opacity = r.cad_edge_opacity;
+    this.edgeMaterial.needsUpdate = true;
+    if (this.edgeLines) {
+      this.edgeLines.visible = r.cad_edges;
+      const source = this.mesh?.geometry;
+      const thresholdChanged = this.edgeLines.userData.threshold !== r.cad_edge_threshold;
+      if (source && thresholdChanged) this.rebuildEdgeLines(source);
+    } else if (r.cad_edges && this.mesh) {
+      this.rebuildEdgeLines(this.mesh.geometry);
+    }
     this.applyPixelRatio();
     this.applyShadowQuality(r.shadow_quality);
 
@@ -451,6 +468,7 @@ export class ThreeScene {
     this.scene.background = new THREE.Color(SCENE_BACKGROUND[theme]);
     this.renderer.setClearColor(SCENE_BACKGROUND[theme], 1);
     this.ground.material.color.setHex(theme === "dark" ? 0x101116 : 0xf0f1f3);
+    this.edgeMaterial.color.setHex(theme === "dark" ? 0xd6def2 : 0x1f2937);
 
     const major = theme === "dark" ? 0x3a4760 : 0x9aaac0;
     const minor = theme === "dark" ? 0x232a3a : 0xcad5e3;
@@ -505,12 +523,47 @@ export class ThreeScene {
       this.scene.remove(this.mesh);
       this.mesh.geometry.dispose();
     }
+    if (this.edgeLines) {
+      this.scene.remove(this.edgeLines);
+      this.edgeLines.geometry.dispose();
+    }
     this.material.dispose();
+    this.edgeMaterial.dispose();
     this.grid.geometry.dispose();
     this.ground.geometry.dispose();
     this.ground.material.dispose();
     this.disposeEnvironment();
     this.pmrem.dispose();
     this.renderer.dispose();
+  }
+
+  private rebuildEdgeLines(source: THREE.BufferGeometry) {
+    if (this.edgeLines) {
+      this.scene.remove(this.edgeLines);
+      this.edgeLines.geometry.dispose();
+      this.edgeLines = null;
+    }
+
+    if (!this.renderState.cad_edges) return;
+
+    const edges = new THREE.EdgesGeometry(source, this.renderState.cad_edge_threshold);
+    this.edgeLines = new THREE.LineSegments(edges, this.edgeMaterial);
+    this.edgeLines.renderOrder = 2;
+    this.edgeLines.visible = this.renderState.cad_edges;
+    this.edgeLines.userData.threshold = this.renderState.cad_edge_threshold;
+    this.scene.add(this.edgeLines);
+  }
+
+  private clearMesh() {
+    if (this.edgeLines) {
+      this.scene.remove(this.edgeLines);
+      this.edgeLines.geometry.dispose();
+      this.edgeLines = null;
+    }
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      this.mesh.geometry.dispose();
+      this.mesh = null;
+    }
   }
 }

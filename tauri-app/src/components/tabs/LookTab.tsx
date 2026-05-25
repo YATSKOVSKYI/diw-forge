@@ -285,6 +285,29 @@ export function LookTab() {
           onChange={setShowGrid}
         />
         <Switch
+          label="CAD edge lines"
+          hint="Shows cylinder sides, end caps, and hard joins like a CAD viewport"
+          checked={render.cad_edges}
+          onChange={(v) => setRender({ cad_edges: v })}
+        />
+        <Slider
+          label="Edge opacity"
+          value={render.cad_edge_opacity}
+          min={0.08} max={0.9} step={0.01}
+          digits={2}
+          disabled={!render.cad_edges}
+          onChange={(v) => setRender({ cad_edge_opacity: v })}
+        />
+        <Slider
+          label="Crease angle"
+          unit="deg"
+          value={render.cad_edge_threshold}
+          min={1} max={45} step={1}
+          digits={0}
+          disabled={!render.cad_edges}
+          onChange={(v) => setRender({ cad_edge_threshold: v })}
+        />
+        <Switch
           label="B-Rep preview"
           hint="Sphere joints + cylinder segments — same geometry as STEP export"
           checked={brepPreview}
