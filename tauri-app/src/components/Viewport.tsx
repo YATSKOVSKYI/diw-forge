@@ -42,8 +42,8 @@ export function Viewport() {
   const setSim  = useApp((s) => s.setSim);
 
   // Float accumulator for smooth playback (not in Zustand — no re-renders)
-  const simFloatRef   = useRef(0);   // current position as float segment index
-  const simTotalRef   = useRef(0);   // total segments in current sim
+  const simFloatRef   = useRef(0);   // current position as distance in mm
+  const simTotalRef   = useRef(0);   // total path distance in mm
   const simPlayingRef = useRef(false);
   const simSpeedRef   = useRef(sim.speed);
   simPlayingRef.current = sim.playing;
@@ -116,8 +116,9 @@ export function Viewport() {
 
     if (sim.mode && parsed) {
       // Hide tube mesh, build simulation line geometry
-      const total = scene.setSimSegments(parsed.segments, showTravel);
-      simTotalRef.current   = total;
+      // setSimSegments now returns total path distance in mm
+      const totalDist = scene.setSimSegments(parsed.segments, showTravel);
+      simTotalRef.current   = totalDist;
       simFloatRef.current   = 0;
       scene.setSimProgress(0);
       setSim({ progress: 0, playing: false });
@@ -141,12 +142,12 @@ export function Viewport() {
       const dt = (now - last) / 1000;   // seconds since last frame
       last = now;
 
-      const total = simTotalRef.current;
+      const total = simTotalRef.current;   // total path in mm
       if (total === 0) { setSim({ playing: false }); return; }
 
+      // simSpeedRef.current is now mm/s — physically meaningful speed
       simFloatRef.current = Math.min(simFloatRef.current + simSpeedRef.current * dt, total);
-      const idx = Math.floor(simFloatRef.current);
-      localScene.current?.setSimProgress(idx);
+      localScene.current?.setSimProgress(simFloatRef.current);
 
       // Throttle Zustand updates to ~15 fps so the progress bar renders
       // without causing 60 re-renders/sec for the whole app.
@@ -155,7 +156,7 @@ export function Viewport() {
         progressThrottle = now;
       }
 
-      if (idx >= total) {
+      if (simFloatRef.current >= total) {
         setSim({ playing: false, progress: 1 });
         localScene.current?.setSimProgress(total);
         return;
@@ -170,9 +171,8 @@ export function Viewport() {
   // ── Seek callback exposed to SimBar ───────────────────────────────────────
   const seekToProgress = useCallback((p: number) => {
     const total = simTotalRef.current;
-    simFloatRef.current = p * total;
-    const idx = Math.floor(simFloatRef.current);
-    localScene.current?.setSimProgress(idx);
+    simFloatRef.current = p * total;        // distance in mm
+    localScene.current?.setSimProgress(simFloatRef.current);
     setSim({ progress: p, playing: false });
   }, [setSim]);
 

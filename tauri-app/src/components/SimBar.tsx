@@ -11,16 +11,16 @@ import { useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Play, Pause, RotateCcw, Gauge } from "lucide-react";
 import { useApp } from "@/store";
-import { fmtCount } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
+// Speed presets in mm/s.  ×1 ≈ 60 mm/s matches a real mid-speed ceramic printer.
 const SPEED_PRESETS = [
-  { label: "×0.25", value: 200  },
-  { label: "×0.5",  value: 400  },
-  { label: "×1",    value: 800  },
-  { label: "×2",    value: 1600 },
-  { label: "×5",    value: 4000 },
-  { label: "×10",   value: 8000 },
+  { label: "×¼",  value: 15  },   //  15 mm/s — very slow detail
+  { label: "×½",  value: 30  },   //  30 mm/s — slow
+  { label: "×1",  value: 60  },   //  60 mm/s — real-time (typical ceramic/FDM)
+  { label: "×2",  value: 120 },   // 120 mm/s
+  { label: "×5",  value: 300 },   // 300 mm/s
+  { label: "×10", value: 600 },   // 600 mm/s — fast overview
 ];
 
 interface Props {
@@ -38,8 +38,9 @@ export function SimBar({ totalSegments, onSeek }: Props) {
 
   if (!sim.mode) return null;
 
-  const progress = Math.min(Math.max(sim.progress, 0), 1);
-  const currentSeg = Math.round(progress * totalSegments);
+  const progress    = Math.min(Math.max(sim.progress, 0), 1);
+  const currentMm   = progress * totalSegments;          // totalSegments = totalDist mm
+  const currentSeg  = Math.round(progress * totalSegments);
 
   // ── Progress bar interaction ───────────────────────────────────────────────
   function pointerOnTrack(e: React.PointerEvent) {
@@ -161,10 +162,10 @@ export function SimBar({ totalSegments, onSeek }: Props) {
                 />
               </div>
 
-              {/* Segment counter */}
+              {/* Distance counter */}
               <div className="flex justify-between text-[10px] text-muted-foreground tabular-nums">
-                <span>{fmtCount(currentSeg)} seg</span>
-                <span>{fmtCount(totalSegments)} total</span>
+                <span>{currentMm.toFixed(1)} mm</span>
+                <span>{totalSegments.toFixed(0)} mm total</span>
               </div>
             </div>
 
