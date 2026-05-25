@@ -799,6 +799,9 @@ export class ThreeScene {
   // Last MaterialState passed to setSimSegments — used in setSimProgress to colour
   // the live extrusion geometry to match the current section.
   private simMaterialState: MaterialState | null = null;
+  // Layer spacing from scaffold params — needed to position the nozzle at the
+  // TOP surface of the bead (bead centre + layerSpacing / 2).
+  private simLayerSpacing = 0.3;
 
   private simNozzleGroup:     THREE.Group    | null = null;
   private simNozzleMaterials: THREE.Material[]       = [];
@@ -948,7 +951,7 @@ export class ThreeScene {
     group.userData.elbowGroup  = elbowGroup;
     group.userData.extrusionMat = extrusionMat;
 
-    const bendR = innerR * 2.0;          // quarter-circle bend radius
+    const bendR = innerR * 1.4;          // quarter-circle bend radius (30 % shorter)
     const elbowCurve = new THREE.QuadraticBezierCurve3(
       new THREE.Vector3(0,         0, 0),        // start: bore exit at nozzle tip
       new THREE.Vector3(0,         0, -bendR),   // control: tangent going straight −Z
@@ -962,14 +965,6 @@ export class ThreeScene {
       false,
     );
     elbowGroup.add(new THREE.Mesh(elbowTube, extrusionMat));
-
-    // Small squashed sphere at the bore exit — the "wet" bead at the deposition point.
-    const pasteDrop = new THREE.Mesh(
-      new THREE.SphereGeometry(innerR * 1.3, 12, 8),
-      extrusionMat,
-    );
-    pasteDrop.scale.set(1.1, 1.1, 0.5);
-    elbowGroup.add(pasteDrop);   // rotates with the elbow group
 
     // ── Luer-lock / mount ─────────────────────────────────────────────────
     addCyl(7.0,  outerR, 8.0,  26.0, steel);   // luer:    Z 22..30
@@ -1033,6 +1028,9 @@ export class ThreeScene {
 
     // Store material state for live extrusion colour updates in setSimProgress.
     this.simMaterialState = params.material;
+    // Cache layer spacing so setSimProgress can lift the nozzle to the TOP
+    // surface of the bead (bead centre + layerSpacing / 2).
+    this.simLayerSpacing = params.layerSpacing ?? params.filamentDiameter;
 
     const zOff = params.zOffset ?? 0;
 
@@ -1306,11 +1304,13 @@ export class ThreeScene {
         const off1 = segIdx * 6 + 3; // end   of segment
         const pos  = this.simAllPositions;
 
-        // Tip exactly at the filament centre-line.
+        // Nozzle tip sits at the TOP surface of the bead, not its centre.
+        // Lift = half the layer spacing (bead radius in Z after squash).
+        const nozzleLift = this.simLayerSpacing / 2;
         this.simNozzleGroup.position.set(
           pos[off0]     + (pos[off1]     - pos[off0])     * t,
           pos[off0 + 1] + (pos[off1 + 1] - pos[off0 + 1]) * t,
-          pos[off0 + 2] + (pos[off1 + 2] - pos[off0 + 2]) * t,
+          pos[off0 + 2] + (pos[off1 + 2] - pos[off0 + 2]) * t + nozzleLift,
         );
 
         // ── Rotate extrusion elbow to trail behind the nozzle ─────────────
