@@ -240,6 +240,9 @@ export interface RenderState {
   env_intensity: number;
   show_fps: boolean;
   pixel_ratio: number;
+  cad_edges: boolean;
+  cad_edge_opacity: number;
+  cad_edge_threshold: number;
   shadows: boolean;
   shadow_quality: ShadowQuality;
   shadow_strength: number;
@@ -253,6 +256,9 @@ export const DEFAULT_RENDER: RenderState = {
   env_intensity: 1.15,
   show_fps: true,
   pixel_ratio: 1.5,
+  cad_edges: true,
+  cad_edge_opacity: 0.46,
+  cad_edge_threshold: 18,
   shadows: true,
   shadow_quality: "high",
   shadow_strength: 0.72,
