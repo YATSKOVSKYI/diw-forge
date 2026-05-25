@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
@@ -11,6 +11,7 @@ import {
 import { cn } from "@/lib/utils";
 
 export function ScaffoldTab() {
+  const tauriReady = isTauri();
   const params      = useApp((s) => s.scaffold);
   const setScaffold = useApp((s) => s.setScaffold);
   const resetScaffold = useApp((s) => s.resetScaffold);
@@ -21,6 +22,11 @@ export function ScaffoldTab() {
 
   // Live layout preview — debounced to avoid IPC spam while dragging
   useEffect(() => {
+    if (!tauriReady) {
+      setLayout(null);
+      return;
+    }
+
     const id = setTimeout(() => {
       invoke<LayoutSummary>("compute_scaffold_layout", { params })
         .then(setLayout)
@@ -30,6 +36,14 @@ export function ScaffoldTab() {
   }, [params]);
 
   async function generate() {
+    if (!tauriReady) {
+      setStatus({
+        ok: false,
+        msg: "Generation uses Tauri IPC. Start the desktop app with `npm run tauri dev`.",
+      });
+      return;
+    }
+
     try {
       const result = await invoke<ParseResult>("generate_scaffold", { params });
       const tag = `Scaffold ${params.structure_length}×${params.structure_width} mm`;
@@ -44,6 +58,14 @@ export function ScaffoldTab() {
   }
 
   async function suggest() {
+    if (!tauriReady) {
+      setStatus({
+        ok: false,
+        msg: "Suggest uses Tauri IPC. Start the desktop app with `npm run tauri dev`.",
+      });
+      return;
+    }
+
     try {
       const updated = await invoke<PShapeScaffoldParams>("snap_scaffold_pitch", { params });
       setScaffold(updated);
@@ -226,4 +248,3 @@ function PreviewLine({ ok, text }: { ok: boolean; text: string }) {
     </p>
   );
 }
-
