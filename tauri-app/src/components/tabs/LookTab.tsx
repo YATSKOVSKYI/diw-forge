@@ -1,9 +1,13 @@
+import { useRef, useState } from "react";
+import { ImagePlus } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
+import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
+import { sceneRef } from "@/lib/sceneRef";
 import { cn } from "@/lib/utils";
-import { type MaterialState } from "@/lib/types";
+import { type EnvironmentPreset, type MaterialState } from "@/lib/types";
 
 const PRESETS: { key: MaterialState["preset"]; label: string; m: number; r: number; tip: string }[] = [
   { key: "matte",  label: "Matte",  m: 0.0, r: 0.85, tip: "Painted / matte plastic" },
@@ -13,18 +17,136 @@ const PRESETS: { key: MaterialState["preset"]; label: string; m: number; r: numb
   { key: "polish", label: "Polish", m: 1.0, r: 0.08, tip: "Mirror metal" },
 ];
 
+const ENVIRONMENTS: { key: EnvironmentPreset; label: string; tip: string }[] = [
+  { key: "studio",  label: "Studio",  tip: "Balanced CAD studio lighting" },
+  { key: "softbox", label: "Softbox", tip: "Large soft reflections" },
+  { key: "neutral", label: "Neutral", tip: "Even product-review lighting" },
+  { key: "warm",    label: "Warm",    tip: "Warm front key light" },
+  { key: "cool",    label: "Cool",    tip: "Cool technical studio" },
+  { key: "none",    label: "None",    tip: "Direct lights only" },
+];
+
 export function LookTab() {
   const mat            = useApp((s) => s.material);
   const setMaterial    = useApp((s) => s.setMaterial);
+  const render         = useApp((s) => s.render);
+  const setRender      = useApp((s) => s.setRender);
   const showGrid       = useApp((s) => s.showGrid);
   const showTravel     = useApp((s) => s.showTravel);
   const brepPreview    = useApp((s) => s.brepPreview);
   const setShowGrid    = useApp((s) => s.setShowGrid);
   const setShowTravel  = useApp((s) => s.setShowTravel);
   const setBrepPreview = useApp((s) => s.setBrepPreview);
+  const hdriInput = useRef<HTMLInputElement>(null);
+  const [hdriName, setHdriName] = useState<string | null>(null);
+
+  async function loadHdri(file: File | undefined) {
+    if (!file) return;
+    try {
+      await sceneRef.get()?.loadHdriFile(file);
+      setHdriName(file.name);
+      setRender({ environment: "custom" });
+    } catch (e) {
+      console.error("HDRI load failed:", e);
+    } finally {
+      if (hdriInput.current) hdriInput.current.value = "";
+    }
+  }
 
   return (
     <>
+      <Section title="Environment">
+        <div className="grid grid-cols-3 gap-1.5">
+          {ENVIRONMENTS.map((p) => {
+            const active = render.environment === p.key;
+            return (
+              <button
+                key={p.key}
+                type="button"
+                title={p.tip}
+                onClick={() => {
+                  setHdriName(null);
+                  setRender({ environment: p.key });
+                }}
+                className={cn(
+                  "h-9 rounded-lg text-[12px] font-medium transition-all border",
+                  active
+                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                    : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+                )}
+              >
+                {p.label}
+              </button>
+            );
+          })}
+        </div>
+        <input
+          ref={hdriInput}
+          type="file"
+          accept=".hdr"
+          className="hidden"
+          onChange={(e) => loadHdri(e.target.files?.[0])}
+        />
+        <Button
+          variant={render.environment === "custom" ? "primary" : "outline"}
+          size="md"
+          full
+          icon={<ImagePlus className="w-3.5 h-3.5" />}
+          onClick={() => hdriInput.current?.click()}
+        >
+          Load HDRI
+        </Button>
+        {hdriName && (
+          <p className="text-[11px] text-muted-foreground truncate">
+            HDRI: <span className="text-foreground/80 font-mono">{hdriName}</span>
+          </p>
+        )}
+        <Slider
+          label="Exposure"
+          value={render.exposure}
+          min={0.35} max={2.4} step={0.01}
+          digits={2}
+          onChange={(v) => setRender({ exposure: v })}
+        />
+        <Slider
+          label="HDR intensity"
+          value={render.env_intensity}
+          min={0} max={3} step={0.05}
+          digits={2}
+          onChange={(v) => setRender({ env_intensity: v })}
+        />
+      </Section>
+
+      <Section title="Shadows">
+        <Switch
+          label="High-quality shadows"
+          checked={render.shadows}
+          onChange={(v) => setRender({ shadows: v })}
+        />
+        <Switch
+          label="Studio floor"
+          hint="Receives model shadows below the grid"
+          checked={render.studio_floor}
+          onChange={(v) => setRender({ studio_floor: v })}
+        />
+        <Slider
+          label="Strength"
+          value={render.shadow_strength}
+          min={0} max={1} step={0.01}
+          digits={2}
+          disabled={!render.shadows}
+          onChange={(v) => setRender({ shadow_strength: v })}
+        />
+        <Slider
+          label="Softness"
+          value={render.shadow_softness}
+          min={0} max={1} step={0.01}
+          digits={2}
+          disabled={!render.shadows}
+          onChange={(v) => setRender({ shadow_softness: v })}
+        />
+      </Section>
+
       <Section title="Material preset">
         <div className="grid grid-cols-3 gap-1.5">
           {PRESETS.map((p) => {
