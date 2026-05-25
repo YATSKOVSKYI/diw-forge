@@ -75,9 +75,26 @@ export interface LayoutSummary {
 
 // ── Section colors — mirror of mesh_gen::section_color ──────────────────────
 
+// UI order (Travel hidden; that toggle lives on the Look tab)
 export const SECTION_TYPES: SectionType[] = [
   "perimeter", "inner_perimeter", "bridge", "infill", "solid_infill",
   "support", "skirt", "brim", "raft", "unknown",
+];
+
+// MUST match the Rust `#[repr(usize)] enum SectionType` numeric order.
+// Used when packing the section_visible mask for the build_mesh IPC.
+export const SECTION_TYPE_BY_INDEX: SectionType[] = [
+  "perimeter",      // 0
+  "inner_perimeter",// 1
+  "infill",         // 2
+  "solid_infill",   // 3
+  "support",        // 4
+  "skirt",          // 5
+  "brim",           // 6
+  "bridge",         // 7
+  "raft",           // 8
+  "travel",         // 9
+  "unknown",        // 10
 ];
 
 export const SECTION_LABEL: Record<SectionType, string> = {
@@ -114,6 +131,16 @@ export type Tab =
   | "file" | "look" | "model" | "layers" | "export" | "scaffold";
 
 export type Theme = "light" | "dark";
+
+// Mirror of the Rust `MeshData` returned by `build_mesh` IPC.
+export interface MeshData {
+  positions:    number[];
+  normals:      number[];
+  colors:       number[];
+  indices:      number[];
+  vertex_count: number;
+  index_count:  number;
+}
 
 export interface TubeState {
   diameter:    number;   // mm
