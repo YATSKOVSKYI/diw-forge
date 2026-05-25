@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import { FileDown, Download, CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
+import { FileDown, Download, CheckCircle2, AlertCircle, Loader2, Code2 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
 import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
-import { sectionVisibilityMask, type BrepExportResult, type ExportResult } from "@/lib/types";
+import { sectionVisibilityMask, type BrepExportResult, type ExportResult, type GcodeExportResult } from "@/lib/types";
+import { applyTransformToParseResult } from "@/lib/transform";
 import { cn } from "@/lib/utils";
 
 type Format = "stl" | "obj" | "step";
@@ -20,10 +21,11 @@ export function ExportTab() {
   const sectionVis   = useApp((s) => s.sectionVisible);
   const layerMin     = useApp((s) => s.layerMin);
   const layerMax     = useApp((s) => s.layerMax);
+  const transform    = useApp((s) => s.transform);
   const brep         = useApp((s) => s.brepFillet);
   const setBrep      = useApp((s) => s.setBrepFillet);
 
-  const [busy,   setBusy]   = useState<null | "mesh" | "brep">(null);
+  const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const disabled = !parsed || busy !== null;
@@ -47,8 +49,9 @@ export function ExportTab() {
       const cmd = format === "stl" ? "export_stl"
                 : format === "obj" ? "export_obj"
                                    : "export_step";
+      const transformedParsed = applyTransformToParseResult(parsed, transform);
       const res = await invoke<ExportResult>(cmd, {
-        parsed, params: tube, showTravel, sectionVisible: sectionVec(),
+        parsed: transformedParsed, params: tube, showTravel, sectionVisible: sectionVec(),
         layerMin, layerMax, brepPreview, path,
       });
       setStatus({
@@ -83,13 +86,41 @@ export function ExportTab() {
         fillet_radius:       brep.per_path_enabled ? brep.per_path_radius : 0.0,
         solid_fillet_radius: brep.solid_enabled    ? brep.solid_radius    : 0.0,
       };
+      const transformedParsed = applyTransformToParseResult(parsed, transform);
       const res = await invoke<BrepExportResult>("export_brep_step", {
-        parsed, brepParams, sectionVisible: sectionVec(),
+        parsed: transformedParsed, brepParams, sectionVisible: sectionVec(),
         layerMin, layerMax, path,
       });
       setStatus({
         ok: true,
         msg: `${res.stats.toolpaths} toolpaths · ${res.stats.solids} solids · ${res.stats.segments} segments → ${trim(res.path)}`,
+      });
+    } catch (e) {
+      setStatus({ ok: false, msg: String(e) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function exportGcode() {
+    if (!parsed) return;
+    const path = await save({
+      defaultPath: "gcode_export.gcode",
+      filters: [{ name: "G-code", extensions: ["gcode", "gc", "g", "ngc"] }],
+    });
+    if (!path) return;
+
+    setBusy("gcode");
+    setStatus(null);
+    try {
+      const transformedParsed = applyTransformToParseResult(parsed, transform);
+      const res = await invoke<GcodeExportResult>("export_gcode", {
+        parsed: transformedParsed,
+        path,
+      });
+      setStatus({
+        ok: true,
+        msg: `${res.extrude_moves.toLocaleString()} extrusion + ${res.travel_moves.toLocaleString()} travel moves → ${trim(res.path)}`,
       });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
@@ -166,6 +197,27 @@ export function ExportTab() {
         <p className="text-[11px] text-muted-foreground">
           Real OCCT sweep-solid B-Rep (for SpaceClaim · FEM).
           Heavy: may take 10-60 s on big models.
+        </p>
+      </Section>
+
+      {/* ── G-code export ────────────────────────────────────────────────── */}
+      <Section title="G-code export">
+        <Button
+          size="lg"
+          variant="outline"
+          full
+          disabled={disabled}
+          icon={busy === "gcode"
+            ? <Loader2 className="w-4 h-4 animate-spin" />
+            : <Code2 className="w-4 h-4" />}
+          onClick={exportGcode}
+        >
+          {busy === "gcode" ? "Writing G-code…" : "Export G-code"}
+        </Button>
+        <p className="text-[11px] text-muted-foreground">
+          Converts the current path back to printable G-code.
+          Useful for re-exporting generated scaffolds.
+          Extrusion amounts are approximate (0.4 mm nozzle / 1.75 mm filament).
         </p>
       </Section>
 

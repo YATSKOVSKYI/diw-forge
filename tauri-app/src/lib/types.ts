@@ -134,7 +134,7 @@ export const SECTION_COLOR: Record<SectionType, string> = {
 // ── UI state ────────────────────────────────────────────────────────────────
 
 export type Tab =
-  | "file" | "look" | "model" | "layers" | "export" | "scaffold";
+  | "file" | "look" | "model" | "layers" | "export" | "scaffold" | "simulate";
 
 export type Theme = "light" | "dark";
 
@@ -243,6 +243,7 @@ export interface RenderState {
   cad_edges: boolean;
   cad_edge_opacity: number;
   cad_edge_threshold: number;
+  cad_edge_color: string;
   shadows: boolean;
   shadow_quality: ShadowQuality;
   shadow_strength: number;
@@ -259,6 +260,7 @@ export const DEFAULT_RENDER: RenderState = {
   cad_edges: true,
   cad_edge_opacity: 0.46,
   cad_edge_threshold: 18,
+  cad_edge_color: "#dfe7ff",
   shadows: true,
   shadow_quality: "high",
   shadow_strength: 0.72,
@@ -279,3 +281,31 @@ export const DEFAULT_RENDER_STATS: RenderStats = {
   triangles: 0,
   gpu: "WebGL",
 };
+
+// ── Print simulation ─────────────────────────────────────────────────────────
+
+export interface SimState {
+  /** Simulation mode active (lines shown instead of tube mesh). */
+  mode:     boolean;
+  playing:  boolean;
+  /** 0..1 fraction through all segments — drives the progress bar. */
+  progress: number;
+  /** Segments per second to advance during playback. */
+  speed:    number;
+}
+
+export const DEFAULT_SIM: SimState = {
+  mode:     false,
+  playing:  false,
+  progress: 0,
+  speed:    800,
+};
+
+// ── G-code export result ─────────────────────────────────────────────────────
+
+export interface GcodeExportResult {
+  path:            string;
+  extrude_moves:   number;
+  travel_moves:    number;
+  total_segments:  number;
+}

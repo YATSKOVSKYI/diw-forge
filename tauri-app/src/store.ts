@@ -6,9 +6,10 @@ import {
   type Tab, type Theme, type ParseResult, type PShapeScaffoldParams,
   type MaterialState, type TubeState, type TransformState,
   type BrepFilletState, type SectionType, type RenderState, type RenderStats,
+  type SimState,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
-  DEFAULT_BREP_FILLET, DEFAULT_RENDER, DEFAULT_RENDER_STATS, SECTION_TYPES,
-  SECTION_TYPE_BY_INDEX,
+  DEFAULT_BREP_FILLET, DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
+  SECTION_TYPES, SECTION_TYPE_BY_INDEX,
 } from "@/lib/types";
 
 interface AppState {
@@ -68,6 +69,11 @@ interface AppState {
   brepFillet:    BrepFilletState;
   setBrepFillet: (f: Partial<BrepFilletState>) => void;
 
+  // Print simulation
+  sim: SimState;
+  setSim:   (s: Partial<SimState>) => void;
+  resetSim: () => void;
+
   // Scaffold params
   scaffold:    PShapeScaffoldParams;
   setScaffold: (p: Partial<PShapeScaffoldParams>) => void;
@@ -99,6 +105,7 @@ export const useApp = create<AppState>((set) => ({
     fileName, parsed,
     layerMin: 0,
     layerMax: Math.max(0, parsed.layer_count - 1),
+    transform: DEFAULT_TRANSFORM,
   }),
   clearLoaded: () => set({ fileName: null, parsed: null, layerMin: 0, layerMax: 0 }),
 
@@ -148,6 +155,10 @@ export const useApp = create<AppState>((set) => ({
 
   brepFillet:    DEFAULT_BREP_FILLET,
   setBrepFillet: (f) => set((s) => ({ brepFillet: { ...s.brepFillet, ...f } })),
+
+  sim: DEFAULT_SIM,
+  setSim:   (s) => set((st) => ({ sim: { ...st.sim, ...s } })),
+  resetSim: ()  => set({ sim: DEFAULT_SIM }),
 
   scaffold:    SCAFFOLD_DEFAULTS,
   setScaffold: (p) => set((s) => ({ scaffold: { ...s.scaffold, ...p } })),

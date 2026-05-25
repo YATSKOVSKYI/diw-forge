@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import { FileText, Move3d } from "lucide-react";
 import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
+import { SimBar } from "@/components/SimBar";
 import {
   sectionVisibilityMask, type MeshData,
 } from "@/lib/types";
@@ -30,10 +31,25 @@ export function Viewport() {
   const secVis     = useApp((s) => s.sectionVisible);
   const material   = useApp((s) => s.material);
   const render     = useApp((s) => s.render);
+  const transform  = useApp((s) => s.transform);
   const showGrid   = useApp((s) => s.showGrid);
   const theme      = useApp((s) => s.theme);
   const fileName   = useApp((s) => s.fileName);
   const setStats   = useApp((s) => s.setRenderStats);
+
+  // ── Simulation state ────────────────────────────────────────────────────────
+  const sim     = useApp((s) => s.sim);
+  const setSim  = useApp((s) => s.setSim);
+
+  // Float accumulator for smooth playback (not in Zustand — no re-renders)
+  const simFloatRef   = useRef(0);   // current position as float segment index
+  const simTotalRef   = useRef(0);   // total segments in current sim
+  const simPlayingRef = useRef(false);
+  const simSpeedRef   = useRef(sim.speed);
+  simPlayingRef.current = sim.playing;
+  simSpeedRef.current   = sim.speed;
+
+  const fittedParsed = useRef<unknown>(null);
 
   // ── Mount / unmount Three.js once ─────────────────────────────────────────
   useEffect(() => {
@@ -54,14 +70,17 @@ export function Viewport() {
   // ── Push material / grid / theme deltas into the scene ────────────────────
   useEffect(() => { localScene.current?.setMaterial(material); }, [material]);
   useEffect(() => { localScene.current?.setRender(render); }, [render]);
+  useEffect(() => { localScene.current?.setTransform(transform); }, [transform]);
   useEffect(() => { localScene.current?.setShowGrid(showGrid); }, [showGrid]);
   useEffect(() => { localScene.current?.setTheme(theme); },      [theme]);
 
   // ── Rebuild mesh when geometry-affecting inputs change ────────────────────
+  // Skip if simulation mode is active (sim uses its own line geometry).
   // Debounced so dragging the diameter slider doesn't spam IPC.
   useEffect(() => {
-    if (!parsed) {
+    if (!parsed || sim.mode) {
       localScene.current?.setMesh(null);
+      if (!parsed) fittedParsed.current = null;
       return;
     }
     let cancelled = false;
@@ -78,19 +97,88 @@ export function Viewport() {
         });
         if (!cancelled) {
           localScene.current?.setMesh(data);
-          localScene.current?.fitToBounds();
+          if (fittedParsed.current !== parsed) {
+            localScene.current?.fitToBounds();
+            fittedParsed.current = parsed;
+          }
         }
       } catch (e) {
         console.error("mesh build failed:", e);
       }
     }, 120);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, sim.mode]);
+
+  // ── Enter / exit simulation mode ──────────────────────────────────────────
+  useEffect(() => {
+    const scene = localScene.current;
+    if (!scene) return;
+
+    if (sim.mode && parsed) {
+      // Hide tube mesh, build simulation line geometry
+      const total = scene.setSimSegments(parsed.segments, showTravel);
+      simTotalRef.current   = total;
+      simFloatRef.current   = 0;
+      scene.setSimProgress(0);
+      setSim({ progress: 0, playing: false });
+    } else {
+      // Tear down simulation geometry
+      scene.clearSim();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sim.mode, parsed, showTravel]);
+
+  // ── RAF animation loop for simulation playback ────────────────────────────
+  useEffect(() => {
+    if (!sim.playing) return;
+    let rafId: number;
+    let last = performance.now();
+    let progressThrottle = 0;
+
+    const tick = (now: number) => {
+      if (!simPlayingRef.current) return;
+
+      const dt = (now - last) / 1000;   // seconds since last frame
+      last = now;
+
+      const total = simTotalRef.current;
+      if (total === 0) { setSim({ playing: false }); return; }
+
+      simFloatRef.current = Math.min(simFloatRef.current + simSpeedRef.current * dt, total);
+      const idx = Math.floor(simFloatRef.current);
+      localScene.current?.setSimProgress(idx);
+
+      // Throttle Zustand updates to ~15 fps so the progress bar renders
+      // without causing 60 re-renders/sec for the whole app.
+      if (now - progressThrottle > 66) {
+        setSim({ progress: simFloatRef.current / total });
+        progressThrottle = now;
+      }
+
+      if (idx >= total) {
+        setSim({ playing: false, progress: 1 });
+        localScene.current?.setSimProgress(total);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [sim.playing, setSim]);
+
+  // ── Seek callback exposed to SimBar ───────────────────────────────────────
+  const seekToProgress = useCallback((p: number) => {
+    const total = simTotalRef.current;
+    simFloatRef.current = p * total;
+    const idx = Math.floor(simFloatRef.current);
+    localScene.current?.setSimProgress(idx);
+    setSim({ progress: p, playing: false });
+  }, [setSim]);
 
   return (
     <div className="relative flex-1 h-full bg-background overflow-hidden">
-      {/* Faint dotted-pattern backdrop — gives the viewport visual depth
-          when nothing is loaded */}
+      {/* Faint dotted-pattern backdrop */}
       <div
         className={cn(
           "absolute inset-0",
@@ -105,6 +193,7 @@ export function Viewport() {
         className="absolute inset-0 w-full h-full"
       />
 
+      {/* Empty-state hint */}
       {!fileName && (
         <motion.div
           initial={{ opacity: 0, y: 8 }}
@@ -132,6 +221,12 @@ export function Viewport() {
           </div>
         </motion.div>
       )}
+
+      {/* Simulation playback bar — slides in when sim mode is active */}
+      <SimBar
+        totalSegments={simTotalRef.current}
+        onSeek={seekToProgress}
+      />
     </div>
   );
 }

@@ -8,14 +8,16 @@ import { ModelTab }    from "@/components/tabs/ModelTab";
 import { LayersTab }   from "@/components/tabs/LayersTab";
 import { ExportTab }   from "@/components/tabs/ExportTab";
 import { ScaffoldTab } from "@/components/tabs/ScaffoldTab";
+import { SimulateTab } from "@/components/tabs/SimulateTab";
 
 const TITLES: Record<Tab, { title: string; sub: string }> = {
   file:     { title: "File",     sub: "Open and inspect files" },
   look:     { title: "Look",     sub: "Material · display · render" },
   model:    { title: "Model",    sub: "Geometry · transform" },
   layers:   { title: "Layers",   sub: "Range and section filters" },
-  export:   { title: "Export",   sub: "Triangle mesh · CAD B-Rep" },
+  export:   { title: "Export",   sub: "Triangle mesh · CAD B-Rep · G-code" },
   scaffold: { title: "Scaffold", sub: "Parametric U-shape lattice" },
+  simulate: { title: "Simulate", sub: "Animated print path replay" },
 };
 
 export function Inspector() {
@@ -60,5 +62,6 @@ function TabContent({ tab }: { tab: Tab }) {
     case "layers":   return <LayersTab />;
     case "export":   return <ExportTab />;
     case "scaffold": return <ScaffoldTab />;
+    case "simulate": return <SimulateTab />;
   }
 }

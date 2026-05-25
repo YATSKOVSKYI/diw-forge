@@ -298,6 +298,16 @@ export function LookTab() {
           disabled={!render.cad_edges}
           onChange={(v) => setRender({ cad_edge_opacity: v })}
         />
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[11px] text-muted-foreground">Edge color</span>
+          <input
+            type="color"
+            value={render.cad_edge_color}
+            disabled={!render.cad_edges}
+            onChange={(e) => setRender({ cad_edge_color: e.target.value })}
+            className="w-8 h-8 rounded-md border border-border bg-transparent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          />
+        </div>
         <Slider
           label="Crease angle"
           unit="deg"

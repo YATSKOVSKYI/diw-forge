@@ -20,12 +20,16 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import {
   DEFAULT_RENDER,
+  DEFAULT_TRANSFORM,
+  SECTION_COLOR,
   type EnvironmentPreset,
   type MaterialState,
   type MeshData,
   type RenderState,
   type RenderStats,
+  type Segment,
   type ShadowQuality,
+  type TransformState,
 } from "./types";
 
 type View = "iso" | "top" | "front" | "right";
@@ -48,6 +52,7 @@ export class ThreeScene {
   private camera:   THREE.PerspectiveCamera;
   private controls?: OrbitControls;
 
+  private modelGroup: THREE.Group;
   private mesh:     THREE.Mesh | null = null;
   private edgeLines: THREE.LineSegments | null = null;
   private material: THREE.MeshStandardMaterial;
@@ -63,6 +68,7 @@ export class ThreeScene {
   private pmrem: THREE.PMREMGenerator;
   private envTarget: THREE.WebGLRenderTarget | null = null;
   private renderState: RenderState = DEFAULT_RENDER;
+  private transformState: TransformState = DEFAULT_TRANSFORM;
   private theme:    "light" | "dark";
 
   private canvas?: HTMLCanvasElement;
@@ -73,6 +79,7 @@ export class ThreeScene {
   private statsFrames = 0;
   private statsLastTime = 0;
   private gpuLabel = "WebGL";
+  private baseBounds: { min: THREE.Vector3; max: THREE.Vector3 } | null = null;
   private lastBounds: { min: THREE.Vector3; max: THREE.Vector3 } | null = null;
 
   constructor(theme: "light" | "dark") {
@@ -96,6 +103,10 @@ export class ThreeScene {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(SCENE_BACKGROUND[theme]);
 
+    this.modelGroup = new THREE.Group();
+    this.modelGroup.matrixAutoUpdate = false;
+    this.scene.add(this.modelGroup);
+
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
     // G-code uses Z = up.  Tell OrbitControls so orbit feels natural.
     this.camera.up.set(0, 0, 1);
@@ -109,9 +120,12 @@ export class ThreeScene {
       roughness: 0.75,
       envMapIntensity: 1.0,
       side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
     });
     this.edgeMaterial = new THREE.LineBasicMaterial({
-      color: theme === "dark" ? 0xd6def2 : 0x1f2937,
+      color: DEFAULT_RENDER.cad_edge_color,
       transparent: true,
       opacity: DEFAULT_RENDER.cad_edge_opacity,
       depthTest: true,
@@ -299,6 +313,7 @@ export class ThreeScene {
     this.clearMesh();
     if (!data || data.vertex_count === 0) {
       this.lastBounds = null;
+      this.updateGroundAndShadowCamera();
       return;
     }
 
@@ -313,16 +328,16 @@ export class ThreeScene {
     this.mesh = new THREE.Mesh(geom, this.material);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
-    this.scene.add(this.mesh);
+    this.modelGroup.add(this.mesh);
     this.rebuildEdgeLines(geom);
 
     if (geom.boundingBox) {
-      this.lastBounds = {
+      this.baseBounds = {
         min: geom.boundingBox.min.clone(),
         max: geom.boundingBox.max.clone(),
       };
-      this.updateGroundAndShadowCamera();
     }
+    this.applyModelTransform();
   }
 
   setMaterial(m: MaterialState) {
@@ -339,6 +354,11 @@ export class ThreeScene {
     this.material.needsUpdate = true;
   }
 
+  setTransform(t: TransformState) {
+    this.transformState = t;
+    this.applyModelTransform();
+  }
+
   setRender(r: RenderState) {
     const environmentChanged = r.environment !== this.renderState.environment;
     this.renderState = r;
@@ -346,6 +366,7 @@ export class ThreeScene {
     this.renderer.shadowMap.enabled = r.shadows;
     this.material.envMapIntensity = r.env_intensity;
     this.material.needsUpdate = true;
+    this.edgeMaterial.color.set(r.cad_edge_color);
     this.edgeMaterial.opacity = r.cad_edge_opacity;
     this.edgeMaterial.needsUpdate = true;
     if (this.edgeLines) {
@@ -459,6 +480,70 @@ export class ThreeScene {
     this.keyLight.shadow.needsUpdate = true;
   }
 
+  private applyModelTransform() {
+    const bounds = this.baseBounds;
+    if (!bounds) {
+      this.modelGroup.matrix.identity();
+      this.lastBounds = null;
+      this.updateGroundAndShadowCamera();
+      return;
+    }
+
+    const center = new THREE.Vector3().addVectors(bounds.min, bounds.max).multiplyScalar(0.5);
+    const { rx, ry, rz } = this.transformState;
+    const rotation = new THREE.Matrix4()
+      .makeRotationZ(THREE.MathUtils.degToRad(rz))
+      .multiply(new THREE.Matrix4().makeRotationY(THREE.MathUtils.degToRad(ry)))
+      .multiply(new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(rx)));
+
+    const rotateAroundCenter = new THREE.Matrix4()
+      .makeTranslation(center.x, center.y, center.z)
+      .multiply(rotation)
+      .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z));
+
+    const rotatedBox = this.transformedBox(bounds, rotateAroundCenter);
+    const tx = this.transformState.xy === "center"
+      ? -(rotatedBox.min.x + rotatedBox.max.x) * 0.5
+      : this.transformState.xy === "corner"
+        ? -rotatedBox.min.x
+        : 0;
+    const ty = this.transformState.xy === "center"
+      ? -(rotatedBox.min.y + rotatedBox.max.y) * 0.5
+      : this.transformState.xy === "corner"
+        ? -rotatedBox.min.y
+        : 0;
+    const tz = this.transformState.place_on_bed ? -rotatedBox.min.z : 0;
+
+    const finalMatrix = new THREE.Matrix4()
+      .makeTranslation(tx, ty, tz)
+      .multiply(rotateAroundCenter);
+    this.modelGroup.matrix.copy(finalMatrix);
+    this.modelGroup.matrixWorldNeedsUpdate = true;
+
+    const offset = new THREE.Vector3(tx, ty, tz);
+    const finalBox = rotatedBox.translate(offset);
+    this.lastBounds = {
+      min: finalBox.min.clone(),
+      max: finalBox.max.clone(),
+    };
+    this.updateGroundAndShadowCamera();
+  }
+
+  private transformedBox(
+    bounds: { min: THREE.Vector3; max: THREE.Vector3 },
+    matrix: THREE.Matrix4,
+  ) {
+    const box = new THREE.Box3();
+    for (const x of [bounds.min.x, bounds.max.x]) {
+      for (const y of [bounds.min.y, bounds.max.y]) {
+        for (const z of [bounds.min.z, bounds.max.z]) {
+          box.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(matrix));
+        }
+      }
+    }
+    return box;
+  }
+
   setShowGrid(visible: boolean) {
     this.gridGroup.visible = visible;
   }
@@ -468,7 +553,6 @@ export class ThreeScene {
     this.scene.background = new THREE.Color(SCENE_BACKGROUND[theme]);
     this.renderer.setClearColor(SCENE_BACKGROUND[theme], 1);
     this.ground.material.color.setHex(theme === "dark" ? 0x101116 : 0xf0f1f3);
-    this.edgeMaterial.color.setHex(theme === "dark" ? 0xd6def2 : 0x1f2937);
 
     const major = theme === "dark" ? 0x3a4760 : 0x9aaac0;
     const minor = theme === "dark" ? 0x232a3a : 0xcad5e3;
@@ -520,11 +604,11 @@ export class ThreeScene {
     this.resizeObs?.disconnect();
     this.controls?.dispose();
     if (this.mesh) {
-      this.scene.remove(this.mesh);
+      this.modelGroup.remove(this.mesh);
       this.mesh.geometry.dispose();
     }
     if (this.edgeLines) {
-      this.scene.remove(this.edgeLines);
+      this.modelGroup.remove(this.edgeLines);
       this.edgeLines.geometry.dispose();
     }
     this.material.dispose();
@@ -539,7 +623,7 @@ export class ThreeScene {
 
   private rebuildEdgeLines(source: THREE.BufferGeometry) {
     if (this.edgeLines) {
-      this.scene.remove(this.edgeLines);
+      this.modelGroup.remove(this.edgeLines);
       this.edgeLines.geometry.dispose();
       this.edgeLines = null;
     }
@@ -551,19 +635,137 @@ export class ThreeScene {
     this.edgeLines.renderOrder = 2;
     this.edgeLines.visible = this.renderState.cad_edges;
     this.edgeLines.userData.threshold = this.renderState.cad_edge_threshold;
-    this.scene.add(this.edgeLines);
+    this.modelGroup.add(this.edgeLines);
   }
 
   private clearMesh() {
     if (this.edgeLines) {
-      this.scene.remove(this.edgeLines);
+      this.modelGroup.remove(this.edgeLines);
       this.edgeLines.geometry.dispose();
       this.edgeLines = null;
     }
     if (this.mesh) {
-      this.scene.remove(this.mesh);
+      this.modelGroup.remove(this.mesh);
       this.mesh.geometry.dispose();
       this.mesh = null;
     }
+    this.baseBounds = null;
+    this.lastBounds = null;
+    this.modelGroup.matrix.identity();
   }
+
+  // ── Print simulation ────────────────────────────────────────────────────────
+
+  // Flat array of (start.x, start.y, start.z, end.x, end.y, end.z) per segment.
+  private simPositions: Float32Array | null = null;
+  private simSegCount  = 0;
+  private simLinesSeg: THREE.LineSegments | null = null;
+  private simNozzle:   THREE.Mesh | null = null;
+  private simNozzleLight: THREE.PointLight | null = null;
+  private simNozzleGroup: THREE.Group | null = null;
+
+  /**
+   * Upload all segments as a cheap LineSegments geometry.
+   * Returns the total number of drawable segments after filtering.
+   */
+  setSimSegments(segments: Segment[], showTravel: boolean): number {
+    this.clearSim();
+
+    const filtered = showTravel ? segments : segments.filter((s) => s.is_extrusion);
+    const n = filtered.length;
+    if (n === 0) return 0;
+
+    const positions = new Float32Array(n * 6);
+    const colors    = new Float32Array(n * 6); // RGB (0..1) per vertex, 2 verts/seg
+
+    for (let i = 0; i < n; i++) {
+      const seg = filtered[i];
+      positions.set(seg.start, i * 6);
+      positions.set(seg.end,   i * 6 + 3);
+
+      const c = new THREE.Color(SECTION_COLOR[seg.section] ?? "#cccccc");
+      colors.set([c.r, c.g, c.b], i * 6);
+      colors.set([c.r, c.g, c.b], i * 6 + 3);
+    }
+
+    this.simPositions = positions;
+    this.simSegCount  = n;
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute("color",    new THREE.BufferAttribute(colors, 3));
+    geom.setDrawRange(0, 0);
+
+    const mat = new THREE.LineBasicMaterial({ vertexColors: true, linewidth: 1 });
+    this.simLinesSeg = new THREE.LineSegments(geom, mat);
+    this.scene.add(this.simLinesSeg);
+
+    // ── Nozzle indicator ────────────────────────────────────────────────────
+    this.simNozzleGroup = new THREE.Group();
+
+    // Glowing core sphere
+    const sphereGeom = new THREE.SphereGeometry(0.55, 10, 8);
+    const sphereMat  = new THREE.MeshBasicMaterial({ color: 0xff6600 });
+    this.simNozzle   = new THREE.Mesh(sphereGeom, sphereMat);
+    this.simNozzleGroup.add(this.simNozzle);
+
+    // Soft point light so the nozzle illuminates surrounding geometry
+    this.simNozzleLight = new THREE.PointLight(0xff8844, 8, 30, 2);
+    this.simNozzleGroup.add(this.simNozzleLight);
+
+    this.simNozzleGroup.visible = false;
+    this.scene.add(this.simNozzleGroup);
+
+    return n;
+  }
+
+  /**
+   * Draw line segments up to `segIdx` and move the nozzle indicator there.
+   * Call this every animation frame.
+   */
+  setSimProgress(segIdx: number) {
+    if (!this.simLinesSeg || !this.simPositions) return;
+
+    // setDrawRange(start, count): count = vertex count, 2 verts per segment line
+    this.simLinesSeg.geometry.setDrawRange(0, segIdx * 2);
+
+    if (this.simNozzleGroup) {
+      if (segIdx > 0 && segIdx <= this.simSegCount) {
+        const off = (segIdx - 1) * 6 + 3;          // end point of last drawn seg
+        this.simNozzleGroup.position.set(
+          this.simPositions[off],
+          this.simPositions[off + 1],
+          this.simPositions[off + 2],
+        );
+        this.simNozzleGroup.visible = true;
+      } else {
+        this.simNozzleGroup.visible = false;
+      }
+    }
+  }
+
+  /** Remove all simulation geometry. */
+  clearSim() {
+    if (this.simLinesSeg) {
+      this.scene.remove(this.simLinesSeg);
+      this.simLinesSeg.geometry.dispose();
+      (this.simLinesSeg.material as THREE.Material).dispose();
+      this.simLinesSeg = null;
+    }
+    if (this.simNozzleGroup) {
+      this.scene.remove(this.simNozzleGroup);
+      if (this.simNozzle) {
+        this.simNozzle.geometry.dispose();
+        (this.simNozzle.material as THREE.Material).dispose();
+      }
+      this.simNozzleGroup = null;
+      this.simNozzle      = null;
+      this.simNozzleLight = null;
+    }
+    this.simPositions = null;
+    this.simSegCount  = 0;
+  }
+
+  /** Total number of drawable segments (set after setSimSegments). */
+  getSimSegCount(): number { return this.simSegCount; }
 }
