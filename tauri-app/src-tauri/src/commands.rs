@@ -6,9 +6,13 @@
 //! frontend renders them as plain toast messages.
 
 use std::fs;
+use std::io::BufWriter;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
 
+use brep::{write_brep_step, BrepParams, ExportStats};
 use gcode_parser::{ParseResult, SectionType};
+use mesh_export::{write_obj, write_step, write_stl};
 use mesh_gen::{build_brep_preview_mesh, build_tube_mesh, TubeParams};
 use scaffold_gen::{
     compute_layout, generate_p_shape_scaffold, snap_to_clean_tile,
@@ -151,4 +155,163 @@ pub fn build_brep_preview(
         &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
     );
     pack(verts, idxs)
+}
+
+// ── Mesh exports (STL / OBJ / faceted STEP) ─────────────────────────────────
+
+#[derive(Serialize)]
+pub struct ExportResult {
+    pub path:      String,
+    pub triangles: u32,
+    pub vertices:  u32,
+}
+
+fn build_mesh_for_export(
+    parsed:          &ParseResult,
+    params:          &TubeParams,
+    show_travel:     bool,
+    section_visible: Vec<bool>,
+    layer_min:       u32,
+    layer_max:       u32,
+    brep_preview:    bool,
+) -> (Vec<mesh_gen::Vertex>, Vec<u32>) {
+    let mask = make_section_mask(&section_visible);
+    if brep_preview {
+        build_brep_preview_mesh(&parsed.segments, params, show_travel, &mask, layer_min, layer_max)
+    } else {
+        build_tube_mesh(&parsed.segments, params, show_travel, &mask, layer_min, layer_max)
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn export_stl(
+    parsed:          ParseResult,
+    params:          TubeParams,
+    show_travel:     bool,
+    section_visible: Vec<bool>,
+    layer_min:       u32,
+    layer_max:       u32,
+    brep_preview:    bool,
+    path:            String,
+) -> Result<ExportResult, String> {
+    let (verts, idxs) = build_mesh_for_export(
+        &parsed, &params, show_travel, section_visible,
+        layer_min, layer_max, brep_preview,
+    );
+    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut w = BufWriter::new(file);
+    write_stl(&mut w, &verts, &idxs).map_err(|e| e.to_string())?;
+    Ok(ExportResult {
+        path,
+        triangles: (idxs.len() / 3) as u32,
+        vertices:  verts.len() as u32,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn export_obj(
+    parsed:          ParseResult,
+    params:          TubeParams,
+    show_travel:     bool,
+    section_visible: Vec<bool>,
+    layer_min:       u32,
+    layer_max:       u32,
+    brep_preview:    bool,
+    path:            String,
+) -> Result<ExportResult, String> {
+    let (verts, idxs) = build_mesh_for_export(
+        &parsed, &params, show_travel, section_visible,
+        layer_min, layer_max, brep_preview,
+    );
+    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut w = BufWriter::new(file);
+    write_obj(&mut w, &verts, &idxs).map_err(|e| e.to_string())?;
+    Ok(ExportResult {
+        path,
+        triangles: (idxs.len() / 3) as u32,
+        vertices:  verts.len() as u32,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn export_step(
+    parsed:          ParseResult,
+    params:          TubeParams,
+    show_travel:     bool,
+    section_visible: Vec<bool>,
+    layer_min:       u32,
+    layer_max:       u32,
+    brep_preview:    bool,
+    path:            String,
+) -> Result<ExportResult, String> {
+    let (verts, idxs) = build_mesh_for_export(
+        &parsed, &params, show_travel, section_visible,
+        layer_min, layer_max, brep_preview,
+    );
+    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut w = BufWriter::new(file);
+    write_step(&mut w, &verts, &idxs).map_err(|e| e.to_string())?;
+    Ok(ExportResult {
+        path,
+        triangles: (idxs.len() / 3) as u32,
+        vertices:  verts.len() as u32,
+    })
+}
+
+// ── B-Rep STEP (real CAD solid via OpenCascade) ─────────────────────────────
+
+#[derive(Serialize)]
+pub struct BrepExportResult {
+    pub path:      String,
+    pub stats:     BrepStats,
+}
+
+#[derive(Serialize)]
+pub struct BrepStats {
+    pub toolpaths: u32,
+    pub solids:    u32,
+    pub segments:  u32,
+}
+
+impl From<ExportStats> for BrepStats {
+    fn from(s: ExportStats) -> Self {
+        Self {
+            toolpaths: s.toolpaths as u32,
+            solids:    s.solids    as u32,
+            segments:  s.segments  as u32,
+        }
+    }
+}
+
+/// Real CAD B-Rep STEP export via OpenCascade.  Heavy: builds solid sweeps,
+/// fuses them, optionally fillets, and writes a STEP file consumable by
+/// SpaceClaim / Fusion / FreeCAD as a proper topology (not a tessellation).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn export_brep_step(
+    parsed:          ParseResult,
+    brep_params:     BrepParams,
+    section_visible: Vec<bool>,
+    layer_min:       u32,
+    layer_max:       u32,
+    path:            String,
+) -> Result<BrepExportResult, String> {
+    let toolpaths = brep::extract_toolpaths(
+        &parsed.segments,
+        layer_min,
+        layer_max,
+        brep_params.simplify_eps,
+        brep_params.max_segments,
+        Some(&section_visible),
+    );
+    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut w = BufWriter::new(file);
+    // Progress events not wired yet — pass a dummy counter.
+    let progress = AtomicUsize::new(0);
+    let stats = write_brep_step(&mut w, &toolpaths, &brep_params, &progress)
+        .map_err(|e| e.to_string())?;
+    Ok(BrepExportResult { path, stats: stats.into() })
 }

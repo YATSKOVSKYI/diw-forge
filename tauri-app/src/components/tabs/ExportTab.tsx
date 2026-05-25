@@ -1,33 +1,122 @@
-import { FileDown, Download } from "lucide-react";
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
+import { FileDown, Download, CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
 import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
+import { SECTION_TYPE_BY_INDEX, type BrepExportResult, type ExportResult } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+type Format = "stl" | "obj" | "step";
 
 export function ExportTab() {
-  const parsed = useApp((s) => s.parsed);
-  const brep   = useApp((s) => s.brepFillet);
-  const setBrep = useApp((s) => s.setBrepFillet);
+  const parsed       = useApp((s) => s.parsed);
+  const tube         = useApp((s) => s.tube);
+  const showTravel   = useApp((s) => s.showTravel);
+  const brepPreview  = useApp((s) => s.brepPreview);
+  const sectionVis   = useApp((s) => s.sectionVisible);
+  const layerMin     = useApp((s) => s.layerMin);
+  const layerMax     = useApp((s) => s.layerMax);
+  const brep         = useApp((s) => s.brepFillet);
+  const setBrep      = useApp((s) => s.setBrepFillet);
 
-  const disabled = !parsed;
+  const [busy,   setBusy]   = useState<null | "mesh" | "brep">(null);
+  const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const disabled = !parsed || busy !== null;
+
+  function sectionVec(): boolean[] {
+    return SECTION_TYPE_BY_INDEX.map((s) => sectionVis[s]);
+  }
+
+  async function exportMesh(format: Format) {
+    if (!parsed) return;
+    const ext = format;
+    const path = await save({
+      defaultPath: `gcode_export.${ext}`,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
+    if (!path) return;
+
+    setBusy("mesh");
+    setStatus(null);
+    try {
+      const cmd = format === "stl" ? "export_stl"
+                : format === "obj" ? "export_obj"
+                                   : "export_step";
+      const res = await invoke<ExportResult>(cmd, {
+        parsed, params: tube, showTravel, sectionVisible: sectionVec(),
+        layerMin, layerMax, brepPreview, path,
+      });
+      setStatus({
+        ok: true,
+        msg: `Wrote ${res.triangles.toLocaleString()} triangles → ${trim(res.path)}`,
+      });
+    } catch (e) {
+      setStatus({ ok: false, msg: String(e) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function exportBrepStep() {
+    if (!parsed) return;
+    const path = await save({
+      defaultPath: "gcode_brep.step",
+      filters: [{ name: "STEP", extensions: ["step", "stp"] }],
+    });
+    if (!path) return;
+
+    setBusy("brep");
+    setStatus(null);
+    try {
+      const brepParams = {
+        radius:              tube.diameter / 2,
+        simplify_eps:        0.0,
+        max_segments:        0,
+        fuse_mode:           "per_path" as const,
+        fuzzy_tolerance:     0.002,
+        use_pipe_shell:      false,
+        fillet_radius:       brep.per_path_enabled ? brep.per_path_radius : 0.0,
+        solid_fillet_radius: brep.solid_enabled    ? brep.solid_radius    : 0.0,
+      };
+      const res = await invoke<BrepExportResult>("export_brep_step", {
+        parsed, brepParams, sectionVisible: sectionVec(),
+        layerMin, layerMax, path,
+      });
+      setStatus({
+        ok: true,
+        msg: `${res.stats.toolpaths} toolpaths · ${res.stats.solids} solids · ${res.stats.segments} segments → ${trim(res.path)}`,
+      });
+    } catch (e) {
+      setStatus({ ok: false, msg: String(e) });
+    } finally {
+      setBusy(null);
+    }
+  }
 
   return (
     <>
       <Section title="Mesh export">
         <div className="grid grid-cols-3 gap-1.5">
-          <Button size="md" variant="outline" disabled={disabled} icon={<FileDown className="w-3.5 h-3.5" />}>
-            STL
-          </Button>
-          <Button size="md" variant="outline" disabled={disabled} icon={<FileDown className="w-3.5 h-3.5" />}>
-            OBJ
-          </Button>
-          <Button size="md" variant="outline" disabled={disabled} icon={<FileDown className="w-3.5 h-3.5" />}>
-            STEP
-          </Button>
+          <Button size="md" variant="outline" disabled={disabled}
+            icon={busy === "mesh" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+            onClick={() => exportMesh("stl")}
+          >STL</Button>
+          <Button size="md" variant="outline" disabled={disabled}
+            icon={busy === "mesh" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+            onClick={() => exportMesh("obj")}
+          >OBJ</Button>
+          <Button size="md" variant="outline" disabled={disabled}
+            icon={busy === "mesh" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+            onClick={() => exportMesh("step")}
+          >STEP</Button>
         </div>
         <p className="text-[11px] text-muted-foreground -mt-1">
-          Triangle mesh from the live viewport.
+          Triangle mesh from current viewport (uses live tube + filter settings).
         </p>
       </Section>
 
@@ -67,18 +156,37 @@ export function ExportTab() {
           variant="primary"
           full
           disabled={disabled}
-          icon={<Download className="w-4 h-4" />}
+          icon={busy === "brep"
+            ? <Loader2 className="w-4 h-4 animate-spin" />
+            : <Download className="w-4 h-4" />}
+          onClick={exportBrepStep}
         >
-          Export B-Rep STEP
+          {busy === "brep" ? "Building solid…" : "Export B-Rep STEP"}
         </Button>
         <p className="text-[11px] text-muted-foreground">
-          Real OCCT sweep-solid B-Rep (for SpaceClaim / FEM).
+          Real OCCT sweep-solid B-Rep (for SpaceClaim · FEM).
+          Heavy: may take 10-60 s on big models.
         </p>
       </Section>
 
-      <p className="text-[11px] text-muted-foreground/70 px-1">
-        Note: export IPC wiring lands in Phase 4. Buttons disabled until then.
-      </p>
+      {status && (
+        <div className={cn(
+          "rounded-xl border p-3 flex items-start gap-2 text-[12px]",
+          status.ok
+            ? "border-success/30 bg-success/5 text-success"
+            : "border-destructive/30 bg-destructive/5 text-destructive",
+        )}>
+          {status.ok
+            ? <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+            : <AlertCircle  className="w-4 h-4 mt-0.5 shrink-0" />}
+          <span className="break-all">{status.msg}</span>
+        </div>
+      )}
     </>
   );
+}
+
+function trim(path: string, max = 38): string {
+  if (path.length <= max) return path;
+  return `…${path.slice(-max + 1)}`;
 }

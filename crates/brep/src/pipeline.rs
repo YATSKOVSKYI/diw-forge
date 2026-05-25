@@ -40,7 +40,8 @@ use crate::toolpath::Toolpath;
 
 // ── Public params ─────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BrepFuseMode {
     PerPath,
     PerLayer,
@@ -51,6 +52,7 @@ impl Default for BrepFuseMode {
     fn default() -> Self { Self::PerPath } // fastest default
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BrepParams {
     /// Filament cross-section radius (mm).
     pub radius: f64,
@@ -90,6 +92,7 @@ impl Default for BrepParams {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExportStats {
     pub toolpaths: usize,
     pub solids:    usize,

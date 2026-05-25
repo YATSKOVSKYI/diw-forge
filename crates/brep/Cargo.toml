@@ -7,3 +7,4 @@ edition = "2021"
 gcode-parser = { path = "../gcode-parser" }
 occt-bridge  = { path = "../occt-bridge" }
 tempfile     = "3"
+serde        = { version = "1", features = ["derive"] }

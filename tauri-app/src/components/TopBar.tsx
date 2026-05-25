@@ -2,6 +2,7 @@ import { motion } from "framer-motion";
 import { Hexagon, Maximize2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/store";
+import { sceneRef } from "@/lib/sceneRef";
 
 export function TopBar() {
   const fileName = useApp((s) => s.fileName);
@@ -42,6 +43,7 @@ export function TopBar() {
         <ViewPresets />
         <button
           type="button"
+          onClick={() => sceneRef.get()?.fitToBounds()}
           className={cn(
             "h-7 px-2.5 inline-flex items-center gap-1.5",
             "text-[12px] text-muted-foreground hover:text-foreground",
@@ -60,11 +62,11 @@ export function TopBar() {
 
 function ViewPresets() {
   const presets = [
-    { label: "ISO",   key: "iso" },
-    { label: "Top",   key: "top" },
-    { label: "Front", key: "front" },
-    { label: "Right", key: "right" },
-  ] as const;
+    { label: "ISO",   key: "iso"   as const },
+    { label: "Top",   key: "top"   as const },
+    { label: "Front", key: "front" as const },
+    { label: "Right", key: "right" as const },
+  ];
 
   return (
     <div className="flex p-0.5 rounded-md border border-border/60 bg-card/60 gap-px">
@@ -72,6 +74,7 @@ function ViewPresets() {
         <button
           key={p.key}
           type="button"
+          onClick={() => sceneRef.get()?.setView(p.key)}
           className={cn(
             "h-6 px-2.5 text-[11px] font-medium",
             "text-muted-foreground hover:text-foreground",

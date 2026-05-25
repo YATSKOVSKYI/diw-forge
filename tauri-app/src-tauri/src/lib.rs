@@ -20,6 +20,10 @@ pub fn run() {
             commands::snap_scaffold_pitch,
             commands::build_mesh,
             commands::build_brep_preview,
+            commands::export_stl,
+            commands::export_obj,
+            commands::export_step,
+            commands::export_brep_step,
         ])
         .run(tauri::generate_context!())
         .expect("error while running G-code Studio");

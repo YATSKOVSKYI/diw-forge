@@ -27,6 +27,7 @@ serde_json = "1"
 # ── Existing project crates ────────────────────────────────────────────────
 gcode-parser = { path = "../../crates/gcode-parser" }
 mesh-gen     = { path = "../../crates/mesh-gen" }
+mesh-export  = { path = "../../crates/mesh-export" }
 brep         = { path = "../../crates/brep" }
 scaffold-gen = { path = "../../crates/scaffold-gen" }
 

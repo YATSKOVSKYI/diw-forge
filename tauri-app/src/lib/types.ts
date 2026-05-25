@@ -170,6 +170,29 @@ export const DEFAULT_TRANSFORM: TransformState = {
   xy: "corner",
 };
 
+// Mirror of brep::BrepParams (Rust) — all distances in mm.
+export interface BrepParams {
+  radius:              number;
+  simplify_eps:        number;
+  max_segments:        number;
+  fuse_mode:           "per_path" | "per_layer" | "whole_model";
+  fuzzy_tolerance:     number;
+  use_pipe_shell:      boolean;
+  fillet_radius:       number;
+  solid_fillet_radius: number;
+}
+
+export interface ExportResult {
+  path:      string;
+  triangles: number;
+  vertices:  number;
+}
+
+export interface BrepExportResult {
+  path:  string;
+  stats: { toolpaths: number; solids: number; segments: number };
+}
+
 export interface BrepFilletState {
   per_path_enabled: boolean;
   per_path_radius:  number;
