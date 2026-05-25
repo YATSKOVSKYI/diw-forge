@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TopBar }      from "@/components/TopBar";
 import { ActivityBar } from "@/components/ActivityBar";
@@ -26,6 +26,8 @@ export default function App() {
 
   // ── Drag-and-drop a .gcode file onto the window to open it ────────────────
   useEffect(() => {
+    if (!isTauri()) return;
+
     const unlistenP = getCurrentWindow().onDragDropEvent(async (e) => {
       if (e.payload.type !== "drop") return;
       const paths = e.payload.paths.filter((p) =>

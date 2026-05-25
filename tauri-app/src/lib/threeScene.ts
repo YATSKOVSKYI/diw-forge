@@ -27,6 +27,11 @@ interface MaterialState {
 
 type View = "iso" | "top" | "front" | "right";
 
+const SCENE_BACKGROUND: Record<"light" | "dark", number> = {
+  light: 0xf8f8fa,
+  dark:  0x08080b,
+};
+
 export class ThreeScene {
   private renderer: THREE.WebGLRenderer;
   private scene:    THREE.Scene;
@@ -37,6 +42,7 @@ export class ThreeScene {
   private material: THREE.MeshStandardMaterial;
   private grid:     THREE.GridHelper;
   private gridGroup: THREE.Group;
+  private theme:    "light" | "dark";
 
   private canvas?: HTMLCanvasElement;
   private resizeObs?: ResizeObserver;
@@ -45,18 +51,21 @@ export class ThreeScene {
   private lastBounds: { min: THREE.Vector3; max: THREE.Vector3 } | null = null;
 
   constructor(theme: "light" | "dark") {
+    this.theme = theme;
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
-      alpha:     true,             // transparent — lets Mica/CSS background show
+      alpha:     false,
+      premultipliedAlpha: false,
       powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping       = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
+    this.renderer.setClearColor(SCENE_BACKGROUND[theme], 1);
 
     this.scene = new THREE.Scene();
-    this.scene.background = null;   // CSS handles the gradient
+    this.scene.background = new THREE.Color(SCENE_BACKGROUND[theme]);
 
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
     // G-code uses Z = up.  Tell OrbitControls so orbit feels natural.
@@ -114,13 +123,17 @@ export class ThreeScene {
       // Re-create renderer bound to the supplied canvas
       const old = this.renderer;
       this.renderer = new THREE.WebGLRenderer({
-        canvas, antialias: true, alpha: true,
+        canvas,
+        antialias: true,
+        alpha: false,
+        premultipliedAlpha: false,
         powerPreference: "high-performance",
       });
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping       = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.0;
+      this.renderer.setClearColor(SCENE_BACKGROUND[this.theme], 1);
       old.dispose();
     }
 
@@ -207,6 +220,10 @@ export class ThreeScene {
   }
 
   setTheme(theme: "light" | "dark") {
+    this.theme = theme;
+    this.scene.background = new THREE.Color(SCENE_BACKGROUND[theme]);
+    this.renderer.setClearColor(SCENE_BACKGROUND[theme], 1);
+
     const major = theme === "dark" ? 0x3a4760 : 0x9aaac0;
     const minor = theme === "dark" ? 0x232a3a : 0xcad5e3;
     this.gridGroup.remove(this.grid);
