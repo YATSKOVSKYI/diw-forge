@@ -18,6 +18,8 @@ pub fn run() {
             commands::generate_scaffold,
             commands::compute_scaffold_layout,
             commands::snap_scaffold_pitch,
+            commands::build_mesh,
+            commands::build_brep_preview,
         ])
         .run(tauri::generate_context!())
         .expect("error while running G-code Studio");
