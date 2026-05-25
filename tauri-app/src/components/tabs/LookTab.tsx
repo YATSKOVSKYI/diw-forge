@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import { cn } from "@/lib/utils";
-import { type EnvironmentPreset, type MaterialState } from "@/lib/types";
+import { type EnvironmentPreset, type MaterialState, type ShadowQuality } from "@/lib/types";
 
 const PRESETS: { key: MaterialState["preset"]; label: string; m: number; r: number; tip: string }[] = [
   { key: "matte",  label: "Matte",  m: 0.0, r: 0.85, tip: "Painted / matte plastic" },
@@ -24,6 +24,13 @@ const ENVIRONMENTS: { key: EnvironmentPreset; label: string; tip: string }[] = [
   { key: "warm",    label: "Warm",    tip: "Warm front key light" },
   { key: "cool",    label: "Cool",    tip: "Cool technical studio" },
   { key: "none",    label: "None",    tip: "Direct lights only" },
+];
+
+const SHADOW_QUALITIES: { key: ShadowQuality; label: string; tip: string }[] = [
+  { key: "low",    label: "Low",    tip: "1024 shadow map - fastest" },
+  { key: "medium", label: "Med",    tip: "2048 shadow map" },
+  { key: "high",   label: "High",   tip: "4096 shadow map" },
+  { key: "ultra",  label: "Ultra",  tip: "8192 shadow map - heavy" },
 ];
 
 export function LookTab() {
@@ -129,6 +136,29 @@ export function LookTab() {
           checked={render.studio_floor}
           onChange={(v) => setRender({ studio_floor: v })}
         />
+        <div>
+          <p className="text-[11px] text-muted-foreground mb-1.5">Shadow quality</p>
+          <div className="grid grid-cols-4 gap-1">
+            {SHADOW_QUALITIES.map((q) => (
+              <button
+                key={q.key}
+                type="button"
+                title={q.tip}
+                disabled={!render.shadows}
+                onClick={() => setRender({ shadow_quality: q.key })}
+                className={cn(
+                  "h-8 text-[11px] rounded-md transition-colors border",
+                  render.shadow_quality === q.key
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+                  !render.shadows && "opacity-50",
+                )}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+        </div>
         <Slider
           label="Strength"
           value={render.shadow_strength}
@@ -145,6 +175,45 @@ export function LookTab() {
           disabled={!render.shadows}
           onChange={(v) => setRender({ shadow_softness: v })}
         />
+      </Section>
+
+      <Section title="Performance">
+        <Switch
+          label="Show FPS"
+          checked={render.show_fps}
+          onChange={(v) => setRender({ show_fps: v })}
+        />
+        <Slider
+          label="Render scale"
+          value={render.pixel_ratio}
+          min={0.75} max={2.0} step={0.05}
+          digits={2}
+          onChange={(v) => setRender({ pixel_ratio: v })}
+        />
+        <div className="grid grid-cols-2 gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setRender({
+              pixel_ratio: 1.0,
+              shadow_quality: "medium",
+              shadow_softness: 0.35,
+            })}
+          >
+            Fast
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setRender({
+              pixel_ratio: 1.5,
+              shadow_quality: "high",
+              shadow_softness: 0.55,
+            })}
+          >
+            Quality
+          </Button>
+        </div>
       </Section>
 
       <Section title="Material preset">
