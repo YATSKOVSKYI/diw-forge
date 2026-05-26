@@ -102,6 +102,32 @@ export class ThreeScene {
   private resizeObs?: ResizeObserver;
   private rafId?: number;
   private running = true;
+
+  // ── Orientation gizmo (DOM-driven, no WebGL overhead) ────────────────────
+  // Each axis ball is a <button> in React; ThreeScene projects world-axis
+  // directions through the view matrix and writes CSS transform + opacity
+  // directly in the RAF loop — zero React re-renders, zero extra draw calls.
+  private gizmoRefs: Array<HTMLElement | null> = [];
+  private readonly _gizmoM = new THREE.Matrix4();   // scratch — extractRotation
+  private readonly _gizmoV = new THREE.Vector3();   // scratch — per-axis vec
+  // Container px, projection radii for +/- axes, and 6 axis directions.
+  private static readonly GZ_SZ  = 90;
+  private static readonly GZ_R_P = 29;   // radius to positive-axis ball centre
+  private static readonly GZ_R_N = 22;   // radius to negative-axis ball centre
+  private static readonly GZ_DIRS: ReadonlyArray<readonly [number,number,number]> = [
+    [ 1, 0, 0], [-1, 0, 0],
+    [ 0, 1, 0], [ 0,-1, 0],
+    [ 0, 0, 1], [ 0, 0,-1],
+  ];
+  // Smooth camera-snap animation (lerp over ~350 ms)
+  private snapAnim: {
+    fromPos: THREE.Vector3;
+    toPos:   THREE.Vector3;
+    target:  THREE.Vector3;
+    fromUp:  THREE.Vector3;
+    toUp:    THREE.Vector3;
+    t: number;
+  } | null = null;
   private statsCb: ((stats: RenderStats) => void) | null = null;
   private statsFrames = 0;
   private statsLastTime = 0;
@@ -277,8 +303,10 @@ export class ThreeScene {
     this.statsLastTime = performance.now();
     const loop = (now: number) => {
       if (!this.running) return;
+      this.advanceSnapAnim();
       this.controls?.update();
       this.renderer.render(this.scene, this.camera);
+      this.updateGizmoAxesDom();
       this.updateStats(now);
       this.rafId = requestAnimationFrame(loop);
     };
@@ -1031,21 +1059,120 @@ export class ThreeScene {
     this.controls?.update();
   }
 
-  /** Snap the camera to a canonical view (Z-up world). */
+  /** Snap the camera to a canonical view (Z-up world) with smooth animation. */
   setView(view: View) {
     const target = this.controls?.target ?? new THREE.Vector3();
-    const c = target.clone();
     const r = this.camera.position.distanceTo(target) || 200;
-    let p: THREE.Vector3;
+    let dir: THREE.Vector3, up: THREE.Vector3;
     switch (view) {
-      case "iso":   p = new THREE.Vector3( r, -r,  r).multiplyScalar(0.7); break;
-      case "top":   p = new THREE.Vector3( 0,  0,  r); break;
-      case "front": p = new THREE.Vector3( 0, -r,  0); break;
-      case "right": p = new THREE.Vector3( r,  0,  0); break;
+      case "iso":   dir = new THREE.Vector3( 1, -1,  1).normalize(); up = new THREE.Vector3(0,0,1); break;
+      case "top":   dir = new THREE.Vector3( 0,  0,  1); up = new THREE.Vector3(0,1,0); break;
+      case "front": dir = new THREE.Vector3( 0, -1,  0); up = new THREE.Vector3(0,0,1); break;
+      case "right": dir = new THREE.Vector3( 1,  0,  0); up = new THREE.Vector3(0,0,1); break;
     }
-    this.camera.position.copy(c).add(p);
-    this.camera.lookAt(c);
-    this.controls?.update();
+    this.startSnapAnim(target.clone(), dir, up, r);
+  }
+
+  // ── Orientation gizmo (DOM-driven) ─────────────────────────────────────────
+
+  /** Register the 6 axis-ball DOM elements produced by <OrientationGizmo>. */
+  setGizmoRefs(refs: Array<HTMLElement | null>) {
+    this.gizmoRefs = refs;
+  }
+
+  /** Snap camera to a named axis with smooth animation. */
+  snapToAxis(id: string) {
+    const table: Record<string, [THREE.Vector3, THREE.Vector3]> = {
+      '+x': [new THREE.Vector3( 1, 0, 0), new THREE.Vector3(0, 0, 1)],
+      '-x': [new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 0, 1)],
+      '+y': [new THREE.Vector3( 0, 1, 0), new THREE.Vector3(0, 0, 1)],
+      '-y': [new THREE.Vector3( 0,-1, 0), new THREE.Vector3(0, 0, 1)],
+      '+z': [new THREE.Vector3( 0, 0, 1), new THREE.Vector3(0, 1, 0)],
+      '-z': [new THREE.Vector3( 0, 0,-1), new THREE.Vector3(0, 1, 0)],
+    };
+    const v = table[id];
+    if (!v) return;
+    const target = this.controls?.target ?? new THREE.Vector3();
+    const r = this.camera.position.distanceTo(target) || 200;
+    this.startSnapAnim(target.clone(), v[0], v[1], r);
+  }
+
+  /**
+   * Project each world-axis direction through the current view matrix and
+   * write CSS transform + opacity + zIndex directly onto the registered DOM
+   * elements.  Called every RAF frame — no React re-renders, no extra GPU work.
+   */
+  private updateGizmoAxesDom() {
+    if (this.gizmoRefs.length === 0) return;
+    this._gizmoM.extractRotation(this.camera.matrixWorldInverse);
+    const HW = ThreeScene.GZ_SZ / 2;
+
+    for (let i = 0; i < 6; i++) {
+      const el = this.gizmoRefs[i];
+      if (!el) continue;
+
+      const [ax, ay, az] = ThreeScene.GZ_DIRS[i];
+      this._gizmoV.set(ax, ay, az).applyMatrix4(this._gizmoM);
+
+      const isPos  = i % 2 === 0;
+      const R      = isPos ? ThreeScene.GZ_R_P : ThreeScene.GZ_R_N;
+      const half   = isPos ? 14 : 7;
+      const sx     = this._gizmoV.x * R;
+      const sy     = -this._gizmoV.y * R;   // CSS Y is down
+      const depth  = this._gizmoV.z;        // +1 = faces camera, −1 = away
+
+      // Translate element centre to projected position
+      const cx = HW + sx - half;
+      const cy = HW + sy - half;
+      const sc = isPos ? (0.88 + depth * 0.12) : (0.72 + depth * 0.28);
+      el.style.transform = `translate(${cx.toFixed(1)}px,${cy.toFixed(1)}px) scale(${sc.toFixed(3)})`;
+      el.style.zIndex    = String(Math.round((depth + 1) * 500 + 10));
+      el.style.opacity   = (isPos
+        ? Math.max(0.3, 0.5 + depth * 0.5)
+        : Math.max(0.12, 0.22 + depth * 0.35)
+      ).toFixed(3);
+    }
+  }
+
+  private startSnapAnim(
+    target: THREE.Vector3,
+    dir: THREE.Vector3,
+    up: THREE.Vector3,
+    r: number,
+  ) {
+    const toPos = target.clone().add(dir.clone().multiplyScalar(r));
+    this.snapAnim = {
+      fromPos: this.camera.position.clone(),
+      toPos,
+      target,
+      fromUp:  this.camera.up.clone(),
+      toUp:    up.clone(),
+      t: 0,
+    };
+    // Disable controls while snapping so orbit doesn't fight the animation
+    if (this.controls) this.controls.enabled = false;
+  }
+
+  private advanceSnapAnim() {
+    if (!this.snapAnim) return;
+    const DURATION = 0.35;   // seconds
+    this.snapAnim.t = Math.min(1, this.snapAnim.t + 1 / 60 / DURATION);
+    // Smooth-step easing
+    const t = this.snapAnim.t;
+    const k = t * t * (3 - 2 * t);
+
+    this.camera.position.lerpVectors(this.snapAnim.fromPos, this.snapAnim.toPos, k);
+    this.camera.up.lerpVectors(this.snapAnim.fromUp, this.snapAnim.toUp, k).normalize();
+    this.camera.lookAt(this.snapAnim.target);
+    if (this.controls) {
+      this.controls.target.copy(this.snapAnim.target);
+      this.controls.update();
+    }
+
+    if (this.snapAnim.t >= 1) {
+      this.snapAnim = null;
+      if (this.controls) this.controls.enabled = true;
+    }
   }
 
   dispose() {
@@ -1053,6 +1180,7 @@ export class ThreeScene {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.resizeObs?.disconnect();
     this.controls?.dispose();
+    this.gizmoRefs = [];
     this.clearSim();
     this.normalMap?.dispose();
     this.substrateNormalMap?.dispose();
@@ -1724,17 +1852,33 @@ export class ThreeScene {
         this.simExtrudeMesh.setMatrixAt(extrI, dummy.matrix);
 
         // Sphere caps at segment START (index 2·i) and END (index 2·i+1).
-        // Two caps per segment ensures the final extended endpoint (extend_leg_ends)
-        // always gets a sphere.  Interior junctions share a position (end[i] == start[i+1])
-        // — the overlap is harmless with InstancedMesh.
-        dummyCap.scale.set(1, 1, zSquash);
+        // Only interior junctions (where the adjacent segment is also extrusion)
+        // get a sphere — it rounds the transition between two cylinders smoothly.
+        // Terminal positions (path start / path end, and leg tips from
+        // extend_leg_ends) are parked off-screen so they don't protrude beyond
+        // the filament edge boundary.
+        const prevIsExtr = i > 0 && segments[i - 1].is_extrusion;
+        const nextIsExtr = i + 1 < n && segments[i + 1].is_extrusion;
+
         dummyCap.quaternion.identity();
 
-        dummyCap.position.copy(_start);
+        if (prevIsExtr) {
+          dummyCap.position.copy(_start);
+          dummyCap.scale.set(1, 1, zSquash);
+        } else {
+          dummyCap.position.set(0, 0, -9999);   // park below the floor
+          dummyCap.scale.setScalar(0.001);
+        }
         dummyCap.updateMatrix();
         this.simCapMesh.setMatrixAt(extrI * 2, dummyCap.matrix);
 
-        dummyCap.position.copy(_end);
+        if (nextIsExtr) {
+          dummyCap.position.copy(_end);
+          dummyCap.scale.set(1, 1, zSquash);
+        } else {
+          dummyCap.position.set(0, 0, -9999);
+          dummyCap.scale.setScalar(0.001);
+        }
         dummyCap.updateMatrix();
         this.simCapMesh.setMatrixAt(extrI * 2 + 1, dummyCap.matrix);
 
