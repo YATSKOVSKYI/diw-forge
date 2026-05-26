@@ -19,39 +19,59 @@ const TITLES: Record<Tab, { title: string; sub: string }> = {
   simulate: { title: "Simulate", sub: "Animated print path replay" },
 };
 
+// ── Spring presets ──────────────────────────────────────────────────────────
+// Content: spring-slides up from below, pops into place (slightly underdamped)
+const CONTENT_SPRING = {
+  y:       { type: "spring" as const, stiffness: 360, damping: 26, mass: 0.65 },
+  opacity: { duration: 0.14, ease: "easeOut" as const },
+};
+
 export function Inspector() {
-  const tab = useApp((s) => s.tab);
+  const tab  = useApp((s) => s.tab);
   const meta = TITLES[tab];
 
   return (
     <div className="w-[320px] h-full flex flex-col glass-panel">
-      {/* Panel header — slightly elevated title area with atmospheric divider */}
+
+      {/* ── Panel header — crossfades title on tab switch ─────────────────── */}
       <div
-        className="px-4 pt-[18px] pb-3.5 flex-shrink-0"
-        style={{ borderBottom: "1px solid var(--glass-divider)" }}
+        className="px-4 pt-[18px] pb-3.5 flex-shrink-0 relative overflow-hidden"
+        style={{ borderBottom: "1px solid var(--gp-border)" }}
       >
-        <h2 className="text-[14px] font-semibold tracking-tight leading-none">
-          {meta.title}
-        </h2>
-        <p className="text-[11px] text-muted-foreground mt-[7px] leading-snug">
-          {meta.sub}
-        </p>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={tab}
+            initial={{ opacity: 0, y: 5 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit   ={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.13, ease: [0.16, 1, 0.3, 1] }}
+          >
+            <h2 className="text-[14px] font-semibold tracking-tight leading-none">
+              {meta.title}
+            </h2>
+            <p className="text-[11px] text-muted-foreground mt-[7px] leading-snug">
+              {meta.sub}
+            </p>
+          </motion.div>
+        </AnimatePresence>
       </div>
 
+      {/* ── Scrollable content — spring enter, instant fade exit ─────────── */}
       <div className="flex-1 overflow-y-auto px-3 py-3">
         <AnimatePresence mode="wait">
           <motion.div
             key={tab}
-            initial={{ opacity: 0, y: 4 }}
+            initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
-            exit   ={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            exit   ={{ opacity: 0, transition: { duration: 0.09 } }}
+            transition={CONTENT_SPRING}
             className="space-y-2.5"
           >
             <TabContent tab={tab} />
           </motion.div>
         </AnimatePresence>
       </div>
+
     </div>
   );
 }

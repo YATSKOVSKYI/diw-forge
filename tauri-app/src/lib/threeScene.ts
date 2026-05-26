@@ -1834,31 +1834,43 @@ export class ThreeScene {
         _dir  .subVectors(_end, _start);
         const len = _dir.length();
 
+        // Determine which ends have sphere-cap coverage so we know where to
+        // extend the cylinder body.  A junction end (adjacent extrusion) gets a
+        // 5% overlap into the sphere cap for a seamless seam.  A terminal end
+        // (path start/end or extend_leg_ends tip) must stop exactly at the
+        // endpoint — no extension — or the bead will protrude past the boundary.
+        const prevIsExtr = i > 0 && segments[i - 1].is_extrusion;
+        const nextIsExtr = i + 1 < n && segments[i + 1].is_extrusion;
+
         if (len < 0.001) {
           // Degenerate segment — park it invisibly below the floor
           dummy.position.set(0, 0, -9999);
           dummy.scale.setScalar(0.001);
           dummy.quaternion.identity();
         } else {
-          dummy.position.addVectors(_start, _end).multiplyScalar(0.5);
-          // X/Z = bead radius (geometry already has beadR);
-          // Y = segment length × 1.10 so adjacent bead body overlaps slightly
-          // at the junction zones between sphere caps.
-          // Z squashed so bead height = layerSpacing.
-          dummy.scale.set(1, len * 1.10, zSquash);
-          dummy.quaternion.setFromUnitVectors(yAxis, _dir.normalize());
+          _dir.normalize();   // unit direction; reused for quaternion below
+          const ov = len * 0.05;   // 5% overlap per capped junction end
+
+          // Extend the cylinder only into ends that have a sphere cap; leave
+          // terminal ends flush with the segment endpoint.
+          const sx = _start.x - (prevIsExtr ? _dir.x * ov : 0);
+          const sy = _start.y - (prevIsExtr ? _dir.y * ov : 0);
+          const sz = _start.z - (prevIsExtr ? _dir.z * ov : 0);
+          const ex = _end.x   + (nextIsExtr ? _dir.x * ov : 0);
+          const ey = _end.y   + (nextIsExtr ? _dir.y * ov : 0);
+          const ez = _end.z   + (nextIsExtr ? _dir.z * ov : 0);
+
+          const adjLen = (prevIsExtr ? ov : 0) + len + (nextIsExtr ? ov : 0);
+          dummy.position.set((sx + ex) * 0.5, (sy + ey) * 0.5, (sz + ez) * 0.5);
+          dummy.scale.set(1, adjLen, zSquash);
+          dummy.quaternion.setFromUnitVectors(yAxis, _dir);  // already normalised
         }
         dummy.updateMatrix();
         this.simExtrudeMesh.setMatrixAt(extrI, dummy.matrix);
 
         // Sphere caps at segment START (index 2·i) and END (index 2·i+1).
-        // Only interior junctions (where the adjacent segment is also extrusion)
-        // get a sphere — it rounds the transition between two cylinders smoothly.
-        // Terminal positions (path start / path end, and leg tips from
-        // extend_leg_ends) are parked off-screen so they don't protrude beyond
-        // the filament edge boundary.
-        const prevIsExtr = i > 0 && segments[i - 1].is_extrusion;
-        const nextIsExtr = i + 1 < n && segments[i + 1].is_extrusion;
+        // Only interior junctions get a sphere — it rounds the corner between two
+        // cylinders.  Terminal positions are parked off-screen (see above).
 
         dummyCap.quaternion.identity();
 

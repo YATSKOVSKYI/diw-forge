@@ -33,10 +33,12 @@ export function OrientationGizmo({ refsRef, onSnapTo }: Props) {
   // Keep a stable local ref we sync into `refsRef` via callback refs
   const localRefs = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
 
+  // left = ActivityBar(60) + Inspector(320) + margin(12) = 392 px
+  // z-30 floats above the glass panels (z-20)
   return (
     <div
-      className="absolute bottom-3 left-3 select-none"
-      style={{ width: 90, height: 90 }}
+      className="absolute bottom-3 select-none z-30"
+      style={{ left: 392, width: 90, height: 90 }}
       aria-label="Orientation gizmo"
     >
       {/* ── Glassmorphism backdrop ──────────────────────────────────────── */}

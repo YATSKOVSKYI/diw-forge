@@ -18,6 +18,10 @@ import { Play, Pause, RotateCcw, Gauge } from "lucide-react";
 import { useApp } from "@/store";
 import { cn } from "@/lib/utils";
 
+// Width of the floating left panels (ActivityBar 60 + Inspector 320).
+// Used to offset the SimBar so it centres in the visible 3D area.
+const PANEL_W = 60 + 320; // 380 px
+
 // Speed presets in mm/s — from ultra-slow detail review to fast overview.
 // Ceramic extrusion is typically 1–15 mm/s; go slower to trace each bead.
 const SPEED_PRESETS = [
@@ -97,7 +101,8 @@ export function SimBar({ totalSegments, onSeek }: Props) {
           animate={{ y: 0,  opacity: 1 }}
           exit  ={{ y: 80, opacity: 0 }}
           transition={{ type: "spring", stiffness: 340, damping: 32 }}
-          className="absolute inset-x-0 bottom-3 flex justify-center px-4 pointer-events-none"
+          className="absolute bottom-3 flex justify-center px-4 pointer-events-none"
+          style={{ left: PANEL_W, right: 0 }}
         >
           <div className={cn(
             "pointer-events-auto w-full max-w-[680px]",
