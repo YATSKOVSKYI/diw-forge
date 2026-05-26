@@ -6,6 +6,7 @@ import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
 import { SimBar } from "@/components/SimBar";
 import { OrientationGizmo } from "@/components/OrientationGizmo";
+import { draggingMaterial } from "@/components/tabs/MaterialTab";
 import {
   sectionVisibilityMask, type MeshData,
 } from "@/lib/types";
@@ -51,6 +52,9 @@ export function Viewport() {
   const theme      = useApp((s) => s.theme);
   const fileName   = useApp((s) => s.fileName);
   const setStats   = useApp((s) => s.setRenderStats);
+
+  const setMaterial  = useApp((s) => s.setMaterial);
+  const setSubstrate = useApp((s) => s.setSubstrate);
 
   const sim    = useApp((s) => s.sim);
   const setSim = useApp((s) => s.setSim);
@@ -224,7 +228,22 @@ export function Viewport() {
         )}
       />
 
-      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
+      <canvas
+        ref={canvasRef}
+        className="absolute inset-0 w-full h-full"
+        onDragOver={(e) => { if (draggingMaterial) e.preventDefault(); }}
+        onDrop={(e) => {
+          if (!draggingMaterial) return;
+          e.preventDefault();
+          const target = localScene.current?.pickObjectAt(e.clientX, e.clientY);
+          if (target === "substrate") {
+            // Apply material colour to substrate tint
+            setSubstrate({ color: draggingMaterial.override_color ? draggingMaterial.color : "#ddeeff" });
+          } else if (target === "model") {
+            setMaterial({ ...draggingMaterial });
+          }
+        }}
+      />
 
       {/* ── Empty-state hint ─────────────────────────────────────────────── */}
       {!fileName && (

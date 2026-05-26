@@ -1175,6 +1175,41 @@ export class ThreeScene {
     }
   }
 
+  /**
+   * Raycast the screen position (clientX, clientY) and return which object
+   * lies under the cursor — used to determine where a dragged material lands.
+   *
+   * Returns:
+   *   'model'     — the scaffold / G-code mesh
+   *   'substrate' — the glass print plate
+   *   'none'      — empty space
+   */
+  pickObjectAt(clientX: number, clientY: number): "model" | "substrate" | "none" {
+    const el = this.renderer.domElement;
+    const rect = el.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left)  / rect.width)  * 2 - 1;
+    const ndcY = (-(clientY - rect.top) / rect.height) * 2 + 1;
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+
+    const targets: THREE.Object3D[] = [];
+    if (this.mesh)         targets.push(this.mesh);
+    if (this.substrateMesh) targets.push(this.substrateMesh);
+
+    const hits = raycaster.intersectObjects(targets, true);
+    if (hits.length === 0) return "none";
+
+    const hitObj = hits[0].object;
+    // Walk up the hierarchy to see if we hit the substrate
+    let cur: THREE.Object3D | null = hitObj;
+    while (cur) {
+      if (cur === this.substrateMesh) return "substrate";
+      cur = cur.parent;
+    }
+    return "model";
+  }
+
   dispose() {
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
@@ -1834,13 +1869,28 @@ export class ThreeScene {
         _dir  .subVectors(_end, _start);
         const len = _dir.length();
 
-        // Determine which ends have sphere-cap coverage so we know where to
-        // extend the cylinder body.  A junction end (adjacent extrusion) gets a
-        // 5% overlap into the sphere cap for a seamless seam.  A terminal end
-        // (path start/end or extend_leg_ends tip) must stop exactly at the
-        // endpoint — no extension — or the bead will protrude past the boundary.
-        const prevIsExtr = i > 0 && segments[i - 1].is_extrusion;
-        const nextIsExtr = i + 1 < n && segments[i + 1].is_extrusion;
+        // Junction = adjacent segment is extrusion AND spatially connected.
+        // Scaffold layers have no travel moves between them — both segments are
+        // extrusion but there is a spatial gap at the layer boundary.  Without the
+        // connectivity check the sphere cap would be placed at the terminal end,
+        // causing a visible rounded protrusion past the scaffold edge.
+        const TOL_SQ = 1e-4; // (0.01 mm)² — well below the 0.5 mm sub-segment
+        const prevSeg = i > 0       ? segments[i - 1] : null;
+        const nextSeg = i + 1 < n   ? segments[i + 1] : null;
+        const prevIsExtr = (() => {
+          if (!prevSeg || !prevSeg.is_extrusion) return false;
+          const dx = prevSeg.end[0] - seg.start[0];
+          const dy = prevSeg.end[1] - seg.start[1];
+          const dz = prevSeg.end[2] - seg.start[2];
+          return dx*dx + dy*dy + dz*dz < TOL_SQ;
+        })();
+        const nextIsExtr = (() => {
+          if (!nextSeg || !nextSeg.is_extrusion) return false;
+          const dx = nextSeg.start[0] - seg.end[0];
+          const dy = nextSeg.start[1] - seg.end[1];
+          const dz = nextSeg.start[2] - seg.end[2];
+          return dx*dx + dy*dy + dz*dz < TOL_SQ;
+        })();
 
         if (len < 0.001) {
           // Degenerate segment — park it invisibly below the floor

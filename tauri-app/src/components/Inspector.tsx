@@ -3,6 +3,8 @@ import { useApp } from "@/store";
 import { type Tab } from "@/lib/types";
 import { FileTab }     from "@/components/tabs/FileTab";
 import { LookTab }     from "@/components/tabs/LookTab";
+import { MaterialTab } from "@/components/tabs/MaterialTab";
+import { SubstrateTab }from "@/components/tabs/SubstrateTab";
 import { ModelTab }    from "@/components/tabs/ModelTab";
 import { LayersTab }   from "@/components/tabs/LayersTab";
 import { ExportTab }   from "@/components/tabs/ExportTab";
@@ -10,17 +12,18 @@ import { ScaffoldTab } from "@/components/tabs/ScaffoldTab";
 import { SimulateTab } from "@/components/tabs/SimulateTab";
 
 const TITLES: Record<Tab, { title: string; sub: string }> = {
-  file:     { title: "File",     sub: "Open and inspect files" },
-  look:     { title: "Look",     sub: "Material · display · render" },
-  model:    { title: "Model",    sub: "Geometry · transform" },
-  layers:   { title: "Layers",   sub: "Range and section filters" },
-  export:   { title: "Export",   sub: "Triangle mesh · CAD B-Rep · G-code" },
-  scaffold: { title: "Scaffold", sub: "Parametric U-shape lattice" },
-  simulate: { title: "Simulate", sub: "Animated print path replay" },
+  file:      { title: "File",      sub: "Open and inspect files" },
+  material:  { title: "Material",  sub: "Presets · fine-tune · save" },
+  render:    { title: "Render",    sub: "Environment · shadows · display" },
+  model:     { title: "Model",     sub: "Geometry · transform" },
+  layers:    { title: "Layers",    sub: "Range and section filters" },
+  export:    { title: "Export",    sub: "Triangle mesh · CAD B-Rep · G-code" },
+  scaffold:  { title: "Scaffold",  sub: "Parametric U-shape lattice" },
+  substrate: { title: "Substrate", sub: "Glass print plate" },
+  simulate:  { title: "Simulate",  sub: "Animated print path replay" },
 };
 
 // ── Spring presets ──────────────────────────────────────────────────────────
-// Content: spring-slides up from below, pops into place (slightly underdamped)
 const CONTENT_SPRING = {
   y:       { type: "spring" as const, stiffness: 360, damping: 26, mass: 0.65 },
   opacity: { duration: 0.14, ease: "easeOut" as const },
@@ -78,12 +81,14 @@ export function Inspector() {
 
 function TabContent({ tab }: { tab: Tab }) {
   switch (tab) {
-    case "file":     return <FileTab />;
-    case "look":     return <LookTab />;
-    case "model":    return <ModelTab />;
-    case "layers":   return <LayersTab />;
-    case "export":   return <ExportTab />;
-    case "scaffold": return <ScaffoldTab />;
-    case "simulate": return <SimulateTab />;
+    case "file":      return <FileTab />;
+    case "material":  return <MaterialTab />;
+    case "render":    return <LookTab />;
+    case "model":     return <ModelTab />;
+    case "layers":    return <LayersTab />;
+    case "export":    return <ExportTab />;
+    case "scaffold":  return <ScaffoldTab />;
+    case "substrate": return <SubstrateTab />;
+    case "simulate":  return <SimulateTab />;
   }
 }

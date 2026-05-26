@@ -134,7 +134,16 @@ export const SECTION_COLOR: Record<SectionType, string> = {
 // ── UI state ────────────────────────────────────────────────────────────────
 
 export type Tab =
-  | "file" | "look" | "model" | "layers" | "export" | "scaffold" | "simulate";
+  | "file" | "material" | "render" | "model" | "layers"
+  | "export" | "scaffold" | "substrate" | "simulate";
+
+/** A saved material configuration — either a built-in preset or a user creation. */
+export interface MaterialPreset {
+  id:        string;
+  name:      string;
+  isBuiltIn: boolean;
+  material:  MaterialState;
+}
 
 export type Theme = "light" | "dark";
 
