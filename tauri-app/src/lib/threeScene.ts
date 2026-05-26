@@ -25,6 +25,7 @@ import {
   SECTION_COLOR,
   type EnvironmentPreset,
   type MaterialState,
+  type MaterialTexture,
   type MeshData,
   type RenderState,
   type RenderStats,
@@ -62,12 +63,23 @@ export class ThreeScene {
   private material: THREE.MeshPhysicalMaterial;
   private edgeMaterial: THREE.LineBasicMaterial;
 
+  // ── Procedural normal map ─────────────────────────────────────────────────
+  // Canvas-generated normal map; regenerated only when the texture type changes.
+  // `texture_scale` updates `normalMap.repeat` in-place (no re-upload).
+  // `texture_strength` drives `material.normalScale` directly (no re-upload).
+  private normalMap:     THREE.CanvasTexture | null = null;
+  private normalMapType: MaterialTexture = "none";  // last-generated type
+
   // ── Glass substrate plate ──────────────────────────────────────────────────
   private substrateMesh: THREE.Mesh | null = null;
   private substrateMat:  THREE.MeshPhysicalMaterial | null = null;
   /** Z lift applied to the model when substrate is enabled (= substrate.thickness).
    *  Keeps the model bottom flush with the substrate top surface. */
   private substrateLift = 0;
+  // Substrate surface normal map — cached across setSubstrate calls so the
+  // canvas is only regenerated when the texture TYPE changes.
+  private substrateNormalMap:     THREE.CanvasTexture | null = null;
+  private substrateNormalMapType: MaterialTexture = "none";
   private grid:     THREE.GridHelper;
   private gridGroup: THREE.Group;
   private ground:   THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
@@ -341,6 +353,20 @@ export class ThreeScene {
     geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(data.positions), 3));
     geom.setAttribute("normal",   new THREE.BufferAttribute(new Float32Array(data.normals),   3));
     geom.setAttribute("color",    new THREE.BufferAttribute(new Float32Array(data.colors),    4));
+
+    // UV = planar XY projection (world space, mm units).
+    // texture.repeat = 1/scale tiles the pattern every `scale` mm.
+    // No UV seams — works on any geometry without Rust-side UV generation.
+    {
+      const pos  = data.positions;
+      const uvs  = new Float32Array(data.vertex_count * 2);
+      for (let vi = 0; vi < data.vertex_count; vi++) {
+        uvs[vi * 2]     = pos[vi * 3];       // u = x
+        uvs[vi * 2 + 1] = pos[vi * 3 + 1];  // v = y
+      }
+      geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+    }
+
     geom.setIndex(new THREE.BufferAttribute(new Uint32Array(data.indices), 1));
     geom.computeBoundingBox();
     geom.computeBoundingSphere();
@@ -385,6 +411,9 @@ export class ThreeScene {
       this.material.vertexColors = true;
     }
     this.material.needsUpdate = true;
+
+    // Normal map — regenerates only when texture type changes.
+    this.applyNormalMap(m);
   }
 
   setTransform(t: TransformState) {
@@ -587,6 +616,143 @@ export class ThreeScene {
     return box;
   }
 
+  // ── Procedural normal-map system ────────────────────────────────────────────
+  //
+  // Five hand-crafted height functions produce tileable patterns.  All use
+  // integer-frequency sinusoids so the tile boundary (u = 0 / u = 1) is
+  // perfectly continuous.
+  //
+  // The canvas is baked once per texture type (256 × 256 @ BAKE_STR).
+  // Real-time controls:
+  //   texture_scale    → texture.repeat = 1/scale   (no GPU re-upload)
+  //   texture_strength → material.normalScale        (no GPU re-upload)
+  //
+  private applyNormalMap(m: MaterialState) {
+    if (m.texture === "none") {
+      if (this.normalMap) {
+        this.material.normalMap = null;
+        this.material.needsUpdate = true;
+        this.normalMap.dispose();
+        this.normalMap = null;
+        this.normalMapType = "none";
+      }
+      return;
+    }
+
+    // Re-generate canvas only when the texture TYPE changes.
+    if (m.texture !== this.normalMapType) {
+      this.normalMap?.dispose();
+      const canvas = this.buildNormalMapCanvas(m.texture);
+      this.normalMap = new THREE.CanvasTexture(canvas);
+      // Normal maps store direction vectors — NOT colour data.
+      // Disable sRGB conversion so components are not gamma-decoded.
+      this.normalMap.colorSpace     = THREE.NoColorSpace;
+      this.normalMap.wrapS          = THREE.RepeatWrapping;
+      this.normalMap.wrapT          = THREE.RepeatWrapping;
+      this.normalMap.generateMipmaps = true;
+      this.normalMap.minFilter      = THREE.LinearMipMapLinearFilter;
+      this.normalMap.magFilter      = THREE.LinearFilter;
+      this.normalMapType = m.texture;
+      this.material.normalMap = this.normalMap;
+      this.material.needsUpdate = true;
+    }
+
+    // Scale: UVs are in mm, so repeat = 1/scale tiles the map every `scale` mm.
+    const rep = 1.0 / Math.max(0.25, m.texture_scale);
+    this.normalMap!.repeat.set(rep, rep);
+
+    // Strength: Three.js multiplies the XY normal components by normalScale.
+    const s = Math.max(0, m.texture_strength);
+    this.material.normalScale.set(s, s);
+  }
+
+  // Returns a 256 × 256 HTMLCanvasElement encoding tangent-space normals
+  // (OpenGL convention: R=+X, G=+Y, B=+Z, flat = rgb(128,128,255)).
+  private buildNormalMapCanvas(type: MaterialTexture): HTMLCanvasElement {
+    const SIZE     = 256;
+    const BAKE_STR = 2.0;   // amplitude baked into map; normalScale scales on top
+    const EPS      = 2.0 / SIZE;
+    const PI2      = 2 * Math.PI;
+
+    // Height function h(u, v) → [0, 1].  All frequencies are integers → tiles at u=1.
+    const h = (u: number, v: number): number => {
+      switch (type) {
+        case "rough":
+          // Multi-octave sine noise — pseudo-random but perfectly tileable.
+          return (
+            Math.sin(u*PI2* 3         ) * Math.cos(v*PI2* 3         ) * 0.40 +
+            Math.sin(u*PI2* 7 + 1.300 ) * Math.cos(v*PI2* 5 + 0.800) * 0.30 +
+            Math.sin(u*PI2*11 + 2.700 ) * Math.cos(v*PI2*11 + 1.400) * 0.20 +
+            Math.sin(u*PI2* 5 + 0.500 ) * Math.cos(v*PI2* 7 + 2.100) * 0.10
+          ) * 0.5 + 0.5;
+
+        case "ripple":
+          // Diagonal wave — simple and visually clean.
+          return 0.5 + 0.5 * Math.sin((u + v) * PI2 * 5);
+
+        case "scratches": {
+          // Sharp parallel lines along U; three frequency layers for variety.
+          const s1 = Math.pow(Math.cos(v * PI2 *  8          ),  8);
+          const s2 = Math.pow(Math.cos(v * PI2 * 13 + 0.400  ), 12);
+          const s3 = Math.pow(Math.cos(v * PI2 * 21 + 1.100  ), 16);
+          return (s1 * 0.50 + s2 * 0.35 + s3 * 0.15) * 0.8 + 0.1;
+        }
+
+        case "brushed":
+          // Parallel ridges — thrown-pottery / lathe-mark look.
+          return 0.5
+            + 0.40 * Math.sin(v * PI2 *  5          )
+            + 0.10 * Math.sin(v * PI2 * 15 + 0.300  );
+
+        case "fabric": {
+          // Woven textile / imprinted cloth pattern.
+          const fu = Math.pow(Math.cos(u * PI2 * 5), 2);
+          const fv = Math.pow(Math.cos(v * PI2 * 5), 2);
+          return (fu + fv) * 0.5;
+        }
+
+        default:
+          return 0.5;
+      }
+    };
+
+    const canvas  = document.createElement("canvas");
+    canvas.width  = SIZE;
+    canvas.height = SIZE;
+    const ctx     = canvas.getContext("2d")!;
+    const imgData = ctx.createImageData(SIZE, SIZE);
+    const buf     = imgData.data;
+
+    for (let py = 0; py < SIZE; py++) {
+      for (let px = 0; px < SIZE; px++) {
+        const u = px / SIZE;
+        const v = py / SIZE;
+
+        // Central-difference gradient (wrap-around for seamless tiling).
+        const dhdu = (h((u + EPS) % 1.0, v) - h((u - EPS + 1.0) % 1.0, v)) / (2 * EPS);
+        const dhdv = (h(u, (v + EPS) % 1.0) - h(u, (v - EPS + 1.0) % 1.0)) / (2 * EPS);
+
+        // Tangent-space normal: N = normalize(-dhdu·s, -dhdv·s, 1)
+        let nx = -dhdu * BAKE_STR;
+        let ny = -dhdv * BAKE_STR;
+        const nz  = 1.0;
+        const len = Math.sqrt(nx*nx + ny*ny + nz*nz);
+        nx /= len; ny /= len;
+        const nzn = nz / len;
+
+        // Pack to [0,255]: 128 = 0.0, 255 = +1.0, 0 = -1.0
+        const i = (py * SIZE + px) * 4;
+        buf[i]   = Math.round((nx  * 0.5 + 0.5) * 255);
+        buf[i+1] = Math.round((ny  * 0.5 + 0.5) * 255);
+        buf[i+2] = Math.round((nzn * 0.5 + 0.5) * 255);
+        buf[i+3] = 255;
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    return canvas;
+  }
+
   setShowGrid(visible: boolean) {
     this.gridGroup.visible = visible;
   }
@@ -655,6 +821,8 @@ export class ThreeScene {
     this.resizeObs?.disconnect();
     this.controls?.dispose();
     this.clearSim();
+    this.normalMap?.dispose();
+    this.substrateNormalMap?.dispose();
     if (this.substrateMesh) {
       this.scene.remove(this.substrateMesh);
       this.substrateMesh.geometry.dispose();
@@ -739,6 +907,10 @@ export class ThreeScene {
     }
     if (!s.enabled) {
       // No plate — lower model back to Z = 0.
+      // Also clear the cached normal map so the next enable starts fresh.
+      this.substrateNormalMap?.dispose();
+      this.substrateNormalMap     = null;
+      this.substrateNormalMapType = "none";
       this.substrateLift = 0;
       this.applyModelTransform();
       return;
@@ -752,6 +924,21 @@ export class ThreeScene {
     const geom = r > 0.01
       ? new RoundedBoxGeometry(s.width, s.depth, s.thickness, 4, r)
       : new THREE.BoxGeometry(s.width, s.depth, s.thickness);
+
+    // ── UV — world-space XY projection (u ∈ [0, width], v ∈ [0, depth]) ─────
+    // Replaces the built-in 0..1 box UV so that texture_scale = N mm means
+    // one tile every N mm, matching the scaffold UV convention exactly.
+    {
+      const posAttr = geom.getAttribute("position") as THREE.BufferAttribute;
+      const uvData  = new Float32Array(posAttr.count * 2);
+      const halfW   = s.width  / 2;
+      const halfD   = s.depth  / 2;
+      for (let vi = 0; vi < posAttr.count; vi++) {
+        uvData[vi * 2]     = posAttr.getX(vi) + halfW;  // u ∈ [0, width]
+        uvData[vi * 2 + 1] = posAttr.getY(vi) + halfD;  // v ∈ [0, depth]
+      }
+      geom.setAttribute("uv", new THREE.BufferAttribute(uvData, 2));
+    }
 
     // ── Material — physically correct glass ──────────────────────────────────
     this.substrateMat = new THREE.MeshPhysicalMaterial({
@@ -772,6 +959,35 @@ export class ThreeScene {
     });
     if (this.envTarget) {
       this.substrateMat.envMap = this.envTarget.texture;
+    }
+
+    // ── Surface texture normal map ────────────────────────────────────────────
+    // Re-generate the canvas only when the texture type changes; repeat and
+    // normalScale are updated in-place on every setSubstrate call.
+    if (s.texture !== "none") {
+      if (s.texture !== this.substrateNormalMapType) {
+        this.substrateNormalMap?.dispose();
+        const canvas = this.buildNormalMapCanvas(s.texture);
+        this.substrateNormalMap = new THREE.CanvasTexture(canvas);
+        this.substrateNormalMap.colorSpace      = THREE.NoColorSpace;
+        this.substrateNormalMap.wrapS           = THREE.RepeatWrapping;
+        this.substrateNormalMap.wrapT           = THREE.RepeatWrapping;
+        this.substrateNormalMap.generateMipmaps = true;
+        this.substrateNormalMap.minFilter       = THREE.LinearMipMapLinearFilter;
+        this.substrateNormalMap.magFilter       = THREE.LinearFilter;
+        this.substrateNormalMapType = s.texture;
+      }
+      // UVs are in mm — 1/scale gives one tile per `scale` mm.
+      const rep = 1.0 / Math.max(0.25, s.texture_scale);
+      this.substrateNormalMap!.repeat.set(rep, rep);
+      this.substrateMat.normalMap = this.substrateNormalMap;
+      this.substrateMat.normalScale.set(s.texture_strength, s.texture_strength);
+      this.substrateMat.needsUpdate = true;
+    } else if (this.substrateNormalMapType !== "none") {
+      // Switched back to "none" — release the cached texture.
+      this.substrateNormalMap?.dispose();
+      this.substrateNormalMap     = null;
+      this.substrateNormalMapType = "none";
     }
 
     // ── Mesh ──────────────────────────────────────────────────────────────────

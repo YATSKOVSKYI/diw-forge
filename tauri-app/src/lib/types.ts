@@ -218,6 +218,10 @@ export const DEFAULT_BREP_FILLET: BrepFilletState = {
   solid_radius:     0.1,
 };
 
+// Surface texture types for the procedural normal-map generator.
+export type MaterialTexture =
+  | "none" | "rough" | "ripple" | "scratches" | "brushed" | "fabric";
+
 export interface MaterialState {
   metallic:  number;
   roughness: number;
@@ -236,6 +240,14 @@ export interface MaterialState {
   sheen:               number;
   /** Tint colour for the sheen highlight (hex). */
   sheen_color:         string;
+
+  // ── Procedural surface texture ────────────────────────────────────────────
+  /** Texture pattern — canvas-generated normal map. */
+  texture:          MaterialTexture;
+  /** Tile size in mm — smaller = finer pattern, larger = coarser. */
+  texture_scale:    number;
+  /** Bump intensity (0 = flat, 1 = standard, 3 = very strong). */
+  texture_strength: number;
 }
 
 export const DEFAULT_MATERIAL: MaterialState = {
@@ -248,6 +260,9 @@ export const DEFAULT_MATERIAL: MaterialState = {
   clearcoat_roughness: 0.3,
   sheen:               0.35,
   sheen_color:         "#c8a060",
+  texture:             "none",
+  texture_scale:       5.0,
+  texture_strength:    1.0,
 };
 
 export interface RenderState {
@@ -340,6 +355,13 @@ export interface SubstrateState {
   roughness:     number;
   /** Index of refraction (glass ≈ 1.52, crystal ≈ 2.42). */
   ior:           number;
+  // ── Surface normal-map texture ───────────────────────────────────────────
+  /** Procedural surface texture applied as a normal map. */
+  texture:          MaterialTexture;
+  /** Tile size in mm (same convention as scaffold texture). */
+  texture_scale:    number;
+  /** Normal map intensity (0 = flat, 1 = standard). */
+  texture_strength: number;
 }
 
 export const DEFAULT_SUBSTRATE: SubstrateState = {
@@ -354,6 +376,9 @@ export const DEFAULT_SUBSTRATE: SubstrateState = {
   transmission:  0.92,
   roughness:     0.04,
   ior:           1.52,
+  texture:          "none",
+  texture_scale:    3.0,
+  texture_strength: 0.5,
 };
 
 // ── G-code export result ─────────────────────────────────────────────────────
