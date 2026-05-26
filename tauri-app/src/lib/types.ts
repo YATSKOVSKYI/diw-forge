@@ -40,6 +40,14 @@ export interface PShapeScaffoldParams {
   extend_leg_ends:  boolean;
   skirt_loops: number;
   skirt_gap:   number;
+  // ── G-code print settings ────────────────────────────────────────────────
+  print_speed:          number;   // mm/min
+  skirt_speed:          number;   // mm/min
+  travel_speed:         number;   // mm/min
+  z_speed:              number;   // mm/min
+  first_layer_speed:    number;   // 0.1–1.0 multiplier
+  extrusion_multiplier: number;
+  feed_diameter:        number;   // mm (syringe inner ø or filament ø)
 }
 
 export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
@@ -59,6 +67,13 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   extend_leg_ends:  false,
   skirt_loops: 0,
   skirt_gap:   2.0,
+  print_speed:          360.0,
+  skirt_speed:          180.0,
+  travel_speed:         720.0,
+  z_speed:              720.0,
+  first_layer_speed:    0.5,
+  extrusion_multiplier: 1.0,
+  feed_diameter:        1.75,
 };
 
 export interface OrientationLayout {
@@ -174,7 +189,7 @@ export interface TubeState {
 
 export const DEFAULT_TUBE: TubeState = {
   diameter:    0.40,
-  sides:       6,
+  sides:       64,
   miter_limit: 3.0,
 };
 

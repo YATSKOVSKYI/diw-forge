@@ -16,8 +16,8 @@ import { PRESET_COLORS } from "@/lib/materialBallRenderer";
 const TITLES: Record<Tab, { title: string; sub: string }> = {
   file:      { title: "File",      sub: "Open and inspect files" },
   material:  { title: "Material",  sub: "Presets · fine-tune · save" },
-  render:    { title: "Render",    sub: "Environment · shadows · display" },
-  model:     { title: "Model",     sub: "Geometry · transform" },
+  render:    { title: "Render",    sub: "Environment · shadows · tube mesh · display" },
+  model:     { title: "Model",     sub: "Transform · orient · place" },
   layers:    { title: "Layers",    sub: "Range and section filters" },
   export:    { title: "Export",    sub: "Triangle mesh · CAD B-Rep · G-code" },
   scaffold:  { title: "Scaffold",  sub: "Parametric U-shape lattice" },

@@ -59,6 +59,30 @@ pub struct PShapeScaffoldParams {
     pub skirt_loops: u32,
     /// Gap between the scaffold boundary and the innermost skirt loop, mm.
     pub skirt_gap: f32,
+
+    // ── G-code print settings ────────────────────────────────────────────────
+    // These are only used by `generate_scaffold_gcode`; the geometry generator
+    // ignores them.  All speeds are in mm/min (G-code F unit).
+
+    /// XY speed for infill extrusion moves, mm/min.  Default: 360.
+    pub print_speed: f32,
+    /// XY speed for skirt extrusion lines, mm/min.  Default: 180.
+    pub skirt_speed: f32,
+    /// Rapid XY speed for non-extrusion travel moves, mm/min.  Default: 720.
+    pub travel_speed: f32,
+    /// Z-axis speed for layer-change lifts, mm/min.  Default: 720.
+    pub z_speed: f32,
+    /// First-layer speed multiplier applied to both print and skirt speeds
+    /// (0.1 – 1.0).  Default: 0.5 → 50 % of normal speed on layer 1.
+    pub first_layer_speed: f32,
+    /// Scales every E (extrusion) value.  Increase to push more paste per mm,
+    /// decrease to push less.  Typical range: 0.3 – 3.0.  Default: 1.0.
+    pub extrusion_multiplier: f32,
+    /// Inner diameter of the paste-feed syringe barrel (or filament diameter
+    /// for FDM), mm.  Used to convert deposited volume → E-axis displacement.
+    /// Default: 1.75 (standard FDM filament).  For a 10 mL syringe with
+    /// ~14.5 mm inner diameter, set this to 14.5.
+    pub feed_diameter: f32,
 }
 
 impl Default for PShapeScaffoldParams {
@@ -80,6 +104,13 @@ impl Default for PShapeScaffoldParams {
             extend_leg_ends:  false,
             skirt_loops: 0,
             skirt_gap:   2.0,
+            print_speed:          360.0,
+            skirt_speed:          180.0,
+            travel_speed:         720.0,
+            z_speed:              720.0,
+            first_layer_speed:    0.5,
+            extrusion_multiplier: 1.0,
+            feed_diameter:        1.75,
         }
     }
 }
@@ -145,6 +176,15 @@ impl PShapeScaffoldParams {
         nonneg("edge_offset",    self.edge_offset)?;
         nonneg("corner_radius",  self.corner_radius)?;
         nonneg("skirt_gap",      self.skirt_gap)?;
+        pos("print_speed",        self.print_speed)?;
+        pos("skirt_speed",        self.skirt_speed)?;
+        pos("travel_speed",       self.travel_speed)?;
+        pos("z_speed",            self.z_speed)?;
+        pos("feed_diameter",      self.feed_diameter)?;
+        nonneg("extrusion_multiplier", self.extrusion_multiplier)?;
+        if self.first_layer_speed <= 0.0 || self.first_layer_speed > 1.0 {
+            return Err(ScaffoldError::NonPositive { field: "first_layer_speed", value: self.first_layer_speed });
+        }
 
         if self.layer_count == 0 {
             return Err(ScaffoldError::NoLayers);

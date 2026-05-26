@@ -40,6 +40,8 @@ export function LookTab() {
   const setShowGrid    = useApp((s) => s.setShowGrid);
   const setShowTravel  = useApp((s) => s.setShowTravel);
   const setBrepPreview = useApp((s) => s.setBrepPreview);
+  const tube           = useApp((s) => s.tube);
+  const setTube        = useApp((s) => s.setTube);
 
   const hdriInput = useRef<HTMLInputElement>(null);
   const [hdriName, setHdriName] = useState<string | null>(null);
@@ -171,6 +173,32 @@ export function LookTab() {
           onChange={setBrepPreview}
         />
         <Switch label="Show travel moves" checked={showTravel} onChange={setShowTravel} />
+      </Section>
+
+      {/* ── Tube mesh ──────────────────────────────────────────────────── */}
+      <Section title="Tube mesh">
+        <Slider
+          label="Diameter" unit="mm"
+          value={tube.diameter} min={0.05} max={3.0} step={0.05} digits={2}
+          onChange={(v) => setTube({ diameter: v })}
+        />
+        <Slider
+          label="Sides"
+          value={tube.sides} min={3} max={64} step={1} digits={0}
+          onChange={(v) => setTube({ sides: Math.round(v) })}
+        />
+        {!brepPreview && (
+          <Slider
+            label="Corner sharpness"
+            value={tube.miter_limit} min={1.0} max={5.0} step={0.1} digits={1}
+            onChange={(v) => setTube({ miter_limit: v })}
+          />
+        )}
+        <p className="text-[11px] text-muted-foreground">
+          {brepPreview
+            ? "Corners: spherical joints (B-Rep preview)"
+            : "Corner: 1 = bevel  ·  5 = sharp miter"}
+        </p>
       </Section>
 
       {/* ── Performance ────────────────────────────────────────────────── */}
