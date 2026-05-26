@@ -75,9 +75,13 @@ const GLASS_PRESETS: { label: string; tip: string; p: GlassPreset }[] = [
 ];
 
 const TEXTURES: { key: MaterialTexture; label: string; tip: string }[] = [
+  // Row 1 — height / noise
   { key: "none",      label: "None",      tip: "No surface texture — flat normals" },
-  { key: "rough",     label: "Rough",     tip: "Multi-octave bumpy surface (unglazed clay)" },
-  { key: "ripple",    label: "Ripple",    tip: "Diagonal wave pattern (thrown pottery rings)" },
+  { key: "rough",     label: "Rough",     tip: "Multi-octave sine noise (unglazed clay)" },
+  { key: "noise",     label: "Noise",     tip: "Fractal value noise — organic random bumps" },
+  { key: "cells",     label: "Cells",     tip: "Voronoi cells — cracked / mosaic ceramic" },
+  // Row 2 — directional / geometric
+  { key: "ripple",    label: "Ripple",    tip: "Diagonal wave (thrown-pottery ring marks)" },
   { key: "scratches", label: "Scratches", tip: "Fine parallel scratch lines" },
   { key: "brushed",   label: "Brushed",   tip: "Parallel ridges — lathe / nozzle marks" },
   { key: "fabric",    label: "Fabric",    tip: "Woven textile impression in clay" },
@@ -96,8 +100,23 @@ export function LookTab() {
   const setBrepPreview = useApp((s) => s.setBrepPreview);
   const substrate      = useApp((s) => s.substrate);
   const setSubstrate   = useApp((s) => s.setSubstrate);
-  const hdriInput = useRef<HTMLInputElement>(null);
-  const [hdriName, setHdriName] = useState<string | null>(null);
+
+  const hdriInput    = useRef<HTMLInputElement>(null);
+  const matTexInput  = useRef<HTMLInputElement>(null);
+  const subTexInput  = useRef<HTMLInputElement>(null);
+
+  const [hdriName,   setHdriName]   = useState<string | null>(null);
+  const [matTexName, setMatTexName] = useState<string | null>(null);
+  const [subTexName, setSubTexName] = useState<string | null>(null);
+
+  function fileToDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
 
   async function loadHdri(file: File | undefined) {
     if (!file) return;
@@ -109,6 +128,34 @@ export function LookTab() {
       console.error("HDRI load failed:", e);
     } finally {
       if (hdriInput.current) hdriInput.current.value = "";
+    }
+  }
+
+  async function loadMatTexture(file: File | undefined) {
+    if (!file) return;
+    try {
+      const url = await fileToDataUrl(file);
+      await sceneRef.get()?.loadCustomTexture(url);
+      setMatTexName(file.name);
+      setMaterial({ texture: "custom" });
+    } catch (e) {
+      console.error("Height map load failed:", e);
+    } finally {
+      if (matTexInput.current) matTexInput.current.value = "";
+    }
+  }
+
+  async function loadSubTexture(file: File | undefined) {
+    if (!file) return;
+    try {
+      const url = await fileToDataUrl(file);
+      await sceneRef.get()?.loadCustomSubstrateTexture(url);
+      setSubTexName(file.name);
+      setSubstrate({ texture: "custom" });
+    } catch (e) {
+      console.error("Substrate height map load failed:", e);
+    } finally {
+      if (subTexInput.current) subTexInput.current.value = "";
     }
   }
 
@@ -384,8 +431,8 @@ export function LookTab() {
 
       {/* ── Surface texture ──────────────────────────────────────────────── */}
       <Section title="Surface texture">
-        {/* 3 × 2 preset grid */}
-        <div className="grid grid-cols-3 gap-1.5">
+        {/* 4 × 2 grid — row 1: height/noise  row 2: directional/geometric */}
+        <div className="grid grid-cols-4 gap-1.5">
           {TEXTURES.map((t) => {
             const active = mat.texture === t.key;
             return (
@@ -406,13 +453,40 @@ export function LookTab() {
             );
           })}
         </div>
+        <div className="flex justify-between text-[10px] text-muted-foreground/55 px-0.5 -mt-0.5">
+          <span>← height / noise</span>
+          <span>directional →</span>
+        </div>
+
+        {/* Hidden file input for custom height-map */}
+        <input
+          ref={matTexInput}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => loadMatTexture(e.target.files?.[0])}
+        />
+        <Button
+          variant={mat.texture === "custom" ? "primary" : "outline"}
+          size="md"
+          full
+          icon={<ImagePlus className="w-3.5 h-3.5" />}
+          onClick={() => matTexInput.current?.click()}
+        >
+          Load height map
+        </Button>
+        {matTexName && (
+          <p className="text-[11px] text-muted-foreground truncate">
+            Map: <span className="text-foreground/80 font-mono">{matTexName}</span>
+          </p>
+        )}
 
         {mat.texture !== "none" && (
           <>
             <Slider
               label="Scale, mm"
               value={mat.texture_scale}
-              min={0.5} max={20} step={0.25}
+              min={0.01} max={8} step={0.01}
               digits={2}
               onChange={(v) => setMaterial({ texture_scale: v })}
             />
@@ -504,7 +578,7 @@ export function LookTab() {
 
             {/* Surface texture */}
             <p className="text-[11px] text-muted-foreground pt-0.5">Surface texture</p>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               {TEXTURES.map((t) => {
                 const active = substrate.texture === t.key;
                 return (
@@ -525,12 +599,35 @@ export function LookTab() {
                 );
               })}
             </div>
+            {/* Hidden file input for substrate custom height-map */}
+            <input
+              ref={subTexInput}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => loadSubTexture(e.target.files?.[0])}
+            />
+            <Button
+              variant={substrate.texture === "custom" ? "primary" : "outline"}
+              size="md"
+              full
+              icon={<ImagePlus className="w-3.5 h-3.5" />}
+              onClick={() => subTexInput.current?.click()}
+            >
+              Load height map
+            </Button>
+            {subTexName && (
+              <p className="text-[11px] text-muted-foreground truncate">
+                Map: <span className="text-foreground/80 font-mono">{subTexName}</span>
+              </p>
+            )}
+
             {substrate.texture !== "none" && (
               <>
                 <Slider
                   label="Scale, mm"
                   value={substrate.texture_scale}
-                  min={0.5} max={20} step={0.25}
+                  min={0.01} max={8} step={0.01}
                   digits={2}
                   onChange={(v) => setSubstrate({ texture_scale: v })}
                 />

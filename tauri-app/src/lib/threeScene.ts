@@ -80,6 +80,10 @@ export class ThreeScene {
   // canvas is only regenerated when the texture TYPE changes.
   private substrateNormalMap:     THREE.CanvasTexture | null = null;
   private substrateNormalMapType: MaterialTexture = "none";
+  // Custom normal maps built from user-supplied images (scaffold + substrate).
+  // Never auto-disposed when switching texture types — only on a new load or dispose().
+  private customNormalMap:          THREE.CanvasTexture | null = null;
+  private customSubstrateNormalMap: THREE.CanvasTexture | null = null;
   private grid:     THREE.GridHelper;
   private gridGroup: THREE.Group;
   private ground:   THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
@@ -635,10 +639,35 @@ export class ThreeScene {
         this.normalMap.dispose();
         this.normalMap = null;
         this.normalMapType = "none";
+      } else if (this.normalMapType === "custom") {
+        // Switching away from custom — unlink but keep the texture in memory.
+        this.material.normalMap = null;
+        this.material.needsUpdate = true;
+        this.normalMapType = "none";
       }
       return;
     }
 
+    // ── Custom image height-map ───────────────────────────────────────────────
+    if (m.texture === "custom") {
+      const tex = this.customNormalMap;
+      if (!tex) return;   // image not yet loaded — silently no-op
+      if (this.normalMapType !== "custom") {
+        // Dispose procedural map, switch to custom.
+        this.normalMap?.dispose();
+        this.normalMap = null;
+        this.material.normalMap = tex;
+        this.material.needsUpdate = true;
+        this.normalMapType = "custom";
+      }
+      const rep = 1.0 / Math.max(0.01, m.texture_scale);
+      tex.repeat.set(rep, rep);
+      const s = Math.max(0, m.texture_strength);
+      this.material.normalScale.set(s, s);
+      return;
+    }
+
+    // ── Procedural map ────────────────────────────────────────────────────────
     // Re-generate canvas only when the texture TYPE changes.
     if (m.texture !== this.normalMapType) {
       this.normalMap?.dispose();
@@ -658,7 +687,7 @@ export class ThreeScene {
     }
 
     // Scale: UVs are in mm, so repeat = 1/scale tiles the map every `scale` mm.
-    const rep = 1.0 / Math.max(0.25, m.texture_scale);
+    const rep = 1.0 / Math.max(0.01, m.texture_scale);
     this.normalMap!.repeat.set(rep, rep);
 
     // Strength: Three.js multiplies the XY normal components by normalScale.
@@ -711,6 +740,65 @@ export class ThreeScene {
           return (fu + fv) * 0.5;
         }
 
+        case "noise": {
+          // Tileable fractal value noise — 4 octaves, smooth organic bumps.
+          //
+          // Each octave uses freq grid points and wraps by freq so the pattern
+          // tiles exactly at u = 0 / u = 1 for every octave independently.
+          const rndN = (gx: number, gy: number): number => {
+            const n = Math.sin(gx * 127.1 + gy * 311.7 + 1.0) * 43758.5453;
+            return n - Math.floor(n);
+          };
+          const vnoise = (uu: number, vv: number, freq: number): number => {
+            const gu = uu * freq, gv = vv * freq;
+            const ix = Math.floor(gu), iy = Math.floor(gv);
+            const fx = gu - ix,       fy = gv - iy;
+            // Quintic smoothstep — C2 continuous, no derivative kinks
+            const qx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+            const qy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+            const a  = rndN( ix      % freq,  iy      % freq);
+            const b  = rndN((ix + 1) % freq,  iy      % freq);
+            const c  = rndN( ix      % freq, (iy + 1) % freq);
+            const dd = rndN((ix + 1) % freq, (iy + 1) % freq);
+            return a + (b - a) * qx + (c - a) * qy + (a - b - c + dd) * qx * qy;
+          };
+          return (
+            vnoise(u, v,  4) * 0.500 +
+            vnoise(u, v,  8) * 0.250 +
+            vnoise(u, v, 16) * 0.125 +
+            vnoise(u, v, 32) * 0.063
+          ) / 0.938;
+        }
+
+        case "cells": {
+          // Tileable Voronoi / cellular noise — cracked ceramic or mosaic look.
+          //
+          // N × N feature points in [0,1] UV space; neighbour cells are wrapped
+          // modulo N for the hash lookup but use the unwrapped position for the
+          // Euclidean distance so the result is continuous at tile boundaries.
+          const N = 5;
+          const rnd2 = (gx: number, gy: number): [number, number] => {
+            const a = Math.sin(gx * 127.1 + gy * 311.7 + 1.0) * 43758.5453;
+            const b = Math.sin(gx * 269.5 + gy * 183.3 + 2.0) * 43758.5453;
+            return [a - Math.floor(a), b - Math.floor(b)];
+          };
+          const pu = u * N, pv = v * N;
+          const ix = Math.floor(pu), iy = Math.floor(pv);
+          let minD = 9.0;
+          for (let cx = -1; cx <= 1; cx++) {
+            for (let cy = -1; cy <= 1; cy++) {
+              const gx = ((ix + cx) % N + N) % N;
+              const gy = ((iy + cy) % N + N) % N;
+              const [ox, oy] = rnd2(gx, gy);
+              const dx = (ix + cx + ox) - pu;
+              const dy = (iy + cy + oy) - pv;
+              minD = Math.min(minD, Math.sqrt(dx * dx + dy * dy));
+            }
+          }
+          // Scale so the typical crack-to-crack distance fills the [0,1] range.
+          return Math.min(1.0, minD * 1.8);
+        }
+
         default:
           return 0.5;
       }
@@ -751,6 +839,120 @@ export class ThreeScene {
 
     ctx.putImageData(imgData, 0, 0);
     return canvas;
+  }
+
+  // ── Custom image → height-map → normal-map ────────────────────────────────
+  //
+  // Loads a user-supplied image (any browser-decodable format: PNG, JPG, WebP…),
+  // extracts per-pixel luminance as a height field, then converts it to a
+  // tangent-space normal map via central-difference finite differences.
+  //
+  // Critically this is NOT a colour overlay — the image data is only used to
+  // compute surface slope (∂h/∂u, ∂h/∂v), so only brightness edges (scratches,
+  // weave patterns, pore outlines, …) produce visible normal variation.  Flat
+  // colour areas produce flat normals and are invisible at render time.
+  //
+  // BAKE_STR is intentionally moderate: the texture_strength slider (normalScale)
+  // provides real-time intensity control in the 0–3 range without re-uploading.
+  //
+  private imageToNormalMap(dataUrl: string): Promise<THREE.CanvasTexture> {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const SIZE = 512;
+        // Draw source image scaled to SIZE × SIZE for consistent resolution.
+        const src = document.createElement("canvas");
+        src.width  = SIZE;
+        src.height = SIZE;
+        const sctx = src.getContext("2d")!;
+        sctx.drawImage(img, 0, 0, SIZE, SIZE);
+        const srcData = sctx.getImageData(0, 0, SIZE, SIZE).data;
+
+        // Convert sRGB pixels to linear-luminance height values.
+        const h = new Float32Array(SIZE * SIZE);
+        for (let i = 0; i < SIZE * SIZE; i++) {
+          const r = srcData[i * 4]     / 255;
+          const g = srcData[i * 4 + 1] / 255;
+          const b = srcData[i * 4 + 2] / 255;
+          h[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+
+        // Central-difference gradient → tangent-space normal map.
+        // Using raw per-pixel differences (not EPS-normalised) keeps the
+        // intensity in a sane range for real photographic textures.
+        const BAKE_STR = 2.0;
+        const canvas   = document.createElement("canvas");
+        canvas.width   = SIZE;
+        canvas.height  = SIZE;
+        const ctx      = canvas.getContext("2d")!;
+        const out      = ctx.createImageData(SIZE, SIZE);
+        const buf      = out.data;
+
+        for (let py = 0; py < SIZE; py++) {
+          for (let px = 0; px < SIZE; px++) {
+            const xp = (px + 1) % SIZE;
+            const xm = (px - 1 + SIZE) % SIZE;
+            const yp = (py + 1) % SIZE;
+            const ym = (py - 1 + SIZE) % SIZE;
+
+            // ∂h/∂u and ∂h/∂v — raw pixel difference / 2.
+            // Dividing by 2 means a full black-to-white step gives ±0.5, which
+            // after BAKE_STR=2 becomes ±1.0 — a 45° slope, controllable via normalScale.
+            let nx = -(h[py * SIZE + xp] - h[py * SIZE + xm]) * 0.5 * BAKE_STR;
+            let ny = -(h[yp * SIZE + px] - h[ym * SIZE + px]) * 0.5 * BAKE_STR;
+            const nz  = 1.0;
+            const len = Math.sqrt(nx*nx + ny*ny + nz*nz);
+            nx /= len;
+            ny /= len;
+            const nzn = nz / len;
+
+            const idx   = (py * SIZE + px) * 4;
+            buf[idx]   = Math.round((nx  * 0.5 + 0.5) * 255);
+            buf[idx+1] = Math.round((ny  * 0.5 + 0.5) * 255);
+            buf[idx+2] = Math.round((nzn * 0.5 + 0.5) * 255);
+            buf[idx+3] = 255;
+          }
+        }
+
+        ctx.putImageData(out, 0, 0);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.colorSpace     = THREE.NoColorSpace;
+        tex.wrapS          = THREE.RepeatWrapping;
+        tex.wrapT          = THREE.RepeatWrapping;
+        tex.generateMipmaps = true;
+        tex.minFilter      = THREE.LinearMipMapLinearFilter;
+        tex.magFilter      = THREE.LinearFilter;
+        resolve(tex);
+      };
+      img.onerror = reject;
+      img.src = dataUrl;
+    });
+  }
+
+  /** Load an image file (as a data-URL) and convert it to a height-map normal
+   *  map for the scaffold material.  After this resolves, setMaterial with
+   *  `texture: "custom"` will apply it. */
+  async loadCustomTexture(dataUrl: string): Promise<void> {
+    const tex = await this.imageToNormalMap(dataUrl);
+    this.customNormalMap?.dispose();
+    this.customNormalMap = tex;
+    // If we're already in custom mode, hot-swap the normal map immediately.
+    if (this.normalMapType === "custom") {
+      this.material.normalMap = tex;
+      this.material.needsUpdate = true;
+    }
+  }
+
+  /** Same as loadCustomTexture but for the glass substrate plate. */
+  async loadCustomSubstrateTexture(dataUrl: string): Promise<void> {
+    const tex = await this.imageToNormalMap(dataUrl);
+    this.customSubstrateNormalMap?.dispose();
+    this.customSubstrateNormalMap = tex;
+    if (this.substrateNormalMapType === "custom" && this.substrateMat) {
+      this.substrateMat.normalMap = tex;
+      this.substrateMat.needsUpdate = true;
+    }
   }
 
   setShowGrid(visible: boolean) {
@@ -823,6 +1025,8 @@ export class ThreeScene {
     this.clearSim();
     this.normalMap?.dispose();
     this.substrateNormalMap?.dispose();
+    this.customNormalMap?.dispose();
+    this.customSubstrateNormalMap?.dispose();
     if (this.substrateMesh) {
       this.scene.remove(this.substrateMesh);
       this.substrateMesh.geometry.dispose();
@@ -964,7 +1168,24 @@ export class ThreeScene {
     // ── Surface texture normal map ────────────────────────────────────────────
     // Re-generate the canvas only when the texture type changes; repeat and
     // normalScale are updated in-place on every setSubstrate call.
-    if (s.texture !== "none") {
+    if (s.texture === "custom") {
+      // Custom image height-map: use pre-built customSubstrateNormalMap.
+      const tex = this.customSubstrateNormalMap;
+      if (tex) {
+        // Dispose any previously cached procedural map if we're switching types.
+        if (this.substrateNormalMapType !== "custom") {
+          this.substrateNormalMap?.dispose();
+          this.substrateNormalMap = null;
+          this.substrateNormalMapType = "custom";
+        }
+        const rep = 1.0 / Math.max(0.01, s.texture_scale);
+        tex.repeat.set(rep, rep);
+        this.substrateMat.normalMap = tex;
+        this.substrateMat.normalScale.set(s.texture_strength, s.texture_strength);
+        this.substrateMat.needsUpdate = true;
+      }
+      // (if no image loaded yet, just skip — no normal map applied)
+    } else if (s.texture !== "none") {
       if (s.texture !== this.substrateNormalMapType) {
         this.substrateNormalMap?.dispose();
         const canvas = this.buildNormalMapCanvas(s.texture);
@@ -978,16 +1199,23 @@ export class ThreeScene {
         this.substrateNormalMapType = s.texture;
       }
       // UVs are in mm — 1/scale gives one tile per `scale` mm.
-      const rep = 1.0 / Math.max(0.25, s.texture_scale);
+      const rep = 1.0 / Math.max(0.01, s.texture_scale);
       this.substrateNormalMap!.repeat.set(rep, rep);
       this.substrateMat.normalMap = this.substrateNormalMap;
       this.substrateMat.normalScale.set(s.texture_strength, s.texture_strength);
       this.substrateMat.needsUpdate = true;
-    } else if (this.substrateNormalMapType !== "none") {
-      // Switched back to "none" — release the cached texture.
-      this.substrateNormalMap?.dispose();
-      this.substrateNormalMap     = null;
-      this.substrateNormalMapType = "none";
+    } else {
+      // texture === "none" — release the cached procedural texture but keep
+      // the custom image map in memory so re-activating "custom" is instant.
+      if (this.substrateNormalMapType !== "none" && this.substrateNormalMapType !== "custom") {
+        this.substrateNormalMap?.dispose();
+        this.substrateNormalMap = null;
+      }
+      if (this.substrateNormalMapType !== "none") {
+        this.substrateMat.normalMap = null;
+        this.substrateMat.needsUpdate = true;
+        this.substrateNormalMapType = "none";
+      }
     }
 
     // ── Mesh ──────────────────────────────────────────────────────────────────
@@ -1193,10 +1421,13 @@ export class ThreeScene {
     group.userData.extrusionMat = extrusionMat;
 
     const bendR = innerR * 1.4;          // quarter-circle bend radius (30 % shorter)
+    // Stub length = bendR (50 % shorter than previous 2×bendR).
+    // Shorter tail causes less visual clipping at sharp turns.
+    const stubLen = bendR;
     const elbowCurve = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(0,         0, 0),        // start: bore exit at nozzle tip
-      new THREE.Vector3(0,         0, -bendR),   // control: tangent going straight −Z
-      new THREE.Vector3(-bendR * 2, 0, -bendR),  // end: horizontal, pointing −X (behind nozzle)
+      new THREE.Vector3(0,        0, 0),         // start: bore exit at nozzle tip
+      new THREE.Vector3(0,        0, -bendR),    // control: tangent going straight −Z
+      new THREE.Vector3(-stubLen, 0, -bendR),    // end: horizontal −X, 50 % shorter stub
     );
     const elbowTube = new THREE.TubeGeometry(
       elbowCurve,
@@ -1546,13 +1777,26 @@ export class ThreeScene {
         const off1 = segIdx * 6 + 3; // end   of segment
         const pos  = this.simAllPositions;
 
+        // ── Compute travel direction (XY) ─────────────────────────────────
+        const dx   = pos[off1]     - pos[off0];
+        const dy   = pos[off1 + 1] - pos[off0 + 1];
+        const dLen = Math.sqrt(dx * dx + dy * dy);
+
         // Lift the nozzle so the elbow's horizontal exit aligns with the bead
         // centre-line.  bendR (= filamentDiameter/2 × 1.4) is the local-Z offset
         // from nozzle origin to the elbow end-point, so nozzle_Z = bead_Z + bendR.
         const nozzleLift = this.simNozzleLift;
+
+        // Shift the nozzle ahead of the current deposition point so the paste
+        // stub trails exactly where the bead is being laid.  The forward offset
+        // equals bendR (= simNozzleLift) — fully proportional to filament diameter.
+        const fwdOff = nozzleLift;
+        const fwdX   = dLen > 1e-6 ? (dx / dLen) * fwdOff : 0;
+        const fwdY   = dLen > 1e-6 ? (dy / dLen) * fwdOff : 0;
+
         this.simNozzleGroup.position.set(
-          pos[off0]     + (pos[off1]     - pos[off0])     * t,
-          pos[off0 + 1] + (pos[off1 + 1] - pos[off0 + 1]) * t,
+          pos[off0]     + (pos[off1]     - pos[off0])     * t + fwdX,
+          pos[off0 + 1] + (pos[off1 + 1] - pos[off0 + 1]) * t + fwdY,
           pos[off0 + 2] + (pos[off1 + 2] - pos[off0 + 2]) * t + nozzleLift,
         );
 
@@ -1562,8 +1806,6 @@ export class ThreeScene {
         // FROM (opposite to travel = "behind"), so paste always trails behind.
         const elbowGroup = this.simNozzleGroup.userData.elbowGroup as THREE.Group | null;
         if (elbowGroup) {
-          const dx = pos[off1]     - pos[off0];
-          const dy = pos[off1 + 1] - pos[off0 + 1];
           elbowGroup.rotation.z = Math.atan2(dy, dx);
         }
 
