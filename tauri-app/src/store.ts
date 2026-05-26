@@ -6,7 +6,7 @@ import {
   type Tab, type Theme, type ParseResult, type PShapeScaffoldParams,
   type MaterialState, type TubeState, type TransformState,
   type BrepFilletState, type SectionType, type RenderState, type RenderStats,
-  type SimState, type SubstrateState,
+  type SimState, type SubstrateState, type MaterialPreset,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_BREP_FILLET, DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
@@ -83,6 +83,11 @@ interface AppState {
   substrate:      SubstrateState;
   setSubstrate:   (s: Partial<SubstrateState>) => void;
   resetSubstrate: () => void;
+
+  // User-saved material presets (built-ins live in MaterialTab constants)
+  userPresets:      MaterialPreset[];
+  addUserPreset:    (name: string, material: MaterialState) => void;
+  deleteUserPreset: (id: string) => void;
 }
 
 // Read initial theme from <html class> so SSR / pre-paint matches
@@ -172,4 +177,15 @@ export const useApp = create<AppState>((set) => ({
   substrate:      DEFAULT_SUBSTRATE,
   setSubstrate:   (s) => set((st) => ({ substrate: { ...st.substrate, ...s } })),
   resetSubstrate: () => set({ substrate: DEFAULT_SUBSTRATE }),
+
+  userPresets: [],
+  addUserPreset: (name, material) => set((s) => ({
+    userPresets: [
+      ...s.userPresets,
+      { id: `user-${Date.now()}`, name, isBuiltIn: false, material },
+    ],
+  })),
+  deleteUserPreset: (id) => set((s) => ({
+    userPresets: s.userPresets.filter((p) => p.id !== id),
+  })),
 }));
