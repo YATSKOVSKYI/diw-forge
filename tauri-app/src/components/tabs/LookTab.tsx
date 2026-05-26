@@ -7,7 +7,10 @@ import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import { cn } from "@/lib/utils";
-import { type EnvironmentPreset, type MaterialState, type ShadowQuality, type SubstrateState } from "@/lib/types";
+import {
+  type EnvironmentPreset, type MaterialState, type MaterialTexture,
+  type ShadowQuality, type SubstrateState,
+} from "@/lib/types";
 
 interface Preset {
   key:  MaterialState["preset"];
@@ -69,6 +72,15 @@ const GLASS_PRESETS: { label: string; tip: string; p: GlassPreset }[] = [
     p: { color: "#e0eaf2", transmission: 0.72, roughness: 0.55, ior: 1.52 } },
   { label: "Crystal", tip: "High-IOR lead crystal",
     p: { color: "#f0f0ff", transmission: 0.97, roughness: 0.01, ior: 2.10 } },
+];
+
+const TEXTURES: { key: MaterialTexture; label: string; tip: string }[] = [
+  { key: "none",      label: "None",      tip: "No surface texture — flat normals" },
+  { key: "rough",     label: "Rough",     tip: "Multi-octave bumpy surface (unglazed clay)" },
+  { key: "ripple",    label: "Ripple",    tip: "Diagonal wave pattern (thrown pottery rings)" },
+  { key: "scratches", label: "Scratches", tip: "Fine parallel scratch lines" },
+  { key: "brushed",   label: "Brushed",   tip: "Parallel ridges — lathe / nozzle marks" },
+  { key: "fabric",    label: "Fabric",    tip: "Woven textile impression in clay" },
 ];
 
 export function LookTab() {
@@ -370,6 +382,51 @@ export function LookTab() {
         </div>
       </Section>
 
+      {/* ── Surface texture ──────────────────────────────────────────────── */}
+      <Section title="Surface texture">
+        {/* 3 × 2 preset grid */}
+        <div className="grid grid-cols-3 gap-1.5">
+          {TEXTURES.map((t) => {
+            const active = mat.texture === t.key;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                title={t.tip}
+                onClick={() => setMaterial({ texture: t.key })}
+                className={cn(
+                  "h-9 rounded-lg text-[11px] font-medium transition-all border",
+                  active
+                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                    : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+                )}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {mat.texture !== "none" && (
+          <>
+            <Slider
+              label="Scale, mm"
+              value={mat.texture_scale}
+              min={0.5} max={20} step={0.25}
+              digits={2}
+              onChange={(v) => setMaterial({ texture_scale: v })}
+            />
+            <Slider
+              label="Strength"
+              value={mat.texture_strength}
+              min={0} max={3} step={0.05}
+              digits={2}
+              onChange={(v) => setMaterial({ texture_strength: v })}
+            />
+          </>
+        )}
+      </Section>
+
       {/* ── Substrate / print plate ──────────────────────────────────────── */}
       <Section title="Substrate">
         <Switch
@@ -444,6 +501,48 @@ export function LookTab() {
                 className="w-8 h-8 rounded-md border border-border bg-transparent cursor-pointer"
               />
             </div>
+
+            {/* Surface texture */}
+            <p className="text-[11px] text-muted-foreground pt-0.5">Surface texture</p>
+            <div className="grid grid-cols-3 gap-1.5">
+              {TEXTURES.map((t) => {
+                const active = substrate.texture === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    title={t.tip}
+                    onClick={() => setSubstrate({ texture: t.key })}
+                    className={cn(
+                      "h-8 rounded-lg text-[11px] font-medium transition-all border",
+                      active
+                        ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                        : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+                    )}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+            {substrate.texture !== "none" && (
+              <>
+                <Slider
+                  label="Scale, mm"
+                  value={substrate.texture_scale}
+                  min={0.5} max={20} step={0.25}
+                  digits={2}
+                  onChange={(v) => setSubstrate({ texture_scale: v })}
+                />
+                <Slider
+                  label="Strength"
+                  value={substrate.texture_strength}
+                  min={0} max={2} step={0.05}
+                  digits={2}
+                  onChange={(v) => setSubstrate({ texture_strength: v })}
+                />
+              </>
+            )}
           </>
         )}
       </Section>
