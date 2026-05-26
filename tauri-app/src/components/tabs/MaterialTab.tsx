@@ -40,22 +40,30 @@ import {
 const BUILT_IN: MaterialPreset[] = [
   // ── Ceramics row ──────────────────────────────────────────────────────────
   { id: "clay",      name: "Clay",      isBuiltIn: true,
-    material: { ...DEFAULT_MATERIAL, preset: "clay",      metallic: 0.0, roughness: 0.90, clearcoat: 0.0,  clearcoat_roughness: 0.30, sheen: 0.35, sheen_color: "#c8a060" } },
+    material: { ...DEFAULT_MATERIAL, preset: "clay",      override_color: true, color: "#c87941",
+      metallic: 0.0, roughness: 0.90, clearcoat: 0.0,  clearcoat_roughness: 0.30, sheen: 0.35, sheen_color: "#c8a060" } },
   { id: "porcelain", name: "Porcelain", isBuiltIn: true,
-    material: { ...DEFAULT_MATERIAL, preset: "porcelain", metallic: 0.0, roughness: 0.52, clearcoat: 0.65, clearcoat_roughness: 0.12, sheen: 0.0,  sheen_color: "#ffffff" } },
+    material: { ...DEFAULT_MATERIAL, preset: "porcelain", override_color: true, color: "#e4d8cc",
+      metallic: 0.0, roughness: 0.52, clearcoat: 0.65, clearcoat_roughness: 0.12, sheen: 0.0,  sheen_color: "#ffffff" } },
   { id: "glazed",    name: "Glazed",    isBuiltIn: true,
-    material: { ...DEFAULT_MATERIAL, preset: "glazed",    metallic: 0.0, roughness: 0.78, clearcoat: 0.92, clearcoat_roughness: 0.04, sheen: 0.0,  sheen_color: "#ffffff" } },
+    material: { ...DEFAULT_MATERIAL, preset: "glazed",    override_color: true, color: "#4a8ec8",
+      metallic: 0.0, roughness: 0.22, clearcoat: 0.92, clearcoat_roughness: 0.04, sheen: 0.0,  sheen_color: "#ffffff" } },
   { id: "matte",     name: "Matte",     isBuiltIn: true,
-    material: { ...DEFAULT_MATERIAL, preset: "matte",     metallic: 0.0, roughness: 0.85, clearcoat: 0.0,  clearcoat_roughness: 0.20, sheen: 0.0,  sheen_color: "#ffffff" } },
+    material: { ...DEFAULT_MATERIAL, preset: "matte",     override_color: true, color: "#b85c40",
+      metallic: 0.0, roughness: 0.88, clearcoat: 0.0,  clearcoat_roughness: 0.20, sheen: 0.0,  sheen_color: "#ffffff" } },
   // ── General row ───────────────────────────────────────────────────────────
   { id: "satin",  name: "Satin",  isBuiltIn: true,
-    material: { ...DEFAULT_MATERIAL, preset: "satin",  metallic: 0.0, roughness: 0.45, clearcoat: 0.0, clearcoat_roughness: 0.20, sheen: 0.0, sheen_color: "#ffffff" } },
+    material: { ...DEFAULT_MATERIAL, preset: "satin",  override_color: true, color: "#c8a0c0",
+      metallic: 0.0, roughness: 0.42, clearcoat: 0.30, clearcoat_roughness: 0.25, sheen: 0.0, sheen_color: "#ffffff" } },
   { id: "gloss",  name: "Gloss",  isBuiltIn: true,
-    material: { ...DEFAULT_MATERIAL, preset: "gloss",  metallic: 0.0, roughness: 0.10, clearcoat: 0.0, clearcoat_roughness: 0.20, sheen: 0.0, sheen_color: "#ffffff" } },
+    material: { ...DEFAULT_MATERIAL, preset: "gloss",  override_color: true, color: "#8c1f1f",
+      metallic: 0.0, roughness: 0.06, clearcoat: 0.85, clearcoat_roughness: 0.05, sheen: 0.0, sheen_color: "#ffffff" } },
   { id: "metal",  name: "Metal",  isBuiltIn: true,
-    material: { ...DEFAULT_MATERIAL, preset: "metal",  metallic: 1.0, roughness: 0.55, clearcoat: 0.0, clearcoat_roughness: 0.20, sheen: 0.0, sheen_color: "#ffffff" } },
+    material: { ...DEFAULT_MATERIAL, preset: "metal",  override_color: true, color: "#9eaabc",
+      metallic: 1.0, roughness: 0.55, clearcoat: 0.0,  clearcoat_roughness: 0.20, sheen: 0.0, sheen_color: "#ffffff" } },
   { id: "polish", name: "Polish", isBuiltIn: true,
-    material: { ...DEFAULT_MATERIAL, preset: "polish", metallic: 1.0, roughness: 0.08, clearcoat: 0.0, clearcoat_roughness: 0.20, sheen: 0.0, sheen_color: "#ffffff" } },
+    material: { ...DEFAULT_MATERIAL, preset: "polish", override_color: true, color: "#c8a840",
+      metallic: 1.0, roughness: 0.06, clearcoat: 0.0,  clearcoat_roughness: 0.20, sheen: 0.0, sheen_color: "#ffffff" } },
 ];
 
 const TEXTURES: { key: MaterialTexture; label: string; tip: string }[] = [
