@@ -1769,10 +1769,6 @@ export class ThreeScene {
     // ── Move nozzle + update live extrusion ──────────────────────────────────
     if (this.simNozzleGroup) {
       if (distanceMm > 0 && segIdx < n) {
-        const prevDist = segIdx > 0 ? cumDist[segIdx - 1] : 0;
-        const segLen   = cumDist[segIdx] - prevDist;
-        const t        = segLen > 1e-6 ? Math.min(1, (distanceMm - prevDist) / segLen) : 1;
-
         const off0 = segIdx * 6;     // start of segment in position flat-array
         const off1 = segIdx * 6 + 3; // end   of segment
         const pos  = this.simAllPositions;
@@ -1787,17 +1783,22 @@ export class ThreeScene {
         // from nozzle origin to the elbow end-point, so nozzle_Z = bead_Z + bendR.
         const nozzleLift = this.simNozzleLift;
 
-        // Shift the nozzle ahead of the current deposition point so the paste
-        // stub trails exactly where the bead is being laid.  The forward offset
-        // equals bendR (= simNozzleLift) — fully proportional to filament diameter.
-        const fwdOff = nozzleLift;
-        const fwdX   = dLen > 1e-6 ? (dx / dLen) * fwdOff : 0;
-        const fwdY   = dLen > 1e-6 ? (dy / dLen) * fwdOff : 0;
+        // Anchor the stub end to pos[off0] — the front of the last VISIBLE bead
+        // — so there is never a gap between the green tube and the nozzle elbow.
+        //
+        // stubLen = bendR = nozzleLift (all proportional to filament diameter).
+        // Nozzle XY = pos[off0] + stubLen × forward_dir
+        //   → stub end = nozzle_XY − stubLen × forward = pos[off0] ✓
+        //
+        // Z uses pos[off0] layer height (constant within a layer) + the lift.
+        const stubLen = nozzleLift;          // same as bendR
+        const fwdX    = dLen > 1e-6 ? (dx / dLen) * stubLen : 0;
+        const fwdY    = dLen > 1e-6 ? (dy / dLen) * stubLen : 0;
 
         this.simNozzleGroup.position.set(
-          pos[off0]     + (pos[off1]     - pos[off0])     * t + fwdX,
-          pos[off0 + 1] + (pos[off1 + 1] - pos[off0 + 1]) * t + fwdY,
-          pos[off0 + 2] + (pos[off1 + 2] - pos[off0 + 2]) * t + nozzleLift,
+          pos[off0]     + fwdX,
+          pos[off0 + 1] + fwdY,
+          pos[off0 + 2] + nozzleLift,
         );
 
         // ── Rotate extrusion elbow to trail behind the nozzle ─────────────
