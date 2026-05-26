@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle } from "lucide-react";
+import { save } from "@tauri-apps/plugin-dialog";
+import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle, FileCode2 } from "lucide-react";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Button }   from "@/components/ui/Button";
 import { Switch }   from "@/components/ui/Toggle";
 import { useApp }   from "@/store";
 import {
-  type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
+  type GcodeExportResult, type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -17,6 +18,7 @@ export function ScaffoldTab() {
   const setScaffold = useApp((s) => s.setScaffold);
   const resetScaffold = useApp((s) => s.resetScaffold);
   const setLoaded   = useApp((s) => s.setLoaded);
+  const setTube     = useApp((s) => s.setTube);
 
   const [layout, setLayout] = useState<LayoutSummary | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -41,6 +43,9 @@ export function ScaffoldTab() {
       const result = await invoke<ParseResult>("generate_scaffold", { params });
       const tag = `Scaffold ${params.structure_length}×${params.structure_width} mm`;
       setLoaded(tag, result);
+      // Sync the viewport tube diameter to the scaffold's filament diameter so
+      // the user doesn't have to manually match it in the Render tab.
+      setTube({ diameter: params.filament_diameter });
       setStatus({ ok: true, msg: `Generated · ${result.segments.length} segments · ${result.layer_count} layers` });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
@@ -61,6 +66,27 @@ export function ScaffoldTab() {
   }
 
   function reset() { resetScaffold(); setStatus(null); }
+
+  async function exportGcode() {
+    if (!tauriReady) {
+      setStatus({ ok: false, msg: "Export uses Tauri IPC. Start the desktop app with `npm run tauri dev`." });
+      return;
+    }
+    const path = await save({
+      defaultPath: `scaffold_${params.structure_length}x${params.structure_width}.gcode`,
+      filters: [{ name: "G-code", extensions: ["gcode", "gc"] }],
+    });
+    if (!path) return;
+    try {
+      const res = await invoke<GcodeExportResult>("export_scaffold_gcode", { params, path });
+      setStatus({
+        ok: true,
+        msg: `Exported · ${res.extrude_moves} extrusion + ${res.travel_moves} travel moves`,
+      });
+    } catch (e) {
+      setStatus({ ok: false, msg: String(e) });
+    }
+  }
 
   return (
     <>
@@ -206,6 +232,52 @@ export function ScaffoldTab() {
         />
       </Section>
 
+      {/* ── Print settings ──────────────────────────────────────────────────── */}
+      <Section title="Print settings">
+        <Slider
+          label="Infill speed" unit="mm/min"
+          value={params.print_speed}
+          min={60} max={1200} step={10} digits={0}
+          onChange={(v) => setScaffold({ print_speed: v })}
+        />
+        <Slider
+          label="Skirt speed" unit="mm/min"
+          value={params.skirt_speed}
+          min={60} max={1200} step={10} digits={0}
+          onChange={(v) => setScaffold({ skirt_speed: v })}
+        />
+        <Slider
+          label="Travel speed" unit="mm/min"
+          value={params.travel_speed}
+          min={60} max={3600} step={60} digits={0}
+          onChange={(v) => setScaffold({ travel_speed: v })}
+        />
+        <Slider
+          label="Z speed" unit="mm/min"
+          value={params.z_speed}
+          min={60} max={3600} step={60} digits={0}
+          onChange={(v) => setScaffold({ z_speed: v })}
+        />
+        <Slider
+          label="First layer" unit="%"
+          value={Math.round(params.first_layer_speed * 100)}
+          min={10} max={100} step={5} digits={0}
+          onChange={(v) => setScaffold({ first_layer_speed: v / 100 })}
+        />
+        <Slider
+          label="Extrusion mult."
+          value={params.extrusion_multiplier}
+          min={0.1} max={5.0} step={0.05} digits={2}
+          onChange={(v) => setScaffold({ extrusion_multiplier: v })}
+        />
+        <Slider
+          label="Feed ø (syringe/fil)" unit="mm"
+          value={params.feed_diameter}
+          min={0.5} max={20.0} step={0.1} digits={2}
+          onChange={(v) => setScaffold({ feed_diameter: v })}
+        />
+      </Section>
+
       {/* ── Actions ─────────────────────────────────────────────────────────── */}
       <Section>
         <div className="grid grid-cols-3 gap-1.5">
@@ -224,6 +296,15 @@ export function ScaffoldTab() {
             Reset
           </Button>
         </div>
+        <Button
+          variant="outline" size="md"
+          icon={<FileCode2 className="w-3.5 h-3.5" />}
+          className="w-full mt-1.5"
+          onClick={exportGcode}
+          title="Generate G-code and save to file"
+        >
+          Export G-code
+        </Button>
         {status && (
           <p className={cn(
             "text-[12px] flex items-start gap-1.5 mt-1",

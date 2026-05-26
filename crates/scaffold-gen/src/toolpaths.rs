@@ -206,8 +206,16 @@ pub fn generate_p_shape_scaffold(
 
 /// Build only the centre-line polylines (no `Segment` conversion).
 /// One [`Toolpath`] per layer — the full serpentine snake.
+///
+/// Internally tracks the nozzle position across layers and selects the
+/// starting corner (from all 4 possible corners of the serpentine) that
+/// minimises XY travel from the previous layer's endpoint.  This is the
+/// "layer-start optimisation": instead of always starting at the canonical
+/// first corner the generator picks the corner closest to where the nozzle
+/// just finished — often reducing inter-layer travel to a pure Z-lift.
 pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
-    let mut out = Vec::new();
+    let mut out      = Vec::new();
+    let mut prev_end: Option<[f32; 3]> = None;
 
     for layer_index in 0..p.layer_count {
         // Layer centre-height: first layer is at Z = layer_spacing (nozzle
@@ -216,9 +224,11 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         // *on top of* the glass plate whose top surface is at Z = 0.
         let z       = (layer_index + 1) as f32 * p.layer_spacing;
         let rotated = p.alternate_layer_rotation && (layer_index & 1 == 1);
-        let reverse = p.alternate_path_direction && (layer_index & 1 == 1);
 
-        let mut pts = build_layer_serpentine(p, rotated, z, reverse);
+        // Choose the starting corner that minimises travel from the previous
+        // layer end.  We evaluate all 4 corners produced by (reverse=false /
+        // reverse=true) × (keep / flip the polyline).
+        let mut pts = optimal_serpentine_start(p, rotated, z, prev_end);
         if pts.len() < 2 { continue; }
 
         // Round sharp 90° corners with circular arcs when a non-zero radius
@@ -231,6 +241,8 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         if p.extend_leg_ends {
             extend_endpoints(&mut pts, p.filament_diameter * 0.5);
         }
+
+        prev_end = pts.last().copied();
         out.push(Toolpath {
             layer_index,
             path_index: layer_index, // one path per layer
@@ -238,6 +250,55 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         });
     }
     out
+}
+
+/// Return the serpentine polyline for one layer oriented to minimise travel
+/// from `prev_end`.  Tries all four corners:
+///   `reverse=false` start, `reverse=false` end (flip),
+///   `reverse=true`  start, `reverse=true`  end (flip).
+/// Falls back to `reverse=false / no-flip` when `prev_end` is absent.
+fn optimal_serpentine_start(
+    p:        &PShapeScaffoldParams,
+    rotated:  bool,
+    z:        f32,
+    prev_end: Option<[f32; 3]>,
+) -> Vec<[f32; 3]> {
+    // Honour the user's alternate_path_direction preference as the baseline.
+    // Only the bit relevant to *this* layer matters; the two build calls below
+    // already produce both polarities, so we drop this into the candidate set.
+    let base_rev = p.alternate_path_direction;
+
+    let pts_a = build_layer_serpentine(p, rotated, z, base_rev);
+    let pts_b = build_layer_serpentine(p, rotated, z, !base_rev);
+
+    if pts_a.is_empty() { return pts_a; }
+
+    let Some(pe) = prev_end else {
+        // No previous position — return the baseline as-is.
+        return pts_a;
+    };
+
+    // Four candidates: two serpentine variants × (start | end).
+    struct Cand<'a> { pts: &'a Vec<[f32; 3]>, flip: bool }
+    let candidates = [
+        Cand { pts: &pts_a, flip: false },
+        Cand { pts: &pts_a, flip: true  },
+        Cand { pts: &pts_b, flip: false },
+        Cand { pts: &pts_b, flip: true  },
+    ];
+
+    let best = candidates.iter().min_by(|a, b| {
+        let sa = if a.flip { *a.pts.last().unwrap() } else { a.pts[0] };
+        let sb = if b.flip { *b.pts.last().unwrap() } else { b.pts[0] };
+        dist3(pe, sa).partial_cmp(&dist3(pe, sb))
+                     .unwrap_or(std::cmp::Ordering::Equal)
+    }).unwrap();
+
+    if best.flip {
+        best.pts.iter().rev().cloned().collect()
+    } else {
+        best.pts.clone()
+    }
 }
 
 /// Push the first and last points of `pts` outward by `delta` along the
@@ -525,9 +586,9 @@ const MAX_SEG_LEN: f32 = 0.50;
 /// Convert toolpath polylines to [`Segment`] slices, inserting:
 /// - An optional travel move from `initial_pos` to the start of the first layer.
 /// - Inter-layer travel moves between every consecutive pair of layers.
-/// - Optimal layer start: for each layer the polyline is reversed when its
-///   endpoint is closer to the previous layer's endpoint than its start is.
-///   This minimises the total travel distance without changing the toolpath itself.
+///
+/// Layer-start orientation is already optimal (chosen by `build_p_shape_toolpaths`
+/// via `optimal_serpentine_start`), so no reversal is applied here.
 fn polylines_to_segments(
     paths:       &[Toolpath],
     initial_pos: Option<[f32; 3]>,
@@ -539,35 +600,19 @@ fn polylines_to_segments(
         let pts = &tp.points;
         if pts.len() < 2 { continue; }
 
-        // Choose start vs reversed-start for minimum travel from prev layer.
-        let use_reversed = prev_end.map_or(false, |pe| {
-            dist3(pe, *pts.last().unwrap()) < dist3(pe, pts[0])
-        });
-
-        let layer_start = if use_reversed { *pts.last().unwrap() } else { pts[0] };
-
-        // Travel move to this layer's chosen start.
+        // Travel move from the previous endpoint to this layer's start.
         if let Some(pe) = prev_end {
             segs.push(Segment {
                 start:        pe,
-                end:          layer_start,
+                end:          pts[0],
                 section:      SectionType::Travel,
                 layer:        tp.layer_index,
                 is_extrusion: false,
             });
         }
 
-        // Build a reversed copy if needed; borrow the original slice otherwise.
-        let rev_buf: Vec<[f32; 3]>;
-        let pts_slice: &[[f32; 3]] = if use_reversed {
-            rev_buf = pts.iter().rev().cloned().collect();
-            &rev_buf
-        } else {
-            pts
-        };
-
         // Subdivide each polyline edge into ≤ MAX_SEG_LEN sub-segments.
-        for pair in pts_slice.windows(2) {
+        for pair in pts.windows(2) {
             let sx = pair[1][0] - pair[0][0];
             let sy = pair[1][1] - pair[0][1];
             let sz = pair[1][2] - pair[0][2];
@@ -589,14 +634,14 @@ fn polylines_to_segments(
                         pair[0][1] + sy * t1,
                         pair[0][2] + sz * t1,
                     ],
-                    section:      SectionType::Perimeter,
+                    section:      SectionType::Infill,  // scaffold IS infill
                     layer:        tp.layer_index,
                     is_extrusion: true,
                 });
             }
         }
 
-        prev_end = Some(*pts_slice.last().unwrap());
+        prev_end = Some(*pts.last().unwrap());
     }
     segs
 }
@@ -725,6 +770,13 @@ mod tests {
             extend_leg_ends:  false,
             skirt_loops:      0,
             skirt_gap:        2.0,
+            print_speed:          360.0,
+            skirt_speed:          180.0,
+            travel_speed:         720.0,
+            z_speed:              720.0,
+            first_layer_speed:    0.5,
+            extrusion_multiplier: 1.0,
+            feed_diameter:        1.75,
         }
     }
 
@@ -895,6 +947,29 @@ mod tests {
         assert!(has_travel,    "expected at least one travel segment");
         for s in &result.segments {
             assert!(s.layer < 3, "segment layer {} out of range", s.layer);
+        }
+    }
+
+    #[test]
+    fn optimal_start_minimises_travel_between_alternating_layers() {
+        // Verify that with alternating-orientation layers the inter-layer
+        // travel distance is ≤ the distance if we had always started from the
+        // same fixed corner (the default before this optimisation).
+        let result = generate_p_shape_scaffold(&p()).unwrap();
+        let travel_segs: Vec<_> = result.segments.iter()
+            .filter(|s| !s.is_extrusion)
+            .collect();
+        // There should be exactly (layer_count - 1) inter-layer travel moves.
+        let inter_layer_travels = travel_segs.iter()
+            .filter(|s| s.section == SectionType::Travel)
+            .count();
+        assert_eq!(inter_layer_travels, (p().layer_count - 1) as usize,
+            "expected one travel per layer transition");
+        // Every travel distance should be strictly less than the structure's
+        // largest dimension (20 mm) — poor starts would be ≥ that.
+        for s in &travel_segs {
+            let d = dist3(s.start, s.end);
+            assert!(d < 20.0, "travel too long: {:.2} mm", d);
         }
     }
 

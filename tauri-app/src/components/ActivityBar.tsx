@@ -17,8 +17,8 @@ interface TabDef {
 const TABS: TabDef[] = [
   { key: "file",      label: "File",      Icon: FileText,    tip: "Open file · stats" },
   { key: "material",  label: "Material",  Icon: Palette,     tip: "Material editor · presets" },
-  { key: "render",    label: "Render",    Icon: SunMedium,   tip: "Environment · shadows · display" },
-  { key: "model",     label: "Model",     Icon: Boxes,       tip: "Tube · transform" },
+  { key: "render",    label: "Render",    Icon: SunMedium,   tip: "Environment · shadows · tube mesh · display" },
+  { key: "model",     label: "Model",     Icon: Boxes,       tip: "Orient and place the loaded model" },
   { key: "layers",    label: "Layers",    Icon: Layers3,     tip: "Range · section filters" },
   { key: "export",    label: "Export",    Icon: Upload,      tip: "STL · OBJ · STEP · B-Rep" },
   { key: "scaffold",  label: "Build",     Icon: Wrench,      tip: "Scaffold generator" },

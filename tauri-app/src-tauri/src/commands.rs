@@ -15,8 +15,8 @@ use gcode_parser::{ParseResult, SectionType};
 use mesh_export::{write_obj, write_step, write_stl};
 use mesh_gen::{build_brep_preview_mesh, build_tube_mesh, TubeParams};
 use scaffold_gen::{
-    compute_layout, generate_p_shape_scaffold, snap_to_clean_tile,
-    LayoutSummary, PShapeScaffoldParams,
+    compute_layout, generate_p_shape_scaffold, generate_scaffold_gcode,
+    snap_to_clean_tile, LayoutSummary, PShapeScaffoldParams,
 };
 use serde::Serialize;
 
@@ -75,6 +75,31 @@ pub fn snap_scaffold_pitch(params: PShapeScaffoldParams) -> PShapeScaffoldParams
     let mut p = params;
     snap_to_clean_tile(&mut p);
     p
+}
+
+/// Generate G-code for a scaffold and write it to `path`.
+///
+/// Uses the print-speed and extrusion parameters embedded in `params` to
+/// produce Simplify3D-compatible G-code with M101/M103 extruder control and
+/// proper E-axis values for ceramic paste (syringe) or FDM printing.
+#[tauri::command]
+pub fn export_scaffold_gcode(
+    params: PShapeScaffoldParams,
+    path:   String,
+) -> Result<GcodeExportResult, String> {
+    let gcode = generate_scaffold_gcode(&params).map_err(|e| e.to_string())?;
+
+    let extrude_moves = gcode.lines()
+        .filter(|l| l.starts_with("G1 ") && l.contains(" E"))
+        .count() as u32;
+    let travel_moves = gcode.lines()
+        .filter(|l| l.starts_with("G1 ") && !l.contains(" E"))
+        .count() as u32;
+    let total_segments = extrude_moves + travel_moves;
+
+    fs::write(&path, &gcode).map_err(|e| e.to_string())?;
+
+    Ok(GcodeExportResult { path, extrude_moves, travel_moves, total_segments })
 }
 
 // ── Mesh building ───────────────────────────────────────────────────────────
