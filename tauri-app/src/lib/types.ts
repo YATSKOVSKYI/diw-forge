@@ -38,6 +38,8 @@ export interface PShapeScaffoldParams {
   alternate_path_direction: boolean;
   fit_to_structure: boolean;
   extend_leg_ends:  boolean;
+  skirt_loops: number;
+  skirt_gap:   number;
 }
 
 export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
@@ -50,11 +52,13 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   u_shape_width:     4.0,
   u_shape_length:    18.0,
   edge_offset:       0.0,
-  corner_radius:     0.50,  // 0.5 mm — smooth turns by default
+  corner_radius:     0.50,
   alternate_layer_rotation: true,
   alternate_path_direction: false,
   fit_to_structure: true,
   extend_leg_ends:  false,
+  skirt_loops: 0,
+  skirt_gap:   2.0,
 };
 
 export interface OrientationLayout {

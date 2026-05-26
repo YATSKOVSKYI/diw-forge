@@ -10,6 +10,8 @@ import { LayersTab }   from "@/components/tabs/LayersTab";
 import { ExportTab }   from "@/components/tabs/ExportTab";
 import { ScaffoldTab } from "@/components/tabs/ScaffoldTab";
 import { SimulateTab } from "@/components/tabs/SimulateTab";
+import { MaterialBall } from "@/components/ui/MaterialBall";
+import { PRESET_COLORS } from "@/lib/materialBallRenderer";
 
 const TITLES: Record<Tab, { title: string; sub: string }> = {
   file:      { title: "File",      sub: "Open and inspect files" },
@@ -59,6 +61,22 @@ export function Inspector() {
         </AnimatePresence>
       </div>
 
+      {/* ── Material live preview — pinned, not part of scroll area ─────── */}
+      <AnimatePresence initial={false}>
+        {tab === "material" && (
+          <motion.div
+            key="mat-preview"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit   ={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18 }}
+            className="overflow-hidden flex-shrink-0"
+          >
+            <MatPreviewBar />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* ── Scrollable content — spring enter, instant fade exit ─────────── */}
       <div className="flex-1 overflow-y-auto px-3 py-3">
         <AnimatePresence mode="wait">
@@ -91,4 +109,47 @@ function TabContent({ tab }: { tab: Tab }) {
     case "substrate": return <SubstrateTab />;
     case "simulate":  return <SimulateTab />;
   }
+}
+
+// ── Live material preview bar (shown above scroll area for Material tab) ──────
+// Reads directly from the store so it sits outside the scrollable motion.div
+// and is never scrolled out of view.
+function MatPreviewBar() {
+  const mat              = useApp((s) => s.material);
+  const customTexVersion = useApp((s) => s.customTexVersion);
+
+  const label =
+    mat.preset !== "custom"
+      ? (mat.preset.charAt(0).toUpperCase() + mat.preset.slice(1))
+      : "Custom";
+
+  return (
+    <div
+      className="flex items-center gap-3 px-3 py-2.5"
+      style={{ borderBottom: "1px solid var(--gp-border)" }}
+    >
+      <MaterialBall
+        material={mat}
+        size={80}
+        customTexVersion={customTexVersion}
+        className="flex-shrink-0"
+      />
+      <div className="flex-1 min-w-0 space-y-[3px]">
+        <p className="text-[13px] font-semibold text-foreground truncate">{label}</p>
+        <p className="text-[11px] text-muted-foreground">
+          R&nbsp;{mat.roughness.toFixed(2)}
+          &nbsp;·&nbsp;M&nbsp;{mat.metallic.toFixed(2)}
+          {mat.clearcoat > 0.01
+            ? <>&nbsp;·&nbsp;CC&nbsp;{mat.clearcoat.toFixed(2)}</>
+            : null}
+        </p>
+        {mat.texture !== "none" && (
+          <p className="text-[11px] font-medium capitalize"
+             style={{ color: PRESET_COLORS[mat.preset] ?? "hsl(var(--primary))" }}>
+            {mat.texture}
+          </p>
+        )}
+      </div>
+    </div>
+  );
 }

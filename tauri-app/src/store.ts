@@ -89,6 +89,11 @@ interface AppState {
   addUserPreset:    (name: string, material: MaterialState) => void;
   updateUserPreset: (id: string, material: MaterialState) => void;
   deleteUserPreset: (id: string) => void;
+
+  // Incremented when a custom height-map texture is uploaded, so the live
+  // preview ball in the Inspector knows to re-render.
+  customTexVersion:      number;
+  bumpCustomTexVersion:  () => void;
 }
 
 // Read initial theme from <html class> so SSR / pre-paint matches
@@ -194,4 +199,7 @@ export const useApp = create<AppState>((set) => ({
   deleteUserPreset: (id) => set((s) => ({
     userPresets: s.userPresets.filter((p) => p.id !== id),
   })),
+
+  customTexVersion:     0,
+  bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),
 }));

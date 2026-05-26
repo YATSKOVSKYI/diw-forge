@@ -189,6 +189,23 @@ export function ScaffoldTab() {
         </Section>
       )}
 
+      {/* ── Skirt ───────────────────────────────────────────────────────────── */}
+      <Section title="Skirt">
+        <Slider
+          label="Loops"
+          value={params.skirt_loops}
+          min={0} max={10} step={1} digits={0}
+          onChange={(v) => setScaffold({ skirt_loops: Math.max(0, Math.round(v)) })}
+        />
+        <Slider
+          label="Gap from part" unit="mm"
+          value={params.skirt_gap}
+          min={0} max={20} step={0.1} digits={1}
+          disabled={params.skirt_loops === 0}
+          onChange={(v) => setScaffold({ skirt_gap: Math.max(0, v) })}
+        />
+      </Section>
+
       {/* ── Actions ─────────────────────────────────────────────────────────── */}
       <Section>
         <div className="grid grid-cols-3 gap-1.5">
