@@ -1,17 +1,18 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle } from "lucide-react";
-import { Section } from "@/components/ui/Section";
-import { Button } from "@/components/ui/Button";
-import { Switch } from "@/components/ui/Toggle";
-import { useApp } from "@/store";
+import { Section }  from "@/components/ui/Section";
+import { Slider }   from "@/components/ui/Slider";
+import { Button }   from "@/components/ui/Button";
+import { Switch }   from "@/components/ui/Toggle";
+import { useApp }   from "@/store";
 import {
   type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function ScaffoldTab() {
-  const tauriReady = isTauri();
+  const tauriReady  = isTauri();
   const params      = useApp((s) => s.scaffold);
   const setScaffold = useApp((s) => s.setScaffold);
   const resetScaffold = useApp((s) => s.resetScaffold);
@@ -22,11 +23,7 @@ export function ScaffoldTab() {
 
   // Live layout preview — debounced to avoid IPC spam while dragging
   useEffect(() => {
-    if (!tauriReady) {
-      setLayout(null);
-      return;
-    }
-
+    if (!tauriReady) { setLayout(null); return; }
     const id = setTimeout(() => {
       invoke<LayoutSummary>("compute_scaffold_layout", { params })
         .then(setLayout)
@@ -37,21 +34,14 @@ export function ScaffoldTab() {
 
   async function generate() {
     if (!tauriReady) {
-      setStatus({
-        ok: false,
-        msg: "Generation uses Tauri IPC. Start the desktop app with `npm run tauri dev`.",
-      });
+      setStatus({ ok: false, msg: "Generation uses Tauri IPC. Start the desktop app with `npm run tauri dev`." });
       return;
     }
-
     try {
       const result = await invoke<ParseResult>("generate_scaffold", { params });
       const tag = `Scaffold ${params.structure_length}×${params.structure_width} mm`;
       setLoaded(tag, result);
-      setStatus({
-        ok: true,
-        msg: `Generated · ${result.segments.length} segments · ${result.layer_count} layers`,
-      });
+      setStatus({ ok: true, msg: `Generated · ${result.segments.length} segments · ${result.layer_count} layers` });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
     }
@@ -59,13 +49,9 @@ export function ScaffoldTab() {
 
   async function suggest() {
     if (!tauriReady) {
-      setStatus({
-        ok: false,
-        msg: "Suggest uses Tauri IPC. Start the desktop app with `npm run tauri dev`.",
-      });
+      setStatus({ ok: false, msg: "Suggest uses Tauri IPC. Start the desktop app with `npm run tauri dev`." });
       return;
     }
-
     try {
       const updated = await invoke<PShapeScaffoldParams>("snap_scaffold_pitch", { params });
       setScaffold(updated);
@@ -74,34 +60,55 @@ export function ScaffoldTab() {
     }
   }
 
-  function reset() {
-    resetScaffold();
-    setStatus(null);
-  }
+  function reset() { resetScaffold(); setStatus(null); }
 
   return (
     <>
+      {/* ── Structure ───────────────────────────────────────────────────────── */}
       <Section title="Structure">
-        <NumberRow label="Length, mm" value={params.structure_length}
-          step={0.5} onChange={(v) => setScaffold({ structure_length: v })} />
-        <NumberRow label="Width, mm" value={params.structure_width}
-          step={0.5} onChange={(v) => setScaffold({ structure_width: v })} />
-        <NumberRow label="Edge offset, mm" value={params.edge_offset}
-          step={0.1} onChange={(v) => setScaffold({ edge_offset: v })} />
+        <Slider
+          label="Length" unit="mm"
+          value={params.structure_length}
+          min={0.5} max={200} step={0.5} digits={1}
+          onChange={(v) => setScaffold({ structure_length: v })}
+        />
+        <Slider
+          label="Width" unit="mm"
+          value={params.structure_width}
+          min={0.5} max={200} step={0.5} digits={1}
+          onChange={(v) => setScaffold({ structure_width: v })}
+        />
+        <Slider
+          label="Edge offset" unit="mm"
+          value={params.edge_offset}
+          min={0} max={20} step={0.1} digits={1}
+          onChange={(v) => setScaffold({ edge_offset: v })}
+        />
       </Section>
 
+      {/* ── Filament ────────────────────────────────────────────────────────── */}
       <Section title="Filament">
-        <NumberRow label="Diameter, mm" value={params.filament_diameter}
-          step={0.01} digits={2}
-          onChange={(v) => setScaffold({ filament_diameter: v })} />
-        <NumberRow label="Spacing, mm" value={params.filament_spacing}
-          step={0.05} digits={2}
-          onChange={(v) => setScaffold({ filament_spacing: v })} />
-        <NumberRow label="Corner radius, mm" value={params.corner_radius}
-          step={0.05} digits={2}
-          onChange={(v) => setScaffold({ corner_radius: Math.max(0, v) })} />
+        <Slider
+          label="Diameter" unit="mm"
+          value={params.filament_diameter}
+          min={0.05} max={5} step={0.01} digits={2}
+          onChange={(v) => setScaffold({ filament_diameter: v })}
+        />
+        <Slider
+          label="Spacing" unit="mm"
+          value={params.filament_spacing}
+          min={0.05} max={20} step={0.05} digits={2}
+          onChange={(v) => setScaffold({ filament_spacing: v })}
+        />
+        <Slider
+          label="Corner radius" unit="mm"
+          value={params.corner_radius}
+          min={0} max={5} step={0.05} digits={2}
+          onChange={(v) => setScaffold({ corner_radius: Math.max(0, v) })}
+        />
       </Section>
 
+      {/* ── Leg length ──────────────────────────────────────────────────────── */}
       <Section title="Leg length">
         <Switch
           label="Fit to structure"
@@ -109,22 +116,29 @@ export function ScaffoldTab() {
           checked={params.fit_to_structure}
           onChange={(v) => setScaffold({ fit_to_structure: v })}
         />
-        <NumberRow
-          label="Manual length, mm"
+        <Slider
+          label="Manual length" unit="mm"
           value={params.u_shape_length}
-          step={0.1}
+          min={0.1} max={200} step={0.1} digits={1}
           disabled={params.fit_to_structure}
           onChange={(v) => setScaffold({ u_shape_length: v })}
         />
       </Section>
 
+      {/* ── Layers ──────────────────────────────────────────────────────────── */}
       <Section title="Layers">
-        <NumberRow label="Count" value={params.layer_count}
-          step={1} digits={0}
-          onChange={(v) => setScaffold({ layer_count: Math.max(1, Math.round(v)) })} />
-        <NumberRow label="Spacing, mm" value={params.layer_spacing}
-          step={0.01} digits={2}
-          onChange={(v) => setScaffold({ layer_spacing: v })} />
+        <Slider
+          label="Count"
+          value={params.layer_count}
+          min={1} max={100} step={1} digits={0}
+          onChange={(v) => setScaffold({ layer_count: Math.max(1, Math.round(v)) })}
+        />
+        <Slider
+          label="Spacing" unit="mm"
+          value={params.layer_spacing}
+          min={0.01} max={5} step={0.01} digits={2}
+          onChange={(v) => setScaffold({ layer_spacing: v })}
+        />
 
         <div className="pt-1 space-y-2">
           <Switch
@@ -145,6 +159,7 @@ export function ScaffoldTab() {
         </div>
       </Section>
 
+      {/* ── Live preview ────────────────────────────────────────────────────── */}
       {layout && (
         <Section title="Live preview">
           <PreviewLine
@@ -174,13 +189,18 @@ export function ScaffoldTab() {
         </Section>
       )}
 
+      {/* ── Actions ─────────────────────────────────────────────────────────── */}
       <Section>
         <div className="grid grid-cols-3 gap-1.5">
           <Button variant="primary" size="md" icon={<Play className="w-3.5 h-3.5" />} onClick={generate}>
             Generate
           </Button>
-          <Button variant="outline" size="md" icon={<Sparkles className="w-3.5 h-3.5" />} onClick={suggest}
-            title="Snap pitch to a value that tiles the structure exactly">
+          <Button
+            variant="outline" size="md"
+            icon={<Sparkles className="w-3.5 h-3.5" />}
+            onClick={suggest}
+            title="Snap pitch to a value that tiles the structure exactly"
+          >
             Suggest
           </Button>
           <Button variant="ghost" size="md" icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={reset}>
@@ -192,51 +212,14 @@ export function ScaffoldTab() {
             "text-[12px] flex items-start gap-1.5 mt-1",
             status.ok ? "text-success" : "text-destructive",
           )}>
-            {status.ok ? <CheckCircle2 className="w-3.5 h-3.5 mt-0.5" />
-                       : <AlertCircle  className="w-3.5 h-3.5 mt-0.5" />}
+            {status.ok
+              ? <CheckCircle2 className="w-3.5 h-3.5 mt-0.5" />
+              : <AlertCircle  className="w-3.5 h-3.5 mt-0.5" />}
             {status.msg}
           </p>
         )}
       </Section>
     </>
-  );
-}
-
-// ── Sub-components ──────────────────────────────────────────────────────────
-
-interface NumberRowProps {
-  label: string;
-  value: number;
-  step:  number;
-  digits?: number;          // reserved for future display formatting
-  disabled?: boolean;
-  onChange: (v: number) => void;
-}
-
-function NumberRow({ label, value, step, disabled, onChange }: NumberRowProps) {
-  return (
-    <div className={cn(
-      "flex items-center justify-between gap-3",
-      disabled && "opacity-50 pointer-events-none",
-    )}>
-      <label className="text-[12px] text-muted-foreground flex-1">{label}</label>
-      <input
-        type="number"
-        value={value}
-        step={step}
-        onChange={(e) => {
-          const v = parseFloat(e.target.value);
-          if (!Number.isNaN(v)) onChange(v);
-        }}
-        className={cn(
-          "w-20 h-7 px-2 text-right text-[12px] font-mono tabular-nums",
-          "rounded-md border border-border bg-card/40",
-          "focus:outline-none focus:border-primary/60 focus:bg-card/60",
-          "[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none",
-          "[&::-webkit-inner-spin-button]:appearance-none",
-        )}
-      />
-    </div>
   );
 }
 

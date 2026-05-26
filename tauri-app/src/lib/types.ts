@@ -256,6 +256,10 @@ export interface MaterialState {
   texture_scale:    number;
   /** Bump intensity (0 = flat, 1 = standard, 3 = very strong). */
   texture_strength: number;
+  /** Invert bump direction: false = convex (raised), true = concave (recessed). */
+  texture_invert:   boolean;
+  /** Rotate the texture pattern 0–360 degrees (in-place, no canvas re-bake). */
+  texture_rotation: number;
 }
 
 export const DEFAULT_MATERIAL: MaterialState = {
@@ -271,6 +275,8 @@ export const DEFAULT_MATERIAL: MaterialState = {
   texture:             "none",
   texture_scale:       5.0,
   texture_strength:    1.0,
+  texture_invert:      false,
+  texture_rotation:    0,
 };
 
 export interface RenderState {
@@ -370,6 +376,10 @@ export interface SubstrateState {
   texture_scale:    number;
   /** Normal map intensity (0 = flat, 1 = standard). */
   texture_strength: number;
+  /** Invert bump direction: false = convex (raised), true = concave (recessed). */
+  texture_invert:   boolean;
+  /** Rotate the texture pattern 0–360 degrees (in-place, no canvas re-bake). */
+  texture_rotation: number;
 }
 
 export const DEFAULT_SUBSTRATE: SubstrateState = {
@@ -387,6 +397,8 @@ export const DEFAULT_SUBSTRATE: SubstrateState = {
   texture:          "none",
   texture_scale:    3.0,
   texture_strength: 0.5,
+  texture_invert:   false,
+  texture_rotation: 0,
 };
 
 // ── G-code export result ─────────────────────────────────────────────────────
