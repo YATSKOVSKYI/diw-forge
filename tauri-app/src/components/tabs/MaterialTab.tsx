@@ -1,25 +1,22 @@
 /**
  * MaterialTab — visual material editor.
  *
- * Layout
- * ──────
- *   Built-in preset grid (2 rows × 4 cols of sphere balls)
- *   My presets row  (user-saved + "New" button)
- *   ─ divider ─
- *   Fine-tune section  (roughness, metallic, clearcoat, sheen, texture, color)
- *   Save / Delete  |  Apply to Model
- *
  * Interaction
  * ───────────
- * • Click a ball → immediately applies to model (updates Zustand `material`).
- * • Drag a ball to the 3D viewport → drops onto model or substrate
- *   (Viewport.tsx detects the drag via `data-material-drag` + onDrop).
- * • Fine-tune sliders adjust the live material in real time.
- * • "Save" persists the current material as a user preset.
+ * • Click a ball  → immediately applies preset to the 3D model.
+ * • Drag a ball   → pointer-captured ghost follows cursor; release over
+ *   the 3D viewport applies the material to "model" or "substrate"
+ *   depending on what the ray hits.  Works in WebView2/Tauri (HTML5 drag
+ *   API is unreliable inside Electron/WebView2 contexts — pointer events
+ *   are used instead).
+ * • Fine-tune     → real-time sliders for the live material.
+ * • Save preset   → saves current material; supports overwrite if name
+ *   matches an existing user preset.
  */
 
-import { useRef, useState } from "react";
-import { ImagePlus, Save, ChevronDown, ChevronUp } from "lucide-react";
+import { useRef, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
+import { ImagePlus, Save, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
@@ -27,6 +24,7 @@ import { Button } from "@/components/ui/Button";
 import { MaterialBall } from "@/components/ui/MaterialBall";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
+import { materialBallRenderer } from "@/lib/materialBallRenderer";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_MATERIAL,
@@ -77,50 +75,55 @@ const TEXTURES: { key: MaterialTexture; label: string; tip: string }[] = [
   { key: "fabric",    label: "Fabric",    tip: "Woven textile impression" },
 ];
 
-// ── Module-level drag state (read by Viewport.tsx onDrop) ────────────────────
-// Using a plain JS variable avoids React re-renders during drag.
+// ── Module-level drag state (also read by Viewport.tsx if needed) ─────────────
 export let draggingMaterial: MaterialState | null = null;
+export function clearDraggingMaterial() { draggingMaterial = null; }
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function MaterialTab() {
-  const mat         = useApp((s) => s.material);
-  const setMaterial = useApp((s) => s.setMaterial);
-  const userPresets = useApp((s) => s.userPresets);
-  const addPreset   = useApp((s) => s.addUserPreset);
-  const delPreset   = useApp((s) => s.deleteUserPreset);
+  const mat              = useApp((s) => s.material);
+  const setMaterial      = useApp((s) => s.setMaterial);
+  const userPresets      = useApp((s) => s.userPresets);
+  const addPreset        = useApp((s) => s.addUserPreset);
+  const updatePreset     = useApp((s) => s.updateUserPreset);
+  const delPreset        = useApp((s) => s.deleteUserPreset);
 
   const matTexInput = useRef<HTMLInputElement>(null);
-  const [matTexName, setMatTexName] = useState<string | null>(null);
-  const [showFine,  setShowFine]    = useState(true);
-  const [saveName,  setSaveName]    = useState("");
-  const [showSave,  setShowSave]    = useState(false);
+  const [matTexName,          setMatTexName]          = useState<string | null>(null);
+  const [showFine,            setShowFine]             = useState(true);
+  const [saveName,            setSaveName]             = useState("");
+  const [showSave,            setShowSave]             = useState(false);
+  const [activeUserPresetId,  setActiveUserPresetId]   = useState<string | null>(null);
+  const [customTexVersion,    setCustomTexVersion]      = useState(0);
 
-  // All presets combined for finding selected
-  const allPresets: MaterialPreset[] = [...BUILT_IN, ...userPresets];
-  const activeId = allPresets.find((p) => p.material.preset === mat.preset && p.material.preset !== "custom")?.id
-                 ?? (mat.preset === "custom" ? "custom" : null);
+  // Built-in active: match by preset name
+  const activeBuiltInId = BUILT_IN.find(
+    (p) => p.material.preset === mat.preset
+  )?.id ?? null;
 
-  // ── Apply a preset to the model ──────────────────────────────────────────
-  function applyPreset(p: MaterialPreset) {
-    setMaterial({ ...p.material });
-  }
+  const activeId = activeBuiltInId ?? (activeUserPresetId ?? null);
 
-  // ── Drag handlers ────────────────────────────────────────────────────────
-  function onDragStart(p: MaterialPreset) {
-    draggingMaterial = { ...p.material };
-  }
-  function onDragEnd() {
-    draggingMaterial = null;
-  }
+  // The last-clicked user preset (shown as "Update" target)
+  const activeUserPreset = userPresets.find((p) => p.id === activeUserPresetId) ?? null;
+
+  const activeName =
+    (activeBuiltInId ? BUILT_IN.find((p) => p.id === activeBuiltInId)?.name : null) ??
+    activeUserPreset?.name ??
+    "Custom";
 
   // ── Texture file load ────────────────────────────────────────────────────
-  async function loadMatTexture(file: File | undefined) {
+  const loadMatTexture = useCallback(async (file: File | undefined) => {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
+      const dataUrl = reader.result as string;
       try {
-        await sceneRef.get()?.loadCustomTexture(reader.result as string);
+        await sceneRef.get()?.loadCustomTexture(dataUrl);
+        // Also feed the texture into the ball renderer so the live preview updates
+        materialBallRenderer.setCustomTexture(dataUrl, () => {
+          setCustomTexVersion((v) => v + 1);
+        });
         setMatTexName(file.name);
         setMaterial({ texture: "custom" });
       } catch (e) {
@@ -129,14 +132,29 @@ export function MaterialTab() {
     };
     reader.readAsDataURL(file);
     if (matTexInput.current) matTexInput.current.value = "";
-  }
+  }, [setMaterial]);
 
-  // ── Save current material as user preset ────────────────────────────────
+  // ── Save current material as user preset (supports overwrite) ────────────
   function savePreset() {
     if (!saveName.trim()) return;
-    addPreset(saveName.trim(), { ...mat, preset: "custom" });
+    const trimmed = saveName.trim();
+    const existing = userPresets.find(
+      (p) => p.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existing) {
+      // Overwrite existing preset with current material
+      updatePreset(existing.id, { ...mat, preset: "custom" });
+    } else {
+      addPreset(trimmed, { ...mat, preset: "custom" });
+    }
     setSaveName("");
     setShowSave(false);
+  }
+
+  // ── Update active user preset in place ───────────────────────────────────
+  function updateActivePreset() {
+    if (!activeUserPreset) return;
+    updatePreset(activeUserPreset.id, { ...mat, preset: "custom" });
   }
 
   return (
@@ -145,14 +163,8 @@ export function MaterialTab() {
       <Section title="Ceramics">
         <div className="grid grid-cols-4 gap-2">
           {BUILT_IN.slice(0, 4).map((p) => (
-            <MaterialCard
-              key={p.id}
-              preset={p}
-              active={activeId === p.id}
-              onApply={() => applyPreset(p)}
-              onDragStart={() => onDragStart(p)}
-              onDragEnd={onDragEnd}
-            />
+            <MaterialCard key={p.id} preset={p} active={activeId === p.id}
+              onActivate={() => setActiveUserPresetId(null)} />
           ))}
         </div>
       </Section>
@@ -160,14 +172,8 @@ export function MaterialTab() {
       <Section title="General">
         <div className="grid grid-cols-4 gap-2">
           {BUILT_IN.slice(4).map((p) => (
-            <MaterialCard
-              key={p.id}
-              preset={p}
-              active={activeId === p.id}
-              onApply={() => applyPreset(p)}
-              onDragStart={() => onDragStart(p)}
-              onDragEnd={onDragEnd}
-            />
+            <MaterialCard key={p.id} preset={p} active={activeId === p.id}
+              onActivate={() => setActiveUserPresetId(null)} />
           ))}
         </div>
       </Section>
@@ -178,13 +184,8 @@ export function MaterialTab() {
           <div className="flex flex-wrap gap-2">
             {userPresets.map((p) => (
               <div key={p.id} className="relative group">
-                <MaterialCard
-                  preset={p}
-                  active={activeId === p.id}
-                  onApply={() => applyPreset(p)}
-                  onDragStart={() => onDragStart(p)}
-                  onDragEnd={onDragEnd}
-                />
+                <MaterialCard preset={p} active={activeId === p.id}
+                  onActivate={() => setActiveUserPresetId(p.id)} />
                 {/* Delete button on hover */}
                 <button
                   type="button"
@@ -220,6 +221,36 @@ export function MaterialTab() {
           </button>
         }
       >
+        {/* ── Live material preview — always visible ─────────────────── */}
+        <div className={cn(
+          "flex items-center gap-3 pb-2.5 mb-1",
+          showFine && "border-b border-border/40",
+        )}>
+          <MaterialBall
+            material={mat}
+            size={84}
+            customTexVersion={customTexVersion}
+            className="flex-shrink-0"
+          />
+          <div className="flex-1 min-w-0 space-y-1">
+            <p className="text-[13px] font-semibold text-foreground truncate">{activeName}</p>
+            <p className="text-[11px] text-muted-foreground">
+              R&nbsp;{mat.roughness.toFixed(2)}
+              &nbsp;·&nbsp;M&nbsp;{mat.metallic.toFixed(2)}
+              {mat.clearcoat > 0.01
+                ? <>&nbsp;·&nbsp;CC&nbsp;{mat.clearcoat.toFixed(2)}</>
+                : null}
+            </p>
+            {mat.texture !== "none" && (
+              <p className="text-[11px] text-primary/90 font-medium capitalize">
+                {mat.texture === "custom"
+                  ? (matTexName ?? "Custom map")
+                  : mat.texture}
+              </p>
+            )}
+          </div>
+        </div>
+
         <AnimatePresence initial={false}>
           {showFine && (
             <motion.div
@@ -229,7 +260,6 @@ export function MaterialTab() {
               transition={{ duration: 0.18 }}
               className="overflow-hidden space-y-2.5"
             >
-
               {/* Color */}
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -279,7 +309,7 @@ export function MaterialTab() {
                     key={t.key}
                     type="button"
                     title={t.tip}
-                    onClick={() => setMaterial({ texture: t.key })}
+                    onClick={() => setMaterial({ texture: t.key, preset: "custom" })}
                     className={cn(
                       "h-8 rounded-lg text-[10px] font-medium border transition-all",
                       mat.texture === t.key
@@ -346,8 +376,21 @@ export function MaterialTab() {
         </AnimatePresence>
       </Section>
 
-      {/* ── Save as preset ─────────────────────────────────────────────── */}
+      {/* ── Save / Update preset ───────────────────────────────────────── */}
       <Section title="Save preset">
+        {/* Update button for active user preset */}
+        {activeUserPreset && (
+          <Button
+            variant="outline"
+            size="md"
+            full
+            icon={<RefreshCw className="w-3.5 h-3.5" />}
+            onClick={updateActivePreset}
+            className="mb-2"
+          >
+            Update "{activeUserPreset.name}"
+          </Button>
+        )}
         {showSave ? (
           <div className="flex gap-1.5">
             <input
@@ -366,9 +409,7 @@ export function MaterialTab() {
             <Button variant="primary" size="sm" onClick={savePreset} icon={<Save className="w-3 h-3" />}>
               Save
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setShowSave(false)}>
-              ✕
-            </Button>
+            <Button variant="outline" size="sm" onClick={() => setShowSave(false)}>✕</Button>
           </div>
         ) : (
           <Button
@@ -383,51 +424,133 @@ export function MaterialTab() {
         )}
       </Section>
 
-      {/* ── Apply hint ─────────────────────────────────────────────────── */}
+      {/* ── Hint ───────────────────────────────────────────────────────── */}
       <p className="text-[10px] text-muted-foreground/60 text-center pb-1 px-2">
-        Click a ball to apply · Drag to viewport to drop on model or substrate
+        Click to apply · Drag to viewport → model or substrate
       </p>
     </>
   );
 }
 
-// ── Material card (ball + label + drag) ──────────────────────────────────────
+// ── Material card (ball + label + pointer-based drag) ─────────────────────────
+//
+// Uses pointer events instead of HTML5 drag API — more reliable inside
+// WebView2/Tauri where dragstart/dragover/drop chains are flaky.
+//
+// • Short press (< 6 px movement) → click → apply immediately
+// • Hold + move > 6 px → drag mode → ghost ball follows cursor
+//   → release over 3D viewport → raycast → apply to model or substrate
 
 interface CardProps {
-  preset:      MaterialPreset;
-  active:      boolean;
-  onApply:     () => void;
-  onDragStart: () => void;
-  onDragEnd:   () => void;
+  preset:     MaterialPreset;
+  active:     boolean;
+  onActivate?: () => void;
 }
 
-function MaterialCard({ preset, active, onApply, onDragStart, onDragEnd }: CardProps) {
+function MaterialCard({ preset, active, onActivate }: CardProps) {
+  const setMaterial  = useApp((s) => s.setMaterial);
+  const setSubstrate = useApp((s) => s.setSubstrate);
+
+  const divRef   = useRef<HTMLDivElement>(null);
+  const startRef = useRef({ x: 0, y: 0 });
+  const dragRef  = useRef(false);
+  const [ghostXY, setGhostXY] = useState<{ x: number; y: number } | null>(null);
+
+  function onPointerDown(e: React.PointerEvent) {
+    // Capture pointer so we keep receiving move/up even when cursor leaves the element
+    divRef.current?.setPointerCapture(e.pointerId);
+    startRef.current = { x: e.clientX, y: e.clientY };
+    dragRef.current = false;
+  }
+
+  function onPointerMove(e: React.PointerEvent) {
+    if (!e.buttons) return;
+    const d = Math.hypot(
+      e.clientX - startRef.current.x,
+      e.clientY - startRef.current.y,
+    );
+    if (d > 6) {
+      if (!dragRef.current) {
+        dragRef.current = true;
+        draggingMaterial = { ...preset.material };
+      }
+      setGhostXY({ x: e.clientX, y: e.clientY });
+    }
+  }
+
+  function onPointerUp(e: React.PointerEvent) {
+    const wasDrag = dragRef.current;
+    dragRef.current = false;
+    clearDraggingMaterial();
+    setGhostXY(null);
+
+    if (wasDrag) {
+      // Drop — raycast into Three.js scene at release position
+      const target = sceneRef.get()?.pickObjectAt(e.clientX, e.clientY);
+      if (target === "model") {
+        setMaterial({ ...preset.material });
+      } else if (target === "substrate") {
+        setSubstrate({
+          color: preset.material.override_color
+            ? preset.material.color
+            : "#ddeeff",
+        });
+      }
+    } else {
+      // Click — apply immediately
+      setMaterial({ ...preset.material });
+      onActivate?.();
+    }
+  }
+
   return (
-    <div
-      draggable
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      className="flex flex-col items-center gap-1 cursor-pointer select-none"
-      onClick={onApply}
-    >
+    <>
       <div
-        className={cn(
-          "rounded-full p-[3px] transition-all duration-150",
-          active
-            ? "ring-2 ring-primary ring-offset-1 ring-offset-background"
-            : "ring-1 ring-transparent hover:ring-border/60",
-        )}
+        ref={divRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        className="flex flex-col items-center gap-1 select-none touch-none"
+        style={{ cursor: ghostXY ? "grabbing" : "pointer" }}
       >
-        <MaterialBall material={preset.material} size={52} />
+        <div
+          className={cn(
+            "rounded-full p-[3px] transition-all duration-150",
+            active
+              ? "ring-2 ring-primary ring-offset-1 ring-offset-background"
+              : "ring-1 ring-transparent hover:ring-border/60",
+          )}
+        >
+          <MaterialBall material={preset.material} size={52} />
+        </div>
+        <span
+          className={cn(
+            "text-[10px] font-medium leading-none text-center",
+            active ? "text-primary" : "text-muted-foreground",
+          )}
+        >
+          {preset.name}
+        </span>
       </div>
-      <span
-        className={cn(
-          "text-[10px] font-medium leading-none text-center",
-          active ? "text-primary" : "text-muted-foreground",
-        )}
-      >
-        {preset.name}
-      </span>
-    </div>
+
+      {/* Floating ghost ball that follows cursor during drag */}
+      {ghostXY && createPortal(
+        <div
+          style={{
+            position:      "fixed",
+            left:          ghostXY.x - 28,
+            top:           ghostXY.y - 28,
+            pointerEvents: "none",
+            zIndex:        9999,
+            opacity:       0.88,
+            filter:        "drop-shadow(0 6px 18px rgba(0,0,0,0.55))",
+            transform:     "scale(1.08)",
+          }}
+        >
+          <MaterialBall material={preset.material} size={56} />
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
