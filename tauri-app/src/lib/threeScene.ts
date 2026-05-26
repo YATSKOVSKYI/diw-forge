@@ -57,7 +57,9 @@ export class ThreeScene {
   private modelGroup: THREE.Group;
   private mesh:     THREE.Mesh | null = null;
   private edgeLines: THREE.LineSegments | null = null;
-  private material: THREE.MeshStandardMaterial;
+  // MeshPhysicalMaterial extends MeshStandardMaterial with clearcoat, sheen,
+  // transmission, iridescence etc. — required for realistic ceramic + glaze.
+  private material: THREE.MeshPhysicalMaterial;
   private edgeMaterial: THREE.LineBasicMaterial;
 
   // ── Glass substrate plate ──────────────────────────────────────────────────
@@ -123,15 +125,24 @@ export class ThreeScene {
     this.camera.lookAt(0, 0, 0);
 
     // ── Material (driven by setMaterial) ───────────────────────────────────
-    this.material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      metalness: 0.0,
-      roughness: 0.75,
-      envMapIntensity: 1.0,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
+    // MeshPhysicalMaterial adds clearcoat (ceramic glaze), sheen (raw clay
+    // retroreflection), transmission, iridescence on top of the standard PBR
+    // model — all driven live by the Look-tab sliders.
+    this.material = new THREE.MeshPhysicalMaterial({
+      vertexColors:      true,
+      metalness:         0.0,
+      roughness:         0.90,
+      envMapIntensity:   1.0,
+      side:              THREE.DoubleSide,
+      polygonOffset:     true,
       polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
+      polygonOffsetUnits:  1,
+      // Physical extensions — defaults mirror DEFAULT_MATERIAL in types.ts
+      clearcoat:           0.0,
+      clearcoatRoughness:  0.3,
+      sheen:               0.35,
+      sheenColor:          new THREE.Color("#c8a060"),
+      sheenRoughness:      0.6,
     });
     this.edgeMaterial = new THREE.LineBasicMaterial({
       color: DEFAULT_RENDER.cad_edge_color,
@@ -350,9 +361,22 @@ export class ThreeScene {
   }
 
   setMaterial(m: MaterialState) {
-    this.material.metalness = m.metallic;
-    this.material.roughness = Math.max(m.roughness, 0.045);
-    this.material.envMapIntensity = this.renderState.env_intensity;
+    this.material.metalness        = m.metallic;
+    this.material.roughness        = Math.max(m.roughness, 0.045);
+    this.material.envMapIntensity  = this.renderState.env_intensity;
+
+    // ── Physical PBR extensions ─────────────────────────────────────────────
+    // Clearcoat — gloss lacquer / ceramic glaze layer on top of the base surface
+    this.material.clearcoat          = m.clearcoat;
+    this.material.clearcoatRoughness = m.clearcoat_roughness;
+
+    // Sheen — retroreflective soft highlight at grazing angles (raw clay / velvet)
+    this.material.sheen              = m.sheen;
+    this.material.sheenColor.set(m.sheen_color);
+    // sheenRoughness tracks base roughness so the bloom width matches the surface;
+    // clamped slightly below 1.0 to keep a visible highlight even on rough clay.
+    this.material.sheenRoughness     = Math.min(0.92, Math.max(0.3, m.roughness));
+
     if (m.override_color) {
       this.material.color.set(m.color);
       this.material.vertexColors = false;

@@ -221,17 +221,33 @@ export const DEFAULT_BREP_FILLET: BrepFilletState = {
 export interface MaterialState {
   metallic:  number;
   roughness: number;
-  preset:    "matte" | "satin" | "gloss" | "metal" | "polish" | "custom";
+  preset:    "clay" | "glazed" | "porcelain" | "matte" | "satin" | "gloss" | "metal" | "polish" | "custom";
   override_color: boolean;
-  color:     string;  // hex
+  color:     string;   // hex
+
+  // ── MeshPhysicalMaterial PBR extensions ─────────────────────────────────
+  /** Gloss coat over the base surface (0 = none, 1 = full).
+   *  At 1.0 + low clearcoat_roughness → fired ceramic glaze. */
+  clearcoat:           number;
+  /** Roughness of the clearcoat layer itself (0 = mirror, 1 = matte). */
+  clearcoat_roughness: number;
+  /** Retroreflection at grazing angles (0 = off, 1 = full).
+   *  Creates the soft velvet highlight of raw unfired clay. */
+  sheen:               number;
+  /** Tint colour for the sheen highlight (hex). */
+  sheen_color:         string;
 }
 
 export const DEFAULT_MATERIAL: MaterialState = {
-  metallic:  0.0,
-  roughness: 0.75,
-  preset:    "matte",
-  override_color: false,
-  color:     "#c0c8d8",
+  metallic:            0.0,
+  roughness:           0.90,
+  preset:              "clay",
+  override_color:      false,
+  color:               "#c0c8d8",
+  clearcoat:           0.0,
+  clearcoat_roughness: 0.3,
+  sheen:               0.35,
+  sheen_color:         "#c8a060",
 };
 
 export interface RenderState {

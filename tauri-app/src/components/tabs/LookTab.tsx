@@ -9,12 +9,38 @@ import { sceneRef } from "@/lib/sceneRef";
 import { cn } from "@/lib/utils";
 import { type EnvironmentPreset, type MaterialState, type ShadowQuality, type SubstrateState } from "@/lib/types";
 
-const PRESETS: { key: MaterialState["preset"]; label: string; m: number; r: number; tip: string }[] = [
-  { key: "matte",  label: "Matte",  m: 0.0, r: 0.85, tip: "Painted / matte plastic" },
-  { key: "satin",  label: "Satin",  m: 0.0, r: 0.45, tip: "Semi-gloss plastic" },
-  { key: "gloss",  label: "Gloss",  m: 0.0, r: 0.12, tip: "Polished plastic" },
-  { key: "metal",  label: "Metal",  m: 1.0, r: 0.55, tip: "Brushed metal" },
-  { key: "polish", label: "Polish", m: 1.0, r: 0.08, tip: "Mirror metal" },
+interface Preset {
+  key:  MaterialState["preset"];
+  label: string;
+  /** metallic */ m:   number;
+  /** roughness */ r:  number;
+  /** clearcoat */ cc: number;
+  /** clearcoat roughness */ ccr: number;
+  /** sheen */ sh:     number;
+  /** sheen color */ shc: string;
+  tip: string;
+}
+// Four ceramic-specific presets (row 1) + four general ones (row 2).
+// All values drive MeshPhysicalMaterial directly.
+const PRESETS: Preset[] = [
+  // ── Ceramics ──────────────────────────────────────────────────────────────
+  { key: "clay",      label: "Clay",      m: 0.0, r: 0.90, cc: 0.0,  ccr: 0.30, sh: 0.35, shc: "#c8a060",
+    tip: "Raw unfired ceramic — velvety matte with a warm sheen" },
+  { key: "porcelain", label: "Porcelain", m: 0.0, r: 0.52, cc: 0.65, ccr: 0.12, sh: 0.0,  shc: "#ffffff",
+    tip: "Fine fired porcelain — smooth with a soft glaze" },
+  { key: "glazed",    label: "Glazed",    m: 0.0, r: 0.78, cc: 0.92, ccr: 0.04, sh: 0.0,  shc: "#ffffff",
+    tip: "Fired ceramic with a bright smooth glaze" },
+  { key: "matte",     label: "Matte",     m: 0.0, r: 0.85, cc: 0.0,  ccr: 0.20, sh: 0.0,  shc: "#ffffff",
+    tip: "Flat matte — painted or uncoated plastic" },
+  // ── General ───────────────────────────────────────────────────────────────
+  { key: "satin",     label: "Satin",     m: 0.0, r: 0.45, cc: 0.0,  ccr: 0.20, sh: 0.0,  shc: "#ffffff",
+    tip: "Semi-gloss plastic / coated surface" },
+  { key: "gloss",     label: "Gloss",     m: 0.0, r: 0.10, cc: 0.0,  ccr: 0.20, sh: 0.0,  shc: "#ffffff",
+    tip: "Polished high-gloss plastic" },
+  { key: "metal",     label: "Metal",     m: 1.0, r: 0.55, cc: 0.0,  ccr: 0.20, sh: 0.0,  shc: "#ffffff",
+    tip: "Brushed or anodised metal" },
+  { key: "polish",    label: "Polish",    m: 1.0, r: 0.08, cc: 0.0,  ccr: 0.20, sh: 0.0,  shc: "#ffffff",
+    tip: "Mirror-polished metal" },
 ];
 
 const ENVIRONMENTS: { key: EnvironmentPreset; label: string; tip: string }[] = [
@@ -231,7 +257,8 @@ export function LookTab() {
       </Section>
 
       <Section title="Material preset">
-        <div className="grid grid-cols-3 gap-1.5">
+        {/* 4-column grid: ceramics (row 1) + general (row 2) */}
+        <div className="grid grid-cols-4 gap-1.5">
           {PRESETS.map((p) => {
             const active = mat.preset === p.key;
             return (
@@ -239,10 +266,17 @@ export function LookTab() {
                 key={p.key}
                 type="button"
                 title={p.tip}
-                onClick={() => setMaterial({ preset: p.key, metallic: p.m, roughness: p.r })}
+                onClick={() => setMaterial({
+                  preset:              p.key,
+                  metallic:            p.m,
+                  roughness:           p.r,
+                  clearcoat:           p.cc,
+                  clearcoat_roughness: p.ccr,
+                  sheen:               p.sh,
+                  sheen_color:         p.shc,
+                })}
                 className={cn(
-                  "h-10 rounded-lg text-[12px] font-medium transition-all",
-                  "border",
+                  "h-9 rounded-lg text-[11px] font-medium transition-all border",
                   active
                     ? "bg-primary text-primary-foreground border-primary shadow-sm"
                     : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40"
@@ -252,6 +286,11 @@ export function LookTab() {
               </button>
             );
           })}
+        </div>
+        {/* Row labels so users know which row is which */}
+        <div className="flex justify-between text-[10px] text-muted-foreground/60 px-0.5 -mt-0.5">
+          <span>← ceramic</span>
+          <span>general →</span>
         </div>
       </Section>
 
@@ -271,6 +310,45 @@ export function LookTab() {
           onChange={(v) => setMaterial({ metallic: v, preset: "custom" })}
         />
 
+        {/* ── Clearcoat ── gloss lacquer / ceramic glaze ───────────────────── */}
+        <Slider
+          label="Clearcoat"
+          value={mat.clearcoat}
+          min={0} max={1} step={0.01}
+          digits={2}
+          onChange={(v) => setMaterial({ clearcoat: v, preset: "custom" })}
+        />
+        {mat.clearcoat > 0.01 && (
+          <Slider
+            label="Clearcoat roughness"
+            value={mat.clearcoat_roughness}
+            min={0} max={1} step={0.01}
+            digits={2}
+            onChange={(v) => setMaterial({ clearcoat_roughness: v, preset: "custom" })}
+          />
+        )}
+
+        {/* ── Sheen ── retroreflective velvet bloom for raw clay ────────────── */}
+        <Slider
+          label="Sheen"
+          value={mat.sheen}
+          min={0} max={1} step={0.01}
+          digits={2}
+          onChange={(v) => setMaterial({ sheen: v, preset: "custom" })}
+        />
+        {mat.sheen > 0.01 && (
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11px] text-muted-foreground">Sheen color</span>
+            <input
+              type="color"
+              value={mat.sheen_color}
+              onChange={(e) => setMaterial({ sheen_color: e.target.value })}
+              className="w-8 h-8 rounded-md border border-border bg-transparent cursor-pointer"
+            />
+          </div>
+        )}
+
+        {/* ── Color override ────────────────────────────────────────────────── */}
         <div className="flex items-center gap-3 pt-1">
           <label className="flex items-center gap-2 cursor-pointer">
             <input
