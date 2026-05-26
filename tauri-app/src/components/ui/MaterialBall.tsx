@@ -14,14 +14,15 @@ import type { MaterialState } from "@/lib/types";
 import { materialBallRenderer } from "@/lib/materialBallRenderer";
 
 interface Props {
-  material:  MaterialState;
-  size?:     number;
-  className?: string;
+  material:         MaterialState;
+  size?:            number;
+  className?:       string;
+  /** Increment to force a re-render, e.g. after a custom texture loads. */
+  customTexVersion?: number;
 }
 
-export function MaterialBall({ material, size = 56, className }: Props) {
+export function MaterialBall({ material, size = 56, className, customTexVersion }: Props) {
   const [dataUrl, setDataUrl] = useState<string>("");
-  // Stable identity key so rapid slider changes don't pile up rAF callbacks
   const rafRef = useRef<number>(0);
 
   useEffect(() => {
@@ -45,6 +46,7 @@ export function MaterialBall({ material, size = 56, className }: Props) {
     material.texture_scale,
     material.texture_strength,
     material.texture_invert,
+    customTexVersion,
   ]);
 
   if (!dataUrl) {

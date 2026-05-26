@@ -49,7 +49,8 @@ class MaterialBallRendererClass {
   private sphere!:    THREE.Mesh;
   private pbr!:       THREE.MeshPhysicalMaterial;
   private ready = false;
-  private texCache = new Map<TexKey, THREE.CanvasTexture>();
+  private texCache  = new Map<TexKey, THREE.CanvasTexture>();
+  private customTex: THREE.Texture | null = null;
 
   // ── Lazy initialisation ──────────────────────────────────────────────────
   private init() {
@@ -115,6 +116,21 @@ class MaterialBallRendererClass {
 
   // ── Public API ───────────────────────────────────────────────────────────────
 
+  /**
+   * Load a custom height-map texture (data-URL) for use when mat.texture === "custom".
+   * Async — calls onReady() once the texture is uploaded to GPU.
+   */
+  setCustomTexture(dataUrl: string, onReady: () => void): void {
+    this.init();
+    const loader = new THREE.TextureLoader();
+    loader.load(dataUrl, (tex) => {
+      this.customTex?.dispose();
+      this.customTex = tex;
+      this.customTex.wrapS = this.customTex.wrapT = THREE.RepeatWrapping;
+      onReady();
+    });
+  }
+
   /** Render the given MaterialState to a PNG data-URL. Synchronous. */
   render(mat: MaterialState): string {
     this.init();
@@ -136,8 +152,13 @@ class MaterialBallRendererClass {
     m.sheenRoughness     = 0.5;
     m.envMapIntensity    = 1.0;
 
-    // Procedural texture maps
-    if (mat.texture !== "none") {
+    // Procedural / custom texture maps
+    if (mat.texture === "custom") {
+      const tex = this.customTex;
+      m.roughnessMap = tex;
+      m.bumpMap      = tex;
+      m.bumpScale    = tex ? Math.min(mat.texture_strength * 0.45, 0.8) : 0;
+    } else if (mat.texture !== "none") {
       const key = this.texKey(mat);
       if (!this.texCache.has(key)) {
         this.texCache.set(key, this.buildTexture(mat));
@@ -145,7 +166,7 @@ class MaterialBallRendererClass {
       const tex = this.texCache.get(key)!;
       m.roughnessMap = tex;
       m.bumpMap      = tex;
-      m.bumpScale    = Math.min(mat.texture_strength * 0.12, 0.4);
+      m.bumpScale    = Math.min(mat.texture_strength * 0.45, 0.8);
     } else {
       m.roughnessMap = null;
       m.bumpMap      = null;
@@ -160,7 +181,8 @@ class MaterialBallRendererClass {
   // ── Texture key & builder ────────────────────────────────────────────────────
 
   private texKey(mat: MaterialState): TexKey {
-    return `${mat.texture}_${mat.texture_scale.toFixed(2)}_${mat.texture_strength.toFixed(2)}_${mat.texture_invert ? 1 : 0}`;
+    // Scale is intentionally excluded — preview always uses sc=1.0 for visibility.
+    return `${mat.texture}_${mat.texture_strength.toFixed(2)}_${mat.texture_invert ? 1 : 0}`;
   }
 
   private buildTexture(mat: MaterialState): THREE.CanvasTexture {
@@ -170,7 +192,9 @@ class MaterialBallRendererClass {
     const ctx = c.getContext("2d")!;
     const img = ctx.createImageData(RES, RES);
 
-    const sc  = mat.texture_scale   > 0 ? mat.texture_scale   : 1;
+    // Use sc=1.0 for previews so every pattern stays visible at small ball sizes
+    // regardless of the user's texture_scale setting in the viewport.
+    const sc  = 1.0;
     const inv = mat.texture_invert;
 
     for (let y = 0; y < RES; y++) {
@@ -234,21 +258,21 @@ class MaterialBallRendererClass {
 
       // ── Diagonal wave (thrown-pottery rings)
       case "ripple":
-        return (Math.sin((u + v) * 22 + Math.sin(u * 8) * 0.3) + 1) * 0.5;
+        return (Math.sin((u + v) * 10 + Math.sin(u * 4) * 0.3) + 1) * 0.5;
 
       // ── Fine parallel scratches
       case "scratches":
-        return Math.abs(Math.fround(u * 120) % 1.0) < 0.06 ? 0.08 : 0.88;
+        return Math.abs(Math.fround(u * 15) % 1.0) < 0.15 ? 0.05 : 0.95;
 
       // ── Lathe-mark ridges
       case "brushed":
-        return (Math.sin(v * 72 + Math.sin(v * 13) * 0.4) + 1) * 0.5;
+        return (Math.sin(v * 28 + Math.sin(v * 7) * 0.4) + 1) * 0.5;
 
       // ── Woven textile impression
       case "fabric": {
-        const s = (Math.sin(u * 52) + 1) * 0.5;
-        const t = (Math.sin(v * 52) + 1) * 0.5;
-        return s * 0.45 + t * 0.45 + this.hash(Math.floor(u * 26), Math.floor(v * 26)) * 0.10;
+        const s = (Math.sin(u * 20) + 1) * 0.5;
+        const t = (Math.sin(v * 20) + 1) * 0.5;
+        return s * 0.45 + t * 0.45 + this.hash(Math.floor(u * 10), Math.floor(v * 10)) * 0.10;
       }
 
       default:

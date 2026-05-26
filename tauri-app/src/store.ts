@@ -87,6 +87,7 @@ interface AppState {
   // User-saved material presets (built-ins live in MaterialTab constants)
   userPresets:      MaterialPreset[];
   addUserPreset:    (name: string, material: MaterialState) => void;
+  updateUserPreset: (id: string, material: MaterialState) => void;
   deleteUserPreset: (id: string) => void;
 }
 
@@ -184,6 +185,11 @@ export const useApp = create<AppState>((set) => ({
       ...s.userPresets,
       { id: `user-${Date.now()}`, name, isBuiltIn: false, material },
     ],
+  })),
+  updateUserPreset: (id, material) => set((s) => ({
+    userPresets: s.userPresets.map((p) =>
+      p.id === id ? { ...p, material } : p
+    ),
   })),
   deleteUserPreset: (id) => set((s) => ({
     userPresets: s.userPresets.filter((p) => p.id !== id),
