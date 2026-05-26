@@ -50,11 +50,21 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden text-foreground">
       <TopBar />
-      <div className="flex-1 flex min-h-0">
-        <ActivityBar />
-        <Inspector />
+
+      {/*
+       * Viewport fills the full area absolutely so the Three.js canvas extends
+       * UNDER the floating panels.  This is what makes backdrop-filter actually
+       * blur real content — the 3D grid and scene are the glass backdrop.
+       */}
+      <div className="flex-1 min-h-0 relative">
         <Viewport />
+        {/* Panels float over the canvas — backdrop-filter blurs the 3D scene */}
+        <div className="absolute inset-y-0 left-0 flex z-20 pointer-events-auto">
+          <ActivityBar />
+          <Inspector />
+        </div>
       </div>
+
       <StatusBar />
     </div>
   );

@@ -5,6 +5,7 @@ import { FileText, Move3d } from "lucide-react";
 import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
 import { SimBar } from "@/components/SimBar";
+import { OrientationGizmo } from "@/components/OrientationGizmo";
 import {
   sectionVisibilityMask, type MeshData,
 } from "@/lib/types";
@@ -19,8 +20,11 @@ import { cn } from "@/lib/utils";
  * grid toggle, theme change) into it — no re-renders touch WebGL state.
  */
 export function Viewport() {
-  const canvasRef  = useRef<HTMLCanvasElement>(null);
-  const localScene = useRef<ThreeScene | null>(null);
+  const canvasRef    = useRef<HTMLCanvasElement>(null);
+  const localScene   = useRef<ThreeScene | null>(null);
+  // DOM refs for the 6 axis balls — populated by <OrientationGizmo> before
+  // the mount effect runs (React commits children before parent effects).
+  const gizmoRefs = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
 
   const parsed     = useApp((s) => s.parsed);
   const tube       = useApp((s) => s.tube);
@@ -58,6 +62,8 @@ export function Viewport() {
     if (!canvasRef.current) return;
     const scene = new ThreeScene(theme);
     scene.setStatsCallback(setStats);
+    // Pass orientation-gizmo DOM refs — React commits them before this effect runs.
+    scene.setGizmoRefs(gizmoRefs.current);
     scene.attach(canvasRef.current);
     localScene.current = scene;
     sceneRef.set(scene);            // expose to top-bar buttons
@@ -206,7 +212,7 @@ export function Viewport() {
   }, [setSim]);
 
   return (
-    <div className="relative flex-1 h-full bg-background overflow-hidden">
+    <div className="absolute inset-0 bg-background overflow-hidden">
       {/* Faint dotted-pattern backdrop */}
       <div
         className={cn(
@@ -222,34 +228,41 @@ export function Viewport() {
         className="absolute inset-0 w-full h-full"
       />
 
-      {/* Empty-state hint */}
+      {/* Empty-state hint — flex-centred in the viewport area (not the full window) */}
       {!fileName && (
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-          className={cn(
-            "absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2",
-            "flex flex-col items-center gap-3",
-            "px-8 py-6 rounded-2xl",
-            "glass shadow-2xl shadow-black/20",
-            "max-w-[420px] text-center pointer-events-none",
-          )}
-        >
-          <div className="w-12 h-12 rounded-xl bg-primary/15 flex items-center justify-center">
-            <FileText className="w-6 h-6 text-primary" />
-          </div>
-          <h3 className="text-base font-semibold">Open a G-code file</h3>
-          <p className="text-[12px] text-muted-foreground">
-            or use the <span className="text-foreground/80 font-medium">Build</span>{" "}
-            tab to generate a scaffold
-          </p>
-          <div className="flex items-center gap-1.5 mt-1 text-[11px] text-muted-foreground">
-            <Move3d className="w-3.5 h-3.5" />
-            <span>Left drag orbits  ·  Middle pans  ·  Scroll zooms</span>
-          </div>
-        </motion.div>
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+            className={cn(
+              "flex flex-col items-center gap-3",
+              "px-8 py-6 rounded-2xl",
+              "glass shadow-2xl shadow-black/20",
+              "max-w-[420px] text-center",
+            )}
+          >
+            <div className="w-12 h-12 rounded-xl bg-primary/15 flex items-center justify-center">
+              <FileText className="w-6 h-6 text-primary" />
+            </div>
+            <h3 className="text-base font-semibold">Open a G-code file</h3>
+            <p className="text-[12px] text-muted-foreground">
+              or use the <span className="text-foreground/80 font-medium">Build</span>{" "}
+              tab to generate a scaffold
+            </p>
+            <div className="flex items-center gap-1.5 mt-1 text-[11px] text-muted-foreground">
+              <Move3d className="w-3.5 h-3.5" />
+              <span>Left drag orbits  ·  Middle pans  ·  Scroll zooms</span>
+            </div>
+          </motion.div>
+        </div>
       )}
+
+      {/* Orientation gizmo — bottom-left, DOM-driven, zero re-renders */}
+      <OrientationGizmo
+        refsRef={gizmoRefs}
+        onSnapTo={(id) => localScene.current?.snapToAxis(id)}
+      />
 
       {/* Simulation playback bar — slides in when sim mode is active */}
       <SimBar

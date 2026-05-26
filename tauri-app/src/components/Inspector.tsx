@@ -1,7 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useApp } from "@/store";
 import { type Tab } from "@/lib/types";
-import { cn } from "@/lib/utils";
 import { FileTab }     from "@/components/tabs/FileTab";
 import { LookTab }     from "@/components/tabs/LookTab";
 import { ModelTab }    from "@/components/tabs/ModelTab";
@@ -25,15 +24,18 @@ export function Inspector() {
   const meta = TITLES[tab];
 
   return (
-    <div
-      className={cn(
-        "w-[320px] h-full flex flex-col",
-        "border-r border-border/50 bg-card/30 backdrop-blur-xl"
-      )}
-    >
-      <div className="px-4 pt-4 pb-3 border-b border-border/40">
-        <h2 className="text-[15px] font-semibold tracking-tight">{meta.title}</h2>
-        <p className="text-[11px] text-muted-foreground mt-0.5">{meta.sub}</p>
+    <div className="w-[320px] h-full flex flex-col glass-panel">
+      {/* Panel header — slightly elevated title area with atmospheric divider */}
+      <div
+        className="px-4 pt-[18px] pb-3.5 flex-shrink-0"
+        style={{ borderBottom: "1px solid var(--glass-divider)" }}
+      >
+        <h2 className="text-[14px] font-semibold tracking-tight leading-none">
+          {meta.title}
+        </h2>
+        <p className="text-[11px] text-muted-foreground mt-[7px] leading-snug">
+          {meta.sub}
+        </p>
       </div>
 
       <div className="flex-1 overflow-y-auto px-3 py-3">

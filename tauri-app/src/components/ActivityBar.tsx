@@ -30,13 +30,7 @@ export function ActivityBar() {
   const toggleTheme = useApp((s) => s.toggleTheme);
 
   return (
-    <div
-      className={cn(
-        "w-[60px] h-full flex flex-col items-stretch py-2 gap-1",
-        "border-r border-border/50",
-        "bg-card/30 backdrop-blur-xl",
-      )}
-    >
+    <div className="w-[60px] h-full flex flex-col items-stretch py-2 gap-1 glass-panel">
       {TABS.map((t) => (
         <ActivityItem
           key={t.key}
