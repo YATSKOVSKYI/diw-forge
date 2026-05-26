@@ -497,6 +497,41 @@ export function LookTab() {
               digits={2}
               onChange={(v) => setMaterial({ texture_strength: v })}
             />
+
+            {/* Convex / Concave direction toggle */}
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-muted-foreground">Direction</span>
+              <div className="flex gap-1 ml-auto">
+                {([false, true] as const).map((inv) => {
+                  const active = mat.texture_invert === inv;
+                  return (
+                    <button
+                      key={String(inv)}
+                      type="button"
+                      title={inv ? "Invert normals — bumps become recessed dips" : "Default — bumps are raised"}
+                      onClick={() => setMaterial({ texture_invert: inv })}
+                      className={cn(
+                        "px-2.5 h-7 rounded-md text-[11px] font-medium border transition-all",
+                        active
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+                      )}
+                    >
+                      {inv ? "Concave" : "Convex"}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <Slider
+              label="Rotation"
+              unit="°"
+              value={mat.texture_rotation}
+              min={0} max={360} step={5}
+              digits={0}
+              onChange={(v) => setMaterial({ texture_rotation: v })}
+            />
           </>
         )}
       </Section>
@@ -637,6 +672,41 @@ export function LookTab() {
                   min={0} max={2} step={0.05}
                   digits={2}
                   onChange={(v) => setSubstrate({ texture_strength: v })}
+                />
+
+                {/* Convex / Concave direction toggle */}
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-muted-foreground">Direction</span>
+                  <div className="flex gap-1 ml-auto">
+                    {([false, true] as const).map((inv) => {
+                      const active = substrate.texture_invert === inv;
+                      return (
+                        <button
+                          key={String(inv)}
+                          type="button"
+                          title={inv ? "Invert normals — bumps become recessed dips" : "Default — bumps are raised"}
+                          onClick={() => setSubstrate({ texture_invert: inv })}
+                          className={cn(
+                            "px-2.5 h-7 rounded-md text-[11px] font-medium border transition-all",
+                            active
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+                          )}
+                        >
+                          {inv ? "Concave" : "Convex"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <Slider
+                  label="Rotation"
+                  unit="°"
+                  value={substrate.texture_rotation}
+                  min={0} max={360} step={5}
+                  digits={0}
+                  onChange={(v) => setSubstrate({ texture_rotation: v })}
                 />
               </>
             )}

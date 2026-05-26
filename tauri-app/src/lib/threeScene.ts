@@ -627,9 +627,11 @@ export class ThreeScene {
   // perfectly continuous.
   //
   // The canvas is baked once per texture type (256 × 256 @ BAKE_STR).
-  // Real-time controls:
-  //   texture_scale    → texture.repeat = 1/scale   (no GPU re-upload)
-  //   texture_strength → material.normalScale        (no GPU re-upload)
+  // Real-time controls (all in-place — no canvas re-bake):
+  //   texture_scale    → texture.repeat    = 1/scale
+  //   texture_strength → material.normalScale (magnitude)
+  //   texture_invert   → sign of normalScale  (+1 convex / −1 concave)
+  //   texture_rotation → texture.rotation  (radians, centre-pivot)
   //
   private applyNormalMap(m: MaterialState) {
     if (m.texture === "none") {
@@ -660,10 +662,7 @@ export class ThreeScene {
         this.material.needsUpdate = true;
         this.normalMapType = "custom";
       }
-      const rep = 1.0 / Math.max(0.01, m.texture_scale);
-      tex.repeat.set(rep, rep);
-      const s = Math.max(0, m.texture_strength);
-      this.material.normalScale.set(s, s);
+      this.applyTexParams(tex, m);
       return;
     }
 
@@ -686,13 +685,45 @@ export class ThreeScene {
       this.material.needsUpdate = true;
     }
 
-    // Scale: UVs are in mm, so repeat = 1/scale tiles the map every `scale` mm.
-    const rep = 1.0 / Math.max(0.01, m.texture_scale);
-    this.normalMap!.repeat.set(rep, rep);
+    this.applyTexParams(this.normalMap!, m);
+  }
 
-    // Strength: Three.js multiplies the XY normal components by normalScale.
-    const s = Math.max(0, m.texture_strength);
+  /** Apply repeat, rotation, and normalScale to a texture / material pair.
+   *  All operations are in-place — no GPU re-upload. */
+  private applyTexParams(
+    tex:  THREE.Texture,
+    m:    { texture_scale: number; texture_strength: number;
+            texture_invert: boolean; texture_rotation: number },
+  ) {
+    // Repeat: UVs are in mm → 1/scale tiles per mm.
+    const rep = 1.0 / Math.max(0.01, m.texture_scale);
+    tex.repeat.set(rep, rep);
+
+    // Rotation around UV centre (avoids corner-pinching artefacts).
+    tex.rotation = ((m.texture_rotation ?? 0) * Math.PI) / 180;
+    tex.center.set(0.5, 0.5);
+    tex.needsUpdate = true;
+
+    // Strength × sign for convex (+) / concave (−).
+    const sign = (m.texture_invert ?? false) ? -1 : 1;
+    const s    = sign * Math.max(0, m.texture_strength);
     this.material.normalScale.set(s, s);
+  }
+
+  /** Same as applyTexParams but writes normalScale onto the substrate material. */
+  private applySubstrateTexParams(
+    tex: THREE.Texture,
+    s:   { texture_scale: number; texture_strength: number;
+           texture_invert: boolean; texture_rotation: number },
+  ) {
+    const rep = 1.0 / Math.max(0.01, s.texture_scale);
+    tex.repeat.set(rep, rep);
+    tex.rotation = ((s.texture_rotation ?? 0) * Math.PI) / 180;
+    tex.center.set(0.5, 0.5);
+    tex.needsUpdate = true;
+    const sign = (s.texture_invert ?? false) ? -1 : 1;
+    const ns   = sign * Math.max(0, s.texture_strength);
+    this.substrateMat!.normalScale.set(ns, ns);
   }
 
   // Returns a 256 × 256 HTMLCanvasElement encoding tangent-space normals
@@ -1166,8 +1197,8 @@ export class ThreeScene {
     }
 
     // ── Surface texture normal map ────────────────────────────────────────────
-    // Re-generate the canvas only when the texture type changes; repeat and
-    // normalScale are updated in-place on every setSubstrate call.
+    // Re-generate the canvas only when the texture type changes; scale, strength,
+    // invert (sign), and rotation are all updated in-place via applySubstrateTexParams.
     if (s.texture === "custom") {
       // Custom image height-map: use pre-built customSubstrateNormalMap.
       const tex = this.customSubstrateNormalMap;
@@ -1178,10 +1209,8 @@ export class ThreeScene {
           this.substrateNormalMap = null;
           this.substrateNormalMapType = "custom";
         }
-        const rep = 1.0 / Math.max(0.01, s.texture_scale);
-        tex.repeat.set(rep, rep);
+        this.applySubstrateTexParams(tex, s);
         this.substrateMat.normalMap = tex;
-        this.substrateMat.normalScale.set(s.texture_strength, s.texture_strength);
         this.substrateMat.needsUpdate = true;
       }
       // (if no image loaded yet, just skip — no normal map applied)
@@ -1198,11 +1227,8 @@ export class ThreeScene {
         this.substrateNormalMap.magFilter       = THREE.LinearFilter;
         this.substrateNormalMapType = s.texture;
       }
-      // UVs are in mm — 1/scale gives one tile per `scale` mm.
-      const rep = 1.0 / Math.max(0.01, s.texture_scale);
-      this.substrateNormalMap!.repeat.set(rep, rep);
+      this.applySubstrateTexParams(this.substrateNormalMap!, s);
       this.substrateMat.normalMap = this.substrateNormalMap;
-      this.substrateMat.normalScale.set(s.texture_strength, s.texture_strength);
       this.substrateMat.needsUpdate = true;
     } else {
       // texture === "none" — release the cached procedural texture but keep
@@ -1274,6 +1300,18 @@ export class ThreeScene {
 
   private simNozzleGroup:     THREE.Group    | null = null;
   private simNozzleMaterials: THREE.Material[]       = [];
+
+  // Live bead: a single Mesh updated every frame to span from the current
+  // segment's start to the interpolated nozzle-base position.  Fills the
+  // visual gap between the revealed InstancedMesh beads and the moving elbow
+  // so the extrusion looks continuous instead of snapping at boundaries.
+  private simLiveBead:    THREE.Mesh | null = null;
+  private simLiveBeadMat: THREE.MeshStandardMaterial | null = null;
+  // Z-squash factor cached from setSimSegments for per-frame live bead scaling.
+  private simZSquash = 1.0;
+  // Scratch objects — allocated once, reused every animation frame.
+  private readonly _liveBDir  = new THREE.Vector3();
+  private readonly _liveYAxis = new THREE.Vector3(0, 1, 0);
 
   // ── Ceramic syringe extruder builder ─────────────────────────────────────
   //
@@ -1722,6 +1760,26 @@ export class ThreeScene {
 
       this.scene.add(this.simExtrudeMesh);
       this.scene.add(this.simCapMesh);
+
+      // ── Live bead mesh — single cylinder updated every frame ──────────────
+      // Spans from the start of the current segment to the interpolated tip
+      // position, making the currently-depositing bead visible while the
+      // nozzle moves smoothly.  Uses the same geometry params as the instance.
+      this.simZSquash = zSquash;
+
+      const liveGeom = new THREE.CylinderGeometry(beadR, beadR, 1.0, 64, 1, true);
+      this.simLiveBeadMat = new THREE.MeshStandardMaterial({
+        color:           0xffffff,
+        roughness:       Math.max(params.material.roughness, 0.045),
+        metalness:       params.material.metallic,
+        envMapIntensity: envInt,
+      });
+      this.simLiveBead = new THREE.Mesh(liveGeom, this.simLiveBeadMat);
+      this.simLiveBead.frustumCulled = false;
+      this.simLiveBead.castShadow    = true;
+      this.simLiveBead.receiveShadow = true;
+      this.simLiveBead.visible       = false;
+      this.scene.add(this.simLiveBead);
     }
 
     // ── Syringe extruder assembly ──────────────────────────────────────────
@@ -1773,32 +1831,43 @@ export class ThreeScene {
         const off1 = segIdx * 6 + 3; // end   of segment
         const pos  = this.simAllPositions;
 
-        // ── Compute travel direction (XY) ─────────────────────────────────
-        const dx   = pos[off1]     - pos[off0];
-        const dy   = pos[off1 + 1] - pos[off0 + 1];
-        const dLen = Math.sqrt(dx * dx + dy * dy);
+        // ── Compute segment direction ──────────────────────────────────────
+        const dx      = pos[off1]     - pos[off0];
+        const dy      = pos[off1 + 1] - pos[off0 + 1];
+        const dz      = pos[off1 + 2] - pos[off0 + 2];
+        const dLen    = Math.sqrt(dx * dx + dy * dy);          // XY for elbow orient
+        const segLen3D = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+        // ── Interpolation fraction within this segment ─────────────────────
+        // cumDist[segIdx] = total distance at END of segIdx.
+        // cumDist[segIdx-1] (or 0) = total distance at START of segIdx.
+        // t ∈ [0,1] moves the nozzle smoothly from start to end of the segment.
+        const prevDist = segIdx > 0 ? cumDist[segIdx - 1] : 0;
+        const segDist  = cumDist[segIdx] - prevDist;
+        const t        = segDist > 1e-6
+          ? Math.min(1.0, (distanceMm - prevDist) / segDist)
+          : 1.0;
+
+        // Smoothly interpolated base position of the nozzle tip
+        const baseX = pos[off0]     + dx * t;
+        const baseY = pos[off0 + 1] + dy * t;
+        const baseZ = pos[off0 + 2] + dz * t;
 
         // Lift the nozzle so the elbow's horizontal exit aligns with the bead
         // centre-line.  bendR (= filamentDiameter/2 × 1.4) is the local-Z offset
         // from nozzle origin to the elbow end-point, so nozzle_Z = bead_Z + bendR.
         const nozzleLift = this.simNozzleLift;
+        const stubLen    = nozzleLift;   // same as bendR
 
-        // Anchor the stub end to pos[off0] — the front of the last VISIBLE bead
-        // — so there is never a gap between the green tube and the nozzle elbow.
-        //
-        // stubLen = bendR = nozzleLift (all proportional to filament diameter).
-        // Nozzle XY = pos[off0] + stubLen × forward_dir
-        //   → stub end = nozzle_XY − stubLen × forward = pos[off0] ✓
-        //
-        // Z uses pos[off0] layer height (constant within a layer) + the lift.
-        const stubLen = nozzleLift;          // same as bendR
-        const fwdX    = dLen > 1e-6 ? (dx / dLen) * stubLen : 0;
-        const fwdY    = dLen > 1e-6 ? (dy / dLen) * stubLen : 0;
+        // Offset the nozzle origin forward so the stub end lands exactly at
+        // the current interpolated bead tip with zero gap.
+        const fwdX = dLen > 1e-6 ? (dx / dLen) * stubLen : 0;
+        const fwdY = dLen > 1e-6 ? (dy / dLen) * stubLen : 0;
 
         this.simNozzleGroup.position.set(
-          pos[off0]     + fwdX,
-          pos[off0 + 1] + fwdY,
-          pos[off0 + 2] + nozzleLift,
+          baseX + fwdX,
+          baseY + fwdY,
+          baseZ + nozzleLift,
         );
 
         // ── Rotate extrusion elbow to trail behind the nozzle ─────────────
@@ -1820,8 +1889,56 @@ export class ThreeScene {
           extrusionMat.color.set(hex);
         }
 
+        // ── Live bead: span from segment start → current interpolated tip ──
+        // Fills the visual gap between the last revealed InstancedMesh bead
+        // and the moving nozzle elbow exit so the extrusion looks continuous.
+        if (this.simLiveBead && this.simLiveBeadMat && this.simSegments) {
+          const seg = this.simSegments[segIdx];
+          if (seg.is_extrusion) {
+            const liveLen = segLen3D * t;
+            if (liveLen > 0.001) {
+              // Mid-point of the live bead cylinder
+              const midX = pos[off0]     + dx * t * 0.5;
+              const midY = pos[off0 + 1] + dy * t * 0.5;
+              const midZ = pos[off0 + 2] + dz * t * 0.5;
+
+              // Unit direction of the full segment (not the live sub-length)
+              this._liveBDir.set(
+                segLen3D > 1e-6 ? dx / segLen3D : 0,
+                segLen3D > 1e-6 ? dy / segLen3D : 0,
+                segLen3D > 1e-6 ? dz / segLen3D : 1,
+              );
+
+              this.simLiveBead.position.set(midX, midY, midZ);
+              // Y = length (×1.10 matches the slight overlap used on instances)
+              // Z = zSquash so the bead height matches the layer spacing
+              this.simLiveBead.scale.set(1, liveLen * 1.10, this.simZSquash);
+              this.simLiveBead.quaternion.setFromUnitVectors(
+                this._liveYAxis,
+                this._liveBDir,
+              );
+
+              // Colour: match current section / material override
+              const liveHex = this.simMaterialState
+                ? (this.simMaterialState.override_color
+                    ? this.simMaterialState.color
+                    : (SECTION_COLOR[seg.section] ?? "#cccccc"))
+                : "#cccccc";
+              this.simLiveBeadMat.color.set(liveHex);
+
+              this.simLiveBead.visible = true;
+            } else {
+              this.simLiveBead.visible = false;
+            }
+          } else {
+            // Travel move — no bead being deposited
+            this.simLiveBead.visible = false;
+          }
+        }
+
         this.simNozzleGroup.visible = true;
       } else {
+        if (this.simLiveBead) this.simLiveBead.visible = false;
         this.simNozzleGroup.visible = false;
       }
     }
@@ -1866,6 +1983,16 @@ export class ThreeScene {
         extrusionMat.needsUpdate     = true;
       }
     }
+
+    // ── Live bead material (growing cylinder under the nozzle) ──────────────
+    if (this.simLiveBeadMat) {
+      this.simLiveBeadMat.roughness       = beadMat.roughness;
+      this.simLiveBeadMat.metalness       = beadMat.metalness;
+      this.simLiveBeadMat.envMapIntensity = envInt;
+      this.simLiveBeadMat.needsUpdate     = true;
+      // Per-frame colour is set in setSimProgress; only surface props needed here.
+    }
+
     this.simMaterialState = mat;
 
     // ── Per-instance colours ───────────────────────────────────────────────
@@ -1908,6 +2035,14 @@ export class ThreeScene {
       this.simExtrudeMesh = null;
     }
 
+    if (this.simLiveBead) {
+      this.scene.remove(this.simLiveBead);
+      this.simLiveBead.geometry.dispose();
+      (this.simLiveBead.material as THREE.Material).dispose();
+      this.simLiveBead    = null;
+      this.simLiveBeadMat = null;
+    }
+
     if (this.simNozzleGroup) {
       this.scene.remove(this.simNozzleGroup);
       this.simNozzleGroup.traverse((obj) => {
@@ -1926,6 +2061,7 @@ export class ThreeScene {
     this.simSegments       = null;
     this.simMaterialState  = null;
     this.simNozzleLift     = 0;
+    this.simZSquash        = 1.0;
 
     // Restore floor/shadow frustum to defaults; setMesh will re-establish
     // proper bounds as soon as the tube mesh is rebuilt after sim exit.
