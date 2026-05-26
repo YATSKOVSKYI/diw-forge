@@ -220,7 +220,15 @@ export const DEFAULT_BREP_FILLET: BrepFilletState = {
 
 // Surface texture types for the procedural normal-map generator.
 export type MaterialTexture =
-  | "none" | "rough" | "ripple" | "scratches" | "brushed" | "fabric";
+  | "none"
+  | "rough"       // multi-octave sine noise
+  | "noise"       // tileable fractal value noise (organic bumps)
+  | "cells"       // Voronoi cellular noise (cracked / mosaic)
+  | "ripple"      // diagonal wave
+  | "scratches"   // sharp parallel lines
+  | "brushed"     // smooth parallel ridges
+  | "fabric"      // woven grid impression
+  | "custom";     // user-supplied image converted to height → normal map
 
 export interface MaterialState {
   metallic:  number;
