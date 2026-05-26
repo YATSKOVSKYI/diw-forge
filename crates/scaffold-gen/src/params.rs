@@ -53,6 +53,12 @@ pub struct PShapeScaffoldParams {
     /// the round sweep caps protrude flush with the scaffold's outer face
     /// instead of being recessed by half a filament radius.
     pub extend_leg_ends: bool,
+
+    /// Number of skirt loops printed around the scaffold perimeter before
+    /// the first layer.  0 = no skirt (default).
+    pub skirt_loops: u32,
+    /// Gap between the scaffold boundary and the innermost skirt loop, mm.
+    pub skirt_gap: f32,
 }
 
 impl Default for PShapeScaffoldParams {
@@ -72,6 +78,8 @@ impl Default for PShapeScaffoldParams {
             alternate_path_direction: false,
             fit_to_structure: true,
             extend_leg_ends:  false,
+            skirt_loops: 0,
+            skirt_gap:   2.0,
         }
     }
 }
@@ -136,6 +144,7 @@ impl PShapeScaffoldParams {
         pos("u_shape_length",    self.u_shape_length)?;
         nonneg("edge_offset",    self.edge_offset)?;
         nonneg("corner_radius",  self.corner_radius)?;
+        nonneg("skirt_gap",      self.skirt_gap)?;
 
         if self.layer_count == 0 {
             return Err(ScaffoldError::NoLayers);

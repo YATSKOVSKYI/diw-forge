@@ -172,8 +172,23 @@ pub fn generate_p_shape_scaffold(
     p: &PShapeScaffoldParams,
 ) -> Result<ParseResult, ScaffoldError> {
     p.validate()?;
-    let paths    = build_p_shape_toolpaths(p);
-    let segments = polylines_to_segments(&paths);
+    let paths = build_p_shape_toolpaths(p);
+
+    let mut segments = Vec::new();
+
+    // Skirt — printed before the first scaffold layer.
+    let initial_pos = if p.skirt_loops > 0 {
+        let (skirt_segs, end) = build_skirt_segments(p);
+        segments.extend(skirt_segs);
+        Some(end)
+    } else {
+        None
+    };
+
+    // Scaffold layers with inter-layer travel moves and optimal-start choice.
+    let scaffold_segs = polylines_to_segments(&paths, initial_pos);
+    segments.extend(scaffold_segs);
+
     let (bmin, bmax) = compute_bounds(&segments);
     let center = [
         (bmin[0] + bmax[0]) * 0.5,
@@ -502,22 +517,63 @@ fn round_corners(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
     out
 }
 
-fn polylines_to_segments(paths: &[Toolpath]) -> Vec<Segment> {
-    // Subdivide every polyline edge into sub-segments no longer than this.
-    // 0.50 mm gives ~36 beads per 18 mm leg, matching real ceramic-printer G-code
-    // granularity and making the simulation nozzle travel smoothly bead-by-bead.
-    const MAX_SEG_LEN: f32 = 0.50;
+// Subdivide every polyline edge into sub-segments no longer than this.
+// 0.50 mm gives ~36 beads per 18 mm leg, matching real ceramic-printer G-code
+// granularity and making the simulation nozzle travel smoothly bead-by-bead.
+const MAX_SEG_LEN: f32 = 0.50;
 
-    let mut segs = Vec::new();
+/// Convert toolpath polylines to [`Segment`] slices, inserting:
+/// - An optional travel move from `initial_pos` to the start of the first layer.
+/// - Inter-layer travel moves between every consecutive pair of layers.
+/// - Optimal layer start: for each layer the polyline is reversed when its
+///   endpoint is closer to the previous layer's endpoint than its start is.
+///   This minimises the total travel distance without changing the toolpath itself.
+fn polylines_to_segments(
+    paths:       &[Toolpath],
+    initial_pos: Option<[f32; 3]>,
+) -> Vec<Segment> {
+    let mut segs     = Vec::new();
+    let mut prev_end = initial_pos;
+
     for tp in paths {
-        for pair in tp.points.windows(2) {
+        let pts = &tp.points;
+        if pts.len() < 2 { continue; }
+
+        // Choose start vs reversed-start for minimum travel from prev layer.
+        let use_reversed = prev_end.map_or(false, |pe| {
+            dist3(pe, *pts.last().unwrap()) < dist3(pe, pts[0])
+        });
+
+        let layer_start = if use_reversed { *pts.last().unwrap() } else { pts[0] };
+
+        // Travel move to this layer's chosen start.
+        if let Some(pe) = prev_end {
+            segs.push(Segment {
+                start:        pe,
+                end:          layer_start,
+                section:      SectionType::Travel,
+                layer:        tp.layer_index,
+                is_extrusion: false,
+            });
+        }
+
+        // Build a reversed copy if needed; borrow the original slice otherwise.
+        let rev_buf: Vec<[f32; 3]>;
+        let pts_slice: &[[f32; 3]] = if use_reversed {
+            rev_buf = pts.iter().rev().cloned().collect();
+            &rev_buf
+        } else {
+            pts
+        };
+
+        // Subdivide each polyline edge into ≤ MAX_SEG_LEN sub-segments.
+        for pair in pts_slice.windows(2) {
             let sx = pair[1][0] - pair[0][0];
             let sy = pair[1][1] - pair[0][1];
             let sz = pair[1][2] - pair[0][2];
             let len = (sx * sx + sy * sy + sz * sz).sqrt();
             if len < 1e-6 { continue; }
 
-            // Number of sub-segments: at least 1, each ≤ MAX_SEG_LEN.
             let n_sub = ((len / MAX_SEG_LEN).ceil() as usize).max(1);
             for k in 0..n_sub {
                 let t0 = k as f32 / n_sub as f32;
@@ -539,8 +595,90 @@ fn polylines_to_segments(paths: &[Toolpath]) -> Vec<Segment> {
                 });
             }
         }
+
+        prev_end = Some(*pts_slice.last().unwrap());
     }
     segs
+}
+
+/// Build rectangular skirt segments printed before the first scaffold layer.
+///
+/// Loops are emitted outermost-first so the nozzle ends on the innermost loop
+/// (closest to the scaffold), minimising the travel to the first print layer.
+/// Returns `(segments, last_nozzle_position)`.
+fn build_skirt_segments(p: &PShapeScaffoldParams) -> (Vec<Segment>, [f32; 3]) {
+    let z   = p.layer_spacing;
+    let mut segs     = Vec::new();
+    let mut last_pos: Option<[f32; 3]> = None;
+    let mut loop_end: [f32; 3]         = [0.0, 0.0, z];
+
+    // k = skirt_loops-1 is outermost; k = 0 is innermost (last printed).
+    for k in (0..p.skirt_loops).rev() {
+        let e = p.skirt_gap + k as f32 * p.filament_diameter;
+
+        // Five corners — last duplicates the first to close the rectangle.
+        let corners: [[f32; 3]; 5] = [
+            [-e,                     -e,                    z],
+            [p.structure_length + e, -e,                    z],
+            [p.structure_length + e, p.structure_width + e, z],
+            [-e,                     p.structure_width + e, z],
+            [-e,                     -e,                    z],
+        ];
+
+        // Travel from the end of the previous loop (or from nowhere on the first).
+        if let Some(lp) = last_pos {
+            segs.push(Segment {
+                start:        lp,
+                end:          corners[0],
+                section:      SectionType::Travel,
+                layer:        0,
+                is_extrusion: false,
+            });
+        }
+
+        // Four edges of the rectangle, each subdivided into ≤ MAX_SEG_LEN pieces.
+        for pair in corners.windows(2) {
+            let sx = pair[1][0] - pair[0][0];
+            let sy = pair[1][1] - pair[0][1];
+            let sz = pair[1][2] - pair[0][2];
+            let len = (sx * sx + sy * sy + sz * sz).sqrt();
+            if len < 1e-6 { continue; }
+
+            let n_sub = ((len / MAX_SEG_LEN).ceil() as usize).max(1);
+            for k_sub in 0..n_sub {
+                let t0 = k_sub as f32 / n_sub as f32;
+                let t1 = (k_sub + 1) as f32 / n_sub as f32;
+                segs.push(Segment {
+                    start: [
+                        pair[0][0] + sx * t0,
+                        pair[0][1] + sy * t0,
+                        pair[0][2] + sz * t0,
+                    ],
+                    end: [
+                        pair[0][0] + sx * t1,
+                        pair[0][1] + sy * t1,
+                        pair[0][2] + sz * t1,
+                    ],
+                    section:      SectionType::Skirt,
+                    layer:        0,
+                    is_extrusion: true,
+                });
+            }
+        }
+
+        loop_end = corners[4]; // = corners[0] for this loop
+        last_pos = Some(loop_end);
+    }
+
+    (segs, loop_end)
+}
+
+#[inline]
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let dz = b[2] - a[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
 fn compute_bounds(segs: &[Segment]) -> ([f32; 3], [f32; 3]) {
@@ -585,6 +723,8 @@ mod tests {
             alternate_path_direction: false,
             fit_to_structure: true,
             extend_leg_ends:  false,
+            skirt_loops:      0,
+            skirt_gap:        2.0,
         }
     }
 
@@ -748,9 +888,30 @@ mod tests {
         let result = generate_p_shape_scaffold(&p()).unwrap();
         assert_eq!(result.layer_count, 3);
         assert!(!result.segments.is_empty());
+        // Segments include both extrusion (Perimeter) and travel moves.
+        let has_extrusion = result.segments.iter().any(|s| s.is_extrusion);
+        let has_travel    = result.segments.iter().any(|s| !s.is_extrusion);
+        assert!(has_extrusion, "expected at least one extrusion segment");
+        assert!(has_travel,    "expected at least one travel segment");
         for s in &result.segments {
+            assert!(s.layer < 3, "segment layer {} out of range", s.layer);
+        }
+    }
+
+    #[test]
+    fn skirt_generates_correct_segment_types() {
+        let mut params = p();
+        params.skirt_loops = 2;
+        params.skirt_gap   = 1.0;
+        let result = generate_p_shape_scaffold(&params).unwrap();
+        let skirt_count = result.segments.iter()
+            .filter(|s| s.section == SectionType::Skirt)
+            .count();
+        assert!(skirt_count > 0, "expected skirt segments");
+        // All skirt segments are on layer 0.
+        for s in result.segments.iter().filter(|s| s.section == SectionType::Skirt) {
+            assert_eq!(s.layer, 0);
             assert!(s.is_extrusion);
-            assert!(s.layer < 3);
         }
     }
 

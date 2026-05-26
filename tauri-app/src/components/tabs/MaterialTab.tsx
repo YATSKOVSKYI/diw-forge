@@ -82,20 +82,20 @@ export function clearDraggingMaterial() { draggingMaterial = null; }
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function MaterialTab() {
-  const mat              = useApp((s) => s.material);
-  const setMaterial      = useApp((s) => s.setMaterial);
-  const userPresets      = useApp((s) => s.userPresets);
-  const addPreset        = useApp((s) => s.addUserPreset);
-  const updatePreset     = useApp((s) => s.updateUserPreset);
-  const delPreset        = useApp((s) => s.deleteUserPreset);
+  const mat                  = useApp((s) => s.material);
+  const setMaterial          = useApp((s) => s.setMaterial);
+  const userPresets          = useApp((s) => s.userPresets);
+  const addPreset            = useApp((s) => s.addUserPreset);
+  const updatePreset         = useApp((s) => s.updateUserPreset);
+  const delPreset            = useApp((s) => s.deleteUserPreset);
+  const bumpCustomTexVersion = useApp((s) => s.bumpCustomTexVersion);
 
   const matTexInput = useRef<HTMLInputElement>(null);
-  const [matTexName,          setMatTexName]          = useState<string | null>(null);
-  const [showFine,            setShowFine]             = useState(true);
-  const [saveName,            setSaveName]             = useState("");
-  const [showSave,            setShowSave]             = useState(false);
-  const [activeUserPresetId,  setActiveUserPresetId]   = useState<string | null>(null);
-  const [customTexVersion,    setCustomTexVersion]      = useState(0);
+  const [matTexName,         setMatTexName]        = useState<string | null>(null);
+  const [showFine,           setShowFine]           = useState(true);
+  const [saveName,           setSaveName]           = useState("");
+  const [showSave,           setShowSave]           = useState(false);
+  const [activeUserPresetId, setActiveUserPresetId] = useState<string | null>(null);
 
   // Built-in active: match by preset name
   const activeBuiltInId = BUILT_IN.find(
@@ -107,11 +107,6 @@ export function MaterialTab() {
   // The last-clicked user preset (shown as "Update" target)
   const activeUserPreset = userPresets.find((p) => p.id === activeUserPresetId) ?? null;
 
-  const activeName =
-    (activeBuiltInId ? BUILT_IN.find((p) => p.id === activeBuiltInId)?.name : null) ??
-    activeUserPreset?.name ??
-    "Custom";
-
   // ── Texture file load ────────────────────────────────────────────────────
   const loadMatTexture = useCallback(async (file: File | undefined) => {
     if (!file) return;
@@ -120,10 +115,7 @@ export function MaterialTab() {
       const dataUrl = reader.result as string;
       try {
         await sceneRef.get()?.loadCustomTexture(dataUrl);
-        // Also feed the texture into the ball renderer so the live preview updates
-        materialBallRenderer.setCustomTexture(dataUrl, () => {
-          setCustomTexVersion((v) => v + 1);
-        });
+        materialBallRenderer.setCustomTexture(dataUrl, bumpCustomTexVersion);
         setMatTexName(file.name);
         setMaterial({ texture: "custom" });
       } catch (e) {
@@ -132,7 +124,7 @@ export function MaterialTab() {
     };
     reader.readAsDataURL(file);
     if (matTexInput.current) matTexInput.current.value = "";
-  }, [setMaterial]);
+  }, [setMaterial, bumpCustomTexVersion]);
 
   // ── Save current material as user preset (supports overwrite) ────────────
   function savePreset() {
@@ -221,36 +213,6 @@ export function MaterialTab() {
           </button>
         }
       >
-        {/* ── Live material preview — always visible ─────────────────── */}
-        <div className={cn(
-          "flex items-center gap-3 pb-2.5 mb-1",
-          showFine && "border-b border-border/40",
-        )}>
-          <MaterialBall
-            material={mat}
-            size={84}
-            customTexVersion={customTexVersion}
-            className="flex-shrink-0"
-          />
-          <div className="flex-1 min-w-0 space-y-1">
-            <p className="text-[13px] font-semibold text-foreground truncate">{activeName}</p>
-            <p className="text-[11px] text-muted-foreground">
-              R&nbsp;{mat.roughness.toFixed(2)}
-              &nbsp;·&nbsp;M&nbsp;{mat.metallic.toFixed(2)}
-              {mat.clearcoat > 0.01
-                ? <>&nbsp;·&nbsp;CC&nbsp;{mat.clearcoat.toFixed(2)}</>
-                : null}
-            </p>
-            {mat.texture !== "none" && (
-              <p className="text-[11px] text-primary/90 font-medium capitalize">
-                {mat.texture === "custom"
-                  ? (matTexName ?? "Custom map")
-                  : mat.texture}
-              </p>
-            )}
-          </div>
-        </div>
-
         <AnimatePresence initial={false}>
           {showFine && (
             <motion.div
