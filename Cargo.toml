@@ -5,7 +5,6 @@ members = [
     "crates/mesh-export",
     "crates/app",
     "crates/brep",
-    "crates/occt-bridge",
     "crates/scaffold-gen",
     "tauri-app/src-tauri",
 ]

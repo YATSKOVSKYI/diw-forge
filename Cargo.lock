@@ -741,10 +741,9 @@ dependencies = [
 name = "brep"
 version = "0.1.0"
 dependencies = [
+ "cadcore",
  "gcode-parser",
- "occt-bridge",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -822,6 +821,67 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "cadcore"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a79011aefd6badd4792e4f8771c024e9fb3dbae30377494574a36c726273563f"
+dependencies = [
+ "cadcore-geom",
+ "cadcore-math",
+ "cadcore-ops",
+ "cadcore-step",
+ "cadcore-topo",
+]
+
+[[package]]
+name = "cadcore-geom"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9eff3091d023c6a2851ef813e8cd6060bed6c4c5f2a2be3913f713f81ee550a9"
+dependencies = [
+ "cadcore-math",
+]
+
+[[package]]
+name = "cadcore-math"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d509cba145bdee55f188e352903f5bd0e7470e0b2293711ef190cbb1559088ee"
+
+[[package]]
+name = "cadcore-ops"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df93c8e3711ef4a81ca81eed32f4f9a8996e9f3968bc3ed14aa710d66ee80638"
+dependencies = [
+ "cadcore-geom",
+ "cadcore-math",
+ "cadcore-topo",
+]
+
+[[package]]
+name = "cadcore-step"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91beec7ccd6a75c6c2c8dd2276194647b6b0bc5290d3ed3bfcd6963b29016bd9"
+dependencies = [
+ "cadcore-geom",
+ "cadcore-math",
+ "cadcore-topo",
+]
+
+[[package]]
+name = "cadcore-topo"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6b99604bcfdc15e509af81980721b4a3500829e9145b8b53811b9b15e989c15"
+dependencies = [
+ "cadcore-geom",
+ "cadcore-math",
+ "slotmap",
 ]
 
 [[package]]
@@ -3874,14 +3934,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c92d4ddb4bd7b50d730c215ff871754d0da6b2178849f8a2a2ab69712d0c073b"
 dependencies = [
  "objc",
-]
-
-[[package]]
-name = "occt-bridge"
-version = "0.1.0"
-dependencies = [
- "cc",
- "tempfile",
 ]
 
 [[package]]
