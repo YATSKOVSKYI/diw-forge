@@ -346,18 +346,13 @@ fn make_miter_ring(
 }
 
 // ---------------------------------------------------------------------------
-// B-Rep preview mesh  (sphere + open-cylinder primitives)
+// B-Rep preview mesh
 // ---------------------------------------------------------------------------
 
-/// Build a **B-Rep preview** mesh: one UV-sphere per vertex and one open
-/// cylinder per segment.  This is geometrically identical to the capsule-union
-/// that the B-Rep STEP exporter constructs, so what you see in the viewer is
-/// exactly what SpaceClaim / ANSYS / FreeCAD will import.
+/// Build a B-Rep preview mesh without the old spherical joint blobs.
 ///
-/// Differences from the normal tube mesh:
-///  • Corners are **rounded** (sphere at every joint, constant radius).
-///  • No miter extension — the corner sharpness slider has no effect.
-///  • Filament radius is used directly; no ov offset is applied.
+/// This is still only a viewport mesh.  The STEP export path uses `cadcore`
+/// analytic surfaces and recovers sampled scaffold arcs as exact torus faces.
 pub fn build_brep_preview_mesh(
     segments:        &[Segment],
     params:          &TubeParams,
@@ -366,32 +361,14 @@ pub fn build_brep_preview_mesh(
     layer_min:       u32,
     layer_max:       u32,
 ) -> (Vec<Vertex>, Vec<u32>) {
-    let filtered: Vec<&Segment> = segments.iter()
-        .filter(|s| {
-            s.layer >= layer_min
-                && s.layer <= layer_max
-                && (show_travel || s.is_extrusion)
-                && section_visible[s.section as usize]
-        })
-        .collect();
-
-    if filtered.is_empty() { return (vec![], vec![]); }
-
-    let r     = params.radius();
-    let sides = params.sides;
-
-    let mut verts: Vec<Vertex> = Vec::new();
-    let mut idxs:  Vec<u32>   = Vec::new();
-
-    for (pts, section) in group_polylines(&filtered) {
-        let color = section_color(section);
-        let (pv, pi) = build_capsule_chain_mesh(&pts, color, r, sides);
-        let base = verts.len() as u32;
-        verts.extend_from_slice(&pv);
-        idxs.extend(pi.iter().map(|&i| i + base));
-    }
-
-    (verts, idxs)
+    build_tube_mesh(
+        segments,
+        params,
+        show_travel,
+        section_visible,
+        layer_min,
+        layer_max,
+    )
 }
 
 /// Capsule chain that approximates the post-boolean-union B-Rep geometry:
@@ -403,6 +380,7 @@ pub fn build_brep_preview_mesh(
 ///    are emitted.  This is exactly the portion of the sphere that remains
 ///    visible after OCCT boolean fuse.
 ///  • **Hemisphere** at path end (faces away from last segment).
+#[allow(dead_code)]
 fn build_capsule_chain_mesh(
     pts:   &[[f32; 3]],
     color: [f32; 4],
@@ -463,6 +441,7 @@ fn build_capsule_chain_mesh(
 
 /// Hemisphere cap at `center` with the pole pointing in `dir`.
 /// Covers φ ∈ [0°, 90°] in the `dir` half-space.
+#[allow(dead_code)]
 fn hemisphere_mesh(
     center: Vec3,
     dir:    Vec3,   // outward pole direction (unit)
@@ -542,6 +521,7 @@ fn hemisphere_mesh(
 /// the convex outer elbow that neither cylinder body covers.  At a 180°
 /// hairpin it selects the forward hemisphere — both cylinders leave that
 /// half exposed.
+#[allow(dead_code)]
 fn clipped_sphere_mesh(
     center: Vec3,
     r:      f32,
@@ -612,6 +592,7 @@ fn clipped_sphere_mesh(
 }
 
 /// Open cylinder (no caps) from `a` to `b` with radius `r` and `sides` sides.
+#[allow(dead_code)]
 fn open_cylinder_mesh(
     a:     Vec3,
     b:     Vec3,

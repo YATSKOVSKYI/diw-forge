@@ -168,7 +168,7 @@ export function LookTab() {
         <Slider label="Crease angle" unit="deg" value={render.cad_edge_threshold} min={1} max={45} step={1} digits={0} disabled={!render.cad_edges} onChange={(v) => setRender({ cad_edge_threshold: v })} />
         <Switch
           label="B-Rep preview"
-          hint="Sphere joints + cylinder segments — same geometry as STEP export"
+          hint="Analytic-export preview without spherical joint blobs"
           checked={brepPreview}
           onChange={setBrepPreview}
         />
@@ -196,7 +196,7 @@ export function LookTab() {
         )}
         <p className="text-[11px] text-muted-foreground">
           {brepPreview
-            ? "Corners: spherical joints (B-Rep preview)"
+            ? "Preview uses continuous tube rings; STEP export uses cadcore analytic surfaces"
             : "Corner: 1 = bevel  ·  5 = sharp miter"}
         </p>
       </Section>

@@ -7,6 +7,7 @@ import {
 import { Section } from "@/components/ui/Section";
 import { Switch } from "@/components/ui/Toggle";
 import { Button } from "@/components/ui/Button";
+import { Slider } from "@/components/ui/Slider";
 import { useApp } from "@/store";
 import {
   sectionVisibilityMask,
@@ -33,6 +34,8 @@ export function ExportTab() {
 
   const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [pathRadius, setPathRadius] = useState(1.0);
+  const minPathRadius = tube.diameter / 2 + 0.01;
 
   const disabled = !parsed || busy !== null;
 
@@ -96,8 +99,9 @@ export function ExportTab() {
         fuse_mode:           "per_path" as const,
         fuzzy_tolerance:     0.002,
         use_pipe_shell:      false,
-        // fillet_radius > 0 enables toroidal corner fillets in cadcore
-        fillet_radius:       brep.fillet_corners ? 1.0 : 0.0,
+        // Applies a CAD-style centre-line radius before sweeping the profile.
+        // Sampled scaffold arcs are recovered analytically by cadcore even when this is 0.
+        fillet_radius:       brep.fillet_corners ? Math.max(pathRadius, minPathRadius) : 0.0,
         solid_fillet_radius: 0.0,
       };
       const transformedParsed = applyTransformToParseResult(parsed, transform);
@@ -178,11 +182,23 @@ export function ExportTab() {
       {/* ── CAD B-Rep STEP ──────────────────────────────────────────────── */}
       <Section title="CAD B-Rep · STEP">
         <Switch
-          label="Corner fillets"
-          hint="Toroidal fillet at every interior bend (G1-smooth)"
+          label="Centerline radius"
+          hint="Rounds sharp imported polylines before sweeping the circular profile"
           checked={brep.fillet_corners}
           onChange={(v) => setBrep({ fillet_corners: v })}
         />
+        {brep.fillet_corners && (
+          <Slider
+            label="Radius"
+            unit="mm"
+            value={pathRadius}
+            min={minPathRadius}
+            max={2.0}
+            step={0.05}
+            digits={2}
+            onChange={setPathRadius}
+          />
+        )}
 
         <Button
           size="lg"

@@ -743,6 +743,7 @@ version = "0.1.0"
 dependencies = [
  "cadcore",
  "gcode-parser",
+ "scaffold-gen",
  "serde",
 ]
 
@@ -825,9 +826,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore"
-version = "0.1.5"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9a86850b6dec689d4a58570102ba3eaa88272867b844a280ebafb599cf1bdb6"
+checksum = "e379f88d68f072b28957ca63130476aaaa928ceb7ed196d7e238e5643663be22"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -838,24 +839,24 @@ dependencies = [
 
 [[package]]
 name = "cadcore-geom"
-version = "0.1.5"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cca7ebadb04676d7535d304419c89527c51c3276f5443b53ee8fe05d34eca37a"
+checksum = "844e11018e51744091ce78e893f69361d9bad5688dd2b75cf5ba17b5bce31343"
 dependencies = [
  "cadcore-math",
 ]
 
 [[package]]
 name = "cadcore-math"
-version = "0.1.5"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ce68d88665386bfc8247187491ebcf828dab103c87eab30d88c69a092aabf0e"
+checksum = "77ff766f55f7570cf6493e1f3c38427121f25dcc12573b920570a7a00e4ebb2b"
 
 [[package]]
 name = "cadcore-ops"
-version = "0.1.5"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "611bdd7c5d27e1f29a6d922e2a13369fb87c9107edb9e3302b481eae235027b4"
+checksum = "ca564329aa6dffdcba3a2f8c48798a11f782d8fd46c2abdbfbf1b0cc925017ef"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -864,9 +865,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore-step"
-version = "0.1.5"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "830916e0eea970448f98556de4ce92600f80b6ebb3afaca6cfc3124591151efd"
+checksum = "8620b3f1a8c41c3de458c8d1ff4a2a532d665500dd3b69ff5550183bb0fe0a2f"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -875,9 +876,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore-topo"
-version = "0.1.5"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4dab1fad0483f444c1d0b46065838340df6bef126596d99fb33069ddd6dd688"
+checksum = "5766fe50d90366e35f3d1d7f190e9882e7ae1eefe3df48d0e33e5f4ac40b2616"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
