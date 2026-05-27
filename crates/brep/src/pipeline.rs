@@ -31,12 +31,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cadcore::{
     math::Point3,
-    topo::BRep,
     ops::{
         analytic_path_from_polyline_samples, rounded_path_from_polyline,
-        sweep_circle_along_path, PathApproxOptions, SweepOptions, SweepPathSegment,
+        sharp_path_from_polyline_samples, sweep_circle_along_path, PathApproxOptions, SweepOptions,
+        SweepPathSegment,
     },
     step::brep_to_step,
+    topo::BRep,
 };
 
 use crate::toolpath::Toolpath;
@@ -52,7 +53,23 @@ pub enum BrepFuseMode {
 }
 
 impl Default for BrepFuseMode {
-    fn default() -> Self { Self::PerPath }
+    fn default() -> Self {
+        Self::PerPath
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrepCornerMode {
+    Auto,
+    CenterlineRadius,
+    EdgeChamfer,
+}
+
+impl Default for BrepCornerMode {
+    fn default() -> Self {
+        Self::Auto
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -74,6 +91,9 @@ pub struct BrepParams {
     pub fillet_radius: f64,
     /// [legacy] Post-fuse solid fillet — ignored (no fuse step in cadcore).
     pub solid_fillet_radius: f64,
+    /// Corner handling mode for CAD export.
+    #[serde(default)]
+    pub corner_mode: BrepCornerMode,
 }
 
 impl Default for BrepParams {
@@ -81,13 +101,14 @@ impl Default for BrepParams {
         let radius = 0.2_f64;
         Self {
             radius,
-            simplify_eps:        0.0,
-            max_segments:        0,
-            fuse_mode:           BrepFuseMode::PerPath,
-            fuzzy_tolerance:     0.002,
-            use_pipe_shell:      false,
-            fillet_radius:       0.0,
+            simplify_eps: 0.0,
+            max_segments: 0,
+            fuse_mode: BrepFuseMode::PerPath,
+            fuzzy_tolerance: 0.002,
+            use_pipe_shell: false,
+            fillet_radius: 0.0,
             solid_fillet_radius: 0.0,
+            corner_mode: BrepCornerMode::Auto,
         }
     }
 }
@@ -95,8 +116,8 @@ impl Default for BrepParams {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExportStats {
     pub toolpaths: usize,
-    pub solids:    usize,
-    pub segments:  usize,
+    pub solids: usize,
+    pub segments: usize,
 }
 
 // ── Public entry point ────────────────────────────────────────────────────────
@@ -107,9 +128,9 @@ pub struct ExportStats {
 /// STEP serialisation is pure Rust — no temp file, no C++ dependency.
 pub fn write_brep_step(
     out_writer: &mut impl Write,
-    toolpaths:  &[Toolpath],
-    params:     &BrepParams,
-    progress:   &AtomicUsize,
+    toolpaths: &[Toolpath],
+    params: &BrepParams,
+    progress: &AtomicUsize,
 ) -> io::Result<ExportStats> {
     progress.store(0, Ordering::Relaxed);
 
@@ -126,15 +147,20 @@ pub fn write_brep_step(
         .map(|tp| tp.points.len().saturating_sub(1))
         .sum();
 
-    let mut brep     = BRep::new();
+    let mut brep = BRep::new();
     let mut ok_count = 0usize;
-    let n_tp         = capped_tps.len().max(1);
+    let n_tp = capped_tps.len().max(1);
 
     progress.store(5, Ordering::Relaxed);
 
     for (idx, tp) in capped_tps.iter().enumerate() {
         let points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
-        let path_segments = cadcore_path_segments(&points, params.fillet_radius, params.radius);
+        let path_segments = cadcore_path_segments(
+            &points,
+            params.fillet_radius,
+            params.radius,
+            params.corner_mode,
+        );
 
         let opts = SweepOptions {
             fillet_corners: false,
@@ -142,7 +168,7 @@ pub fn write_brep_step(
         };
 
         match sweep_circle_along_path(&mut brep, &path_segments, params.radius, &opts) {
-            Ok(_)    => ok_count += 1,
+            Ok(_) => ok_count += 1,
             Err(err) => eprintln!("[brep] path {idx}: {err}"),
         }
 
@@ -160,8 +186,8 @@ pub fn write_brep_step(
     progress.store(90, Ordering::Relaxed);
 
     // Serialise to STEP — pure Rust, returns a String directly (no temp file)
-    let step_text = brep_to_step(&brep)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+    let step_text =
+        brep_to_step(&brep).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
 
     out_writer.write_all(step_text.as_bytes())?;
 
@@ -169,13 +195,15 @@ pub fn write_brep_step(
 
     eprintln!(
         "[brep] export complete (cadcore): paths={} ok={} segs={}",
-        capped_tps.len(), ok_count, total_segs
+        capped_tps.len(),
+        ok_count,
+        total_segs
     );
 
     Ok(ExportStats {
         toolpaths: capped_tps.len(),
-        solids:    ok_count,
-        segments:  total_segs,
+        solids: ok_count,
+        segments: total_segs,
     })
 }
 
@@ -186,10 +214,12 @@ fn cap_toolpaths<'a>(tps: &'a [Toolpath], max: usize) -> Vec<&'a Toolpath> {
         return tps.iter().collect();
     }
     let mut count = 0usize;
-    let mut out   = Vec::new();
+    let mut out = Vec::new();
     for tp in tps {
         let segs = tp.points.len().saturating_sub(1);
-        if count + segs > max { break; }
+        if count + segs > max {
+            break;
+        }
         count += segs;
         out.push(tp);
     }
@@ -200,6 +230,7 @@ fn cadcore_path_segments(
     points: &[Point3],
     corner_radius: f64,
     profile_radius: f64,
+    corner_mode: BrepCornerMode,
 ) -> Vec<SweepPathSegment> {
     let sampled = analytic_path_from_polyline_samples(points, PathApproxOptions::default());
     let sampled_has_arcs = sampled
@@ -209,21 +240,37 @@ fn cadcore_path_segments(
         .iter()
         .all(|segment| arc_radius(segment).map_or(true, |r| r > profile_radius));
 
-    if sampled_has_arcs && sampled_arcs_are_valid {
-        return sampled;
+    match corner_mode {
+        BrepCornerMode::CenterlineRadius => {
+            if corner_radius > 0.0 {
+                let safe_corner_radius = corner_radius.max(profile_radius * 1.01);
+                return rounded_path_from_polyline(points, safe_corner_radius).unwrap_or_else(
+                    |_| sharp_path_from_polyline_samples(points, PathApproxOptions::default()),
+                );
+            }
+        }
+        BrepCornerMode::EdgeChamfer => {
+            return sharp_path_from_polyline_samples(points, PathApproxOptions::default());
+        }
+        BrepCornerMode::Auto => {
+            if sampled_has_arcs && sampled_arcs_are_valid {
+                return sampled;
+            }
+            if corner_radius > 0.0 {
+                let safe_corner_radius = corner_radius.max(profile_radius * 1.01);
+                return rounded_path_from_polyline(points, safe_corner_radius).unwrap_or_else(
+                    |_| sharp_path_from_polyline_samples(points, PathApproxOptions::default()),
+                );
+            }
+            if sampled_has_arcs {
+                eprintln!(
+                    "[brep] sampled arc radius is <= profile radius; restoring sharp corner to avoid invalid self-intersecting torus"
+                );
+                return sharp_path_from_polyline_samples(points, PathApproxOptions::default());
+            }
+        }
     }
 
-    if corner_radius > 0.0 {
-        let safe_corner_radius = corner_radius.max(profile_radius * 1.01);
-        return rounded_path_from_polyline(points, safe_corner_radius)
-            .unwrap_or_else(|_| line_path_segments(points));
-    }
-
-    if sampled_has_arcs {
-        eprintln!(
-            "[brep] sampled arc radius is <= profile radius; exporting as line path to avoid invalid self-intersecting torus"
-        );
-    }
     line_path_segments(points)
 }
 
@@ -242,7 +289,7 @@ fn line_path_segments(points: &[Point3]) -> Vec<SweepPathSegment> {
         }
         out.push(SweepPathSegment::Line {
             start: pair[0],
-            end:   pair[1],
+            end: pair[1],
         });
     }
     out
@@ -263,13 +310,9 @@ mod tests {
     #[test]
     fn sharp_corner_exports_miter_ellipse() {
         let toolpaths = vec![Toolpath {
-            layer:   0,
+            layer: 0,
             feature: SectionType::Infill,
-            points: vec![
-                [0.0, 0.0, 0.0],
-                [5.0, 0.0, 0.0],
-                [5.0, 5.0, 0.0],
-            ],
+            points: vec![[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 5.0, 0.0]],
         }];
         let params = BrepParams {
             radius: 0.5,
@@ -284,7 +327,10 @@ mod tests {
 
         assert_eq!(stats.solids, 1);
         assert!(step.contains("ELLIPSE"), "missing miter ellipse boundary");
-        assert!(!step.contains("TOROIDAL_SURFACE"), "sharp corner exported as fillet");
+        assert!(
+            !step.contains("TOROIDAL_SURFACE"),
+            "sharp corner exported as fillet"
+        );
     }
 
     #[test]
@@ -297,7 +343,7 @@ mod tests {
         points.push([-2.0, 1.0, 0.0]);
 
         let toolpaths = vec![Toolpath {
-            layer:   0,
+            layer: 0,
             feature: SectionType::Infill,
             points,
         }];
@@ -317,6 +363,41 @@ mod tests {
     }
 
     #[test]
+    fn edge_chamfer_mode_keeps_sampled_corner_sharp() {
+        let mut points = vec![[1.0, -2.0, 0.0], [1.0, 0.0, 0.0]];
+        for k in 1..=24 {
+            let a = std::f64::consts::FRAC_PI_2 * k as f64 / 24.0;
+            points.push([a.cos(), a.sin(), 0.0]);
+        }
+        points.push([-2.0, 1.0, 0.0]);
+
+        let toolpaths = vec![Toolpath {
+            layer: 0,
+            feature: SectionType::Infill,
+            points,
+        }];
+        let params = BrepParams {
+            radius: 0.2,
+            fillet_radius: 0.0,
+            corner_mode: BrepCornerMode::EdgeChamfer,
+            ..BrepParams::default()
+        };
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+
+        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step = String::from_utf8(out).unwrap();
+
+        assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
+        assert!(
+            step.contains("ELLIPSE"),
+            "edge mode should use a miter boundary"
+        );
+        assert!(!step.contains("TOROIDAL_SURFACE"));
+        assert!(!step.contains("SPHERICAL_SURFACE"));
+    }
+
+    #[test]
     fn tight_sampled_radius_does_not_export_invalid_spindle_torus() {
         let mut points = vec![[0.15, -1.0, 0.0], [0.15, 0.0, 0.0]];
         for k in 1..=24 {
@@ -326,7 +407,7 @@ mod tests {
         points.push([-1.0, 0.15, 0.0]);
 
         let toolpaths = vec![Toolpath {
-            layer:   0,
+            layer: 0,
             feature: SectionType::Infill,
             points,
         }];
@@ -355,7 +436,7 @@ mod tests {
         points.push([1.0, -2.0, 0.0]);
 
         let toolpaths = vec![Toolpath {
-            layer:   0,
+            layer: 0,
             feature: SectionType::Infill,
             points,
         }];
@@ -377,17 +458,14 @@ mod tests {
     #[test]
     fn sharp_corner_with_path_radius_exports_single_analytic_torus() {
         let toolpaths = vec![Toolpath {
-            layer:   0,
+            layer: 0,
             feature: SectionType::Infill,
-            points: vec![
-                [-5.0, 0.0, 0.0],
-                [0.0, 0.0, 0.0],
-                [0.0, 5.0, 0.0],
-            ],
+            points: vec![[-5.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
         }];
         let params = BrepParams {
             radius: 0.2,
             fillet_radius: 1.0,
+            corner_mode: BrepCornerMode::CenterlineRadius,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);
@@ -398,7 +476,10 @@ mod tests {
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
         assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
-        assert!(!step.contains("ELLIPSE"), "path radius should not use miter cuts");
+        assert!(
+            !step.contains("ELLIPSE"),
+            "path radius should not use miter cuts"
+        );
     }
 
     #[test]
@@ -409,14 +490,7 @@ mod tests {
         scaffold.skirt_loops = 0;
 
         let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
-        let toolpaths = crate::toolpath::extract_toolpaths(
-            &parsed.segments,
-            0,
-            0,
-            0.0,
-            0,
-            None,
-        );
+        let toolpaths = crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
         let params = BrepParams {
             radius: scaffold.filament_diameter as f64 * 0.5,
             fillet_radius: 0.0,
