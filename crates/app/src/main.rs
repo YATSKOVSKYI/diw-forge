@@ -1038,7 +1038,7 @@ impl App {
                 );
             } else {
                 ui.label(
-                    RichText::new("Corners: spherical joints (B-Rep mode)")
+                    RichText::new("B-Rep preview uses continuous tube rings")
                         .small()
                         .color(p.fg_muted),
                 );
@@ -1235,7 +1235,7 @@ impl App {
         Self::card(ui, t, Some("B-REP STEP (CAD)"), |ui| {
             ui.checkbox(&mut self.brep_fillet_enabled, "Fillet per-path corners")
                 .on_hover_text(
-                    "Round edges of each individual path solid after sweeping."
+                    "Round the path centre-line before sweeping the filament profile."
                 );
             if self.brep_fillet_enabled {
                 ui.add(

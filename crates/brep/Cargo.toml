@@ -5,5 +5,8 @@ edition = "2021"
 
 [dependencies]
 gcode-parser = { path = "../gcode-parser" }
-cadcore      = "0.1.5"
+cadcore      = "0.1.8"
 serde        = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+scaffold-gen = { path = "../scaffold-gen" }

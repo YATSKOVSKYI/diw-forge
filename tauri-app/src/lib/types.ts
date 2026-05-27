@@ -233,7 +233,7 @@ export interface BrepExportResult {
 }
 
 export interface BrepFilletState {
-  /** Insert toroidal fillets at every interior bend corner. */
+  /** Apply a CAD-style centre-line radius before sweeping sharp imported paths. */
   fillet_corners: boolean;
 }
 

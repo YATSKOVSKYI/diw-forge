@@ -311,9 +311,7 @@ impl From<ExportStats> for BrepStats {
     }
 }
 
-/// Real CAD B-Rep STEP export via OpenCascade.  Heavy: builds solid sweeps,
-/// fuses them, optionally fillets, and writes a STEP file consumable by
-/// SpaceClaim / Fusion / FreeCAD as a proper topology (not a tessellation).
+/// Real CAD B-Rep STEP export via cadcore analytic surfaces.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn export_brep_step(
