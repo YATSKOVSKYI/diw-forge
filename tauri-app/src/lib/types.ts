@@ -233,17 +233,12 @@ export interface BrepExportResult {
 }
 
 export interface BrepFilletState {
-  per_path_enabled: boolean;
-  per_path_radius:  number;
-  solid_enabled:    boolean;
-  solid_radius:     number;
+  /** Insert toroidal fillets at every interior bend corner. */
+  fillet_corners: boolean;
 }
 
 export const DEFAULT_BREP_FILLET: BrepFilletState = {
-  per_path_enabled: false,
-  per_path_radius:  0.2,
-  solid_enabled:    false,
-  solid_radius:     0.1,
+  fillet_corners: false,
 };
 
 // Surface texture types for the procedural normal-map generator.
