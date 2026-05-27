@@ -219,6 +219,7 @@ export interface BrepParams {
   use_pipe_shell:      boolean;
   fillet_radius:       number;
   solid_fillet_radius: number;
+  corner_mode:         BrepCornerMode;
 }
 
 export interface ExportResult {
@@ -232,14 +233,19 @@ export interface BrepExportResult {
   stats: { toolpaths: number; solids: number; segments: number };
 }
 
-export interface BrepFilletState {
-  /** Apply a CAD-style centre-line radius before sweeping sharp imported paths. */
-  fillet_corners: boolean;
-}
+export type BrepCornerMode = "auto" | "centerline_radius" | "edge_chamfer";
 
 export const DEFAULT_BREP_FILLET: BrepFilletState = {
-  fillet_corners: false,
+  mode: "auto",
+  centerline_radius: 1.0,
 };
+
+export interface BrepFilletState {
+  /** How cadcore should handle 90-degree path corners in STEP export. */
+  mode: BrepCornerMode;
+  /** Centre-line bend radius. Must be larger than the swept tube radius. */
+  centerline_radius: number;
+}
 
 // Surface texture types for the procedural normal-map generator.
 export type MaterialTexture =
