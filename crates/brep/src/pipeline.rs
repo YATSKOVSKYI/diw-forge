@@ -1,39 +1,38 @@
-//! B-Rep pipeline: toolpath → OCCT C++ geometry → STEP file.
+//! B-Rep pipeline: toolpath → cadcore analytic solid → STEP file.
 //!
 //! ## Geometry construction
 //!
-//! **Primary**: `BRepOffsetAPI_MakePipeShell` — circular cross-section swept
-//! along a `TopoDS_Wire` spine built from the cleaned G-code polyline.
-//! Corner transitions at C0 kinks are handled by OCCT's `SetTransitionMode`:
-//!   - `RightCorner` (default): sharp CAD-like miter joints.
-//!   - `RoundCorner`: smooth spherical-fillet transitions.
-//! The C++ side tries the preferred mode first, then the alternate, then
-//! falls back to capsule-union (cylinders + spheres + BOPAlgo) if both fail.
+//! Each toolpath is swept via `cadcore::sweep_circle_along_polyline`:
+//!   - (N−1) cylinder faces per straight segment
+//!   - (N−2) toroidal fillets at each interior bend (when `fillet_radius > 0`)
+//!   - 2 planar end caps
 //!
-//! **Fallback**: capsule-union — used only when pipe sweep fails.
+//! Construction is **O(N)** per path.  No Boolean union.  No mesh.
+//! All surfaces are exact analytic entities (STEP AP203: CYLINDRICAL_SURFACE,
+//! TOROIDAL_SURFACE, PLANE).
 //!
 //! ## Parallelism
 //!
-//! Phase 1 (build per-path solids) runs with rayon: every toolpath gets its
-//! own `occt_build_path_solid` call on a rayon thread.  Each call is
-//! independent — no shared OCCT state.  For a model with N paths and K CPUs
-//! this is ~K× faster than single-threaded building.
-//!
-//! Phase 2 (optional cross-body fuse + STEP write) runs single-threaded
-//! because STEPControl_Writer touches OCCT global model tables.
+//! Path building is sequential — cadcore's `BRep` is a single arena.  The
+//! STEP serialisation is also pure Rust and single-threaded.  For large models
+//! the export runs in a dedicated background thread (non-blocking UI), so
+//! sequential building is sufficient.
 //!
 //! ## Fuse modes
 //!
-//! - `PerPath`    — each path is its own B-Rep solid; fastest export.
-//! - `PerLayer`   — all paths on the same layer fused into one solid per layer.
-//! - `WholeModel` — single solid for the entire model; slowest but simplest.
+//! `BrepFuseMode` is kept for API compatibility with the Tauri frontend.
+//! In cadcore every toolpath is an independent `Solid` inside the shared
+//! `BRep`; all solids go into the same STEP file.  A Boolean fuse step is on
+//! the cadcore roadmap but not yet implemented.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use occt_bridge::{
-    build_path_solid, export_shapes_step, FuseMode,
-    OcctParams, OcctPath, ShapeHandle,
+use cadcore::{
+    math::Point3,
+    topo::BRep,
+    ops::{sweep_circle_along_polyline, SweepOptions},
+    step::brep_to_step,
 };
 
 use crate::toolpath::Toolpath;
@@ -49,7 +48,7 @@ pub enum BrepFuseMode {
 }
 
 impl Default for BrepFuseMode {
-    fn default() -> Self { Self::PerPath } // fastest default
+    fn default() -> Self { Self::PerPath }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -60,19 +59,16 @@ pub struct BrepParams {
     pub simplify_eps: f64,
     /// Global segment cap (0 = no limit).
     pub max_segments: usize,
-    /// Cross-body fuse grouping.
+    /// Fuse grouping.  Kept for API compatibility — cadcore builds each path
+    /// as an independent solid; all appear in one STEP file.
     pub fuse_mode: BrepFuseMode,
-    /// BOPAlgo fuzzy value (mm).
+    /// [legacy] OCCT BOPAlgo fuzzy value — ignored.
     pub fuzzy_tolerance: f64,
-    /// Experimental: try MakePipeShell before capsule-union fallback.
+    /// [legacy] OCCT MakePipeShell mode — ignored.
     pub use_pipe_shell: bool,
-    /// Per-path edge fillet radius (mm). 0.0 = no fillet.
-    /// Applied to each individual path solid after sweeping (before fuse).
+    /// When > 0.0, insert toroidal fillets at every interior bend.
     pub fillet_radius: f64,
-    /// Post-fuse solid edge fillet radius (mm). 0.0 = no fillet.
-    /// Applied to each assembled group solid after fuse + heal.
-    /// Rounds all edges of the final structure — the correct operation for
-    /// rounding scaffold corners after the full geometry is assembled.
+    /// [legacy] Post-fuse solid fillet — ignored (no fuse step in cadcore).
     pub solid_fillet_radius: f64,
 }
 
@@ -81,12 +77,12 @@ impl Default for BrepParams {
         let radius = 0.2_f64;
         Self {
             radius,
-            simplify_eps:       0.0,
-            max_segments:       0,      // 0 = no limit — export full model
-            fuse_mode:          BrepFuseMode::PerPath,
-            fuzzy_tolerance:    0.002,
-            use_pipe_shell:     false,
-            fillet_radius:      0.0,
+            simplify_eps:        0.0,
+            max_segments:        0,
+            fuse_mode:           BrepFuseMode::PerPath,
+            fuzzy_tolerance:     0.002,
+            use_pipe_shell:      false,
+            fillet_radius:       0.0,
             solid_fillet_radius: 0.0,
         }
     }
@@ -101,10 +97,10 @@ pub struct ExportStats {
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
-/// Build a true OCCT B-Rep solid from `toolpaths` and write it as a STEP file.
+/// Build a cadcore B-Rep solid from `toolpaths` and write it as a STEP file.
 ///
-/// Phase 1 (per-path solid building) runs in parallel via rayon.
-/// Phase 2 (fuse + STEP write) is single-threaded.
+/// Path building is O(N) per toolpath via `sweep_circle_along_polyline`.
+/// STEP serialisation is pure Rust — no temp file, no C++ dependency.
 pub fn write_brep_step(
     out_writer: &mut impl Write,
     toolpaths:  &[Toolpath],
@@ -120,124 +116,65 @@ pub fn write_brep_step(
         ));
     }
 
-    // Apply segment cap — keep only as many toolpaths as needed.
     let capped_tps = cap_toolpaths(toolpaths, params.max_segments);
-
     let total_segs: usize = capped_tps
         .iter()
         .map(|tp| tp.points.len().saturating_sub(1))
         .sum();
 
-    let r = params.radius;
-    let c_params = OcctParams {
-        radius:               r,
-        junction_delta:       (0.05 * r).min(0.02),
-        fuzzy_tolerance:      params.fuzzy_tolerance,
-        fuse_mode:            match params.fuse_mode {
-            BrepFuseMode::PerPath    => FuseMode::PerPath,
-            BrepFuseMode::PerLayer   => FuseMode::PerLayer,
-            BrepFuseMode::WholeModel => FuseMode::WholeModel,
-        },
-        use_pipe_shell:       params.use_pipe_shell,
-        max_segments:         0,
-        fillet_radius:        params.fillet_radius,
-        solid_fillet_radius:  params.solid_fillet_radius,
-    };
+    let fillet = params.fillet_radius > 0.0;
+    let mut brep     = BRep::new();
+    let mut ok_count = 0usize;
+    let n_tp         = capped_tps.len().max(1);
 
     progress.store(5, Ordering::Relaxed);
 
-    let n_tp = capped_tps.len().max(1);
+    for (idx, tp) in capped_tps.iter().enumerate() {
+        // Convert raw [f64; 3] points to cadcore Point3
+        let waypoints: Vec<Point3> = tp.points
+            .iter()
+            .map(|&[x, y, z]| Point3::new(x, y, z))
+            .collect();
 
-    // ── Phase 1: per-path solid building (sequential) ────────────────────────
-    //
-    // OCCT high-level builder APIs (BRepOffsetAPI_MakePipeShell, ShapeFix_Shape,
-    // BOPAlgo_Builder, ShapeUpgrade_UnifySameDomain) access global internal state
-    // and are NOT thread-safe when called concurrently from multiple threads.
-    // Rayon parallelism here caused STATUS_ACCESS_VIOLATION in the OCCT C++ layer.
-    //
-    // The export already runs in a dedicated background thread (non-blocking UI),
-    // so sequential OCCT calls are sufficient and correct.
-    //
-    // Progress ticks up from 5 → 85 proportional to completed paths.
-    let progress_ref = &progress; // borrow for closure
+        let opts = SweepOptions {
+            fillet_corners: fillet,
+            name: Some(format!("path_{idx}")),
+        };
 
-    let results: Vec<(Option<ShapeHandle>, u32)> = capped_tps
-        .iter()
-        .enumerate()
-        .map(|(idx, tp)| {
-            let path = OcctPath {
-                points:  &tp.points,
-                layer:   tp.layer,
-                feature: tp.feature as u32,
-            };
-
-            let handle = match build_path_solid(&path, &c_params) {
-                Ok(h)    => Some(h),
-                Err(msg) => {
-                    eprintln!("[brep] path {idx}: {msg}");
-                    None
-                }
-            };
-
-            // Tick progress (rough — based on path index, not segments).
-            let done = idx + 1;
-            let pct  = 5 + done * 80 / n_tp;
-            progress_ref.store(pct.min(85), Ordering::Relaxed);
-
-            (handle, tp.layer)
-        })
-        .collect();
-
-    // Collect successful handles and their layers.
-    let mut handles:   Vec<ShapeHandle> = Vec::new();
-    let mut layer_ids: Vec<u32>         = Vec::new();
-    for (maybe_h, layer) in results {
-        if let Some(h) = maybe_h {
-            handles.push(h);
-            layer_ids.push(layer);
+        match sweep_circle_along_polyline(&mut brep, &waypoints, params.radius, &opts) {
+            Ok(_)    => ok_count += 1,
+            Err(err) => eprintln!("[brep] path {idx}: {err}"),
         }
+
+        let pct = 5 + (idx + 1) * 80 / n_tp;
+        progress.store(pct.min(85), Ordering::Relaxed);
     }
 
-    if handles.is_empty() {
+    if ok_count == 0 {
         return Err(io::Error::new(
             io::ErrorKind::Other,
             "all path solid builds failed — nothing to export",
         ));
     }
 
-    progress.store(87, Ordering::Relaxed);
+    progress.store(90, Ordering::Relaxed);
 
-    // ── Phase 2: assemble + STEP (single-threaded) ────────────────────────────
-    let tmp = tempfile::Builder::new()
-        .suffix(".step")
-        .tempfile()
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-    let tmp_path = tmp.path().to_path_buf();
+    // Serialise to STEP — pure Rust, returns a String directly (no temp file)
+    let step_text = brep_to_step(&brep)
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
 
-    let diag = export_shapes_step(&handles, &layer_ids, &c_params, &tmp_path)
-        .map_err(|msg| io::Error::new(io::ErrorKind::Other, msg))?;
-
-    progress.store(95, Ordering::Relaxed);
-
-    // ── Stream STEP bytes to caller ───────────────────────────────────────────
-    let step_bytes = std::fs::read(&tmp_path)?;
-    out_writer.write_all(&step_bytes)?;
+    out_writer.write_all(step_text.as_bytes())?;
 
     progress.store(100, Ordering::Relaxed);
 
     eprintln!(
-        "[brep] export complete: paths={} segs={} \
-         sweep_ok={} sweep_fail={} fuse_fail={} bodies={} valid={} step={}",
-        diag.input_paths, total_segs,
-        diag.sweep_ok, diag.fallback_capsule,
-        diag.fuse_failures, diag.connected_bodies,
-        if diag.brep_valid { "yes" } else { "NO" },
-        if diag.step_ok    { "ok"  } else { "FAIL" },
+        "[brep] export complete (cadcore): paths={} ok={} segs={}",
+        capped_tps.len(), ok_count, total_segs
     );
 
     Ok(ExportStats {
         toolpaths: capped_tps.len(),
-        solids:    diag.connected_bodies as usize,
+        solids:    ok_count,
         segments:  total_segs,
     })
 }
