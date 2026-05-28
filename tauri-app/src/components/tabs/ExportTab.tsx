@@ -98,6 +98,14 @@ export function ExportTab() {
         corner_mode:         "auto" as const,
         fillet_radius:       0.0,
         solid_fillet_radius: 0.0,
+        structure_length:    scaffold.structure_length,
+        structure_width:     scaffold.structure_width,
+        trim_enabled:        scaffold.trim_enabled,
+        trim_offset:         scaffold.trim_offset,
+        electrodes_enabled:  scaffold.electrodes_enabled,
+        electrode_thickness: scaffold.electrode_thickness,
+        fuse_layers:         scaffold.fuse_layers,
+        layer_spacing:       scaffold.layer_spacing,
       };
       const transformedParsed = applyTransformToParseResult(parsed, transform);
       const res = await invoke<BrepExportResult>("export_brep_step", {
