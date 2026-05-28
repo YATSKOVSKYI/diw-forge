@@ -27,6 +27,7 @@ import {
   type MaterialState,
   type MaterialTexture,
   type MeshData,
+  type PShapeScaffoldParams,
   type RenderState,
   type RenderStats,
   type Segment,
@@ -58,6 +59,8 @@ export class ThreeScene {
   private modelGroup: THREE.Group;
   private mesh:     THREE.Mesh | null = null;
   private edgeLines: THREE.LineSegments | null = null;
+  private electrodesGroup: THREE.Group | null = null;
+  private currentScaffold: PShapeScaffoldParams | null = null;
   // MeshPhysicalMaterial extends MeshStandardMaterial with clearcoat, sheen,
   // transmission, iridescence etc. — required for realistic ceramic + glaze.
   private material: THREE.MeshPhysicalMaterial;
@@ -435,6 +438,9 @@ export class ThreeScene {
       };
     }
     this.applyModelTransform();
+    if (this.currentScaffold) {
+      this.setScaffold(this.currentScaffold);
+    }
   }
 
   setMaterial(m: MaterialState) {
@@ -1293,6 +1299,20 @@ export class ThreeScene {
       this.modelGroup.remove(this.edgeLines);
       this.edgeLines.geometry.dispose();
     }
+    if (this.electrodesGroup) {
+      this.modelGroup.remove(this.electrodesGroup);
+      this.electrodesGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.geometry.dispose();
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => m.dispose());
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+      this.electrodesGroup = null;
+    }
     this.material.dispose();
     this.edgeMaterial.dispose();
     this.grid.geometry.dispose();
@@ -1358,6 +1378,20 @@ export class ThreeScene {
       this.modelGroup.remove(this.mesh);
       this.mesh.geometry.dispose();
       this.mesh = null;
+    }
+    if (this.electrodesGroup) {
+      this.modelGroup.remove(this.electrodesGroup);
+      this.electrodesGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.geometry.dispose();
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => m.dispose());
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+      this.electrodesGroup = null;
     }
     this.baseBounds = null;
     this.lastBounds = null;
@@ -1509,6 +1543,79 @@ export class ThreeScene {
     // Lift the model by the plate thickness so it sits on top of the glass.
     this.substrateLift = s.thickness;
     this.applyModelTransform();
+  }
+
+  setScaffold(s: PShapeScaffoldParams) {
+    this.currentScaffold = s;
+    // ── Tear down previous electrodes ─────────────────────────────────────────
+    if (this.electrodesGroup) {
+      this.modelGroup.remove(this.electrodesGroup);
+      this.electrodesGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.geometry.dispose();
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => m.dispose());
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+      this.electrodesGroup = null;
+    }
+
+    if (!s.electrodes_enabled) {
+      return;
+    }
+
+    // Create the group
+    this.electrodesGroup = new THREE.Group();
+
+    // Compute dimensions
+    const length = s.structure_length;
+    const width = s.structure_width;
+    const thickness = s.electrode_thickness;
+    // zmax = layer_spacing * (layer_count - 1) + filament_diameter
+    const height = s.layer_spacing * (s.layer_count - 1) + s.filament_diameter;
+
+    // We use a high-fidelity physical material for wowed metallic silver electrodes
+    const electrodeMat = new THREE.MeshPhysicalMaterial({
+      color: "#C0C0C0",
+      metalness: 1.0,
+      roughness: 0.1,
+      clearcoat: 0.8,
+      clearcoatRoughness: 0.1,
+      envMapIntensity: this.renderState.env_intensity,
+    });
+
+    if (this.envTarget) {
+      electrodeMat.envMap = this.envTarget.texture;
+    }
+
+    // Geometry for left and right electrode plates
+    const leftGeom = new THREE.BoxGeometry(length, thickness, height);
+    const rightGeom = new THREE.BoxGeometry(length, thickness, height);
+
+    const leftPlate = new THREE.Mesh(leftGeom, electrodeMat);
+    const rightPlate = new THREE.Mesh(rightGeom, electrodeMat);
+
+    leftPlate.castShadow = true;
+    leftPlate.receiveShadow = true;
+    rightPlate.castShadow = true;
+    rightPlate.receiveShadow = true;
+
+    // Position of left plate: Y centered at s.trim_offset - thickness / 2, Z centered at height / 2, X centered at length / 2
+    const yLeft = s.trim_offset - thickness / 2;
+    leftPlate.position.set(length / 2, yLeft, height / 2);
+
+    // Position of right plate: Y centered at width - s.trim_offset + thickness / 2, Z centered at height / 2, X centered at length / 2
+    const yRight = width - s.trim_offset + thickness / 2;
+    rightPlate.position.set(length / 2, yRight, height / 2);
+
+    this.electrodesGroup.add(leftPlate);
+    this.electrodesGroup.add(rightPlate);
+
+    // Add electrodesGroup to modelGroup so they follow its transformations (rotate/pan/scale)
+    this.modelGroup.add(this.electrodesGroup);
   }
 
   // ── Print simulation ─────────────────────────────────────────────────────────
