@@ -1557,12 +1557,33 @@ export class ThreeScene {
       color: 0xc6d0d8, metalness: 0.92, roughness: 0.12,
       envMapIntensity: 1.2,
     });
-    const barrelMat = new THREE.MeshStandardMaterial({
-      color: 0xeef1f4, metalness: 0.04, roughness: 0.38,
-      envMapIntensity: 0.9,
+    // Premium translucent syringe barrel material
+    const barrelMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.35,
+      roughness: 0.15,
+      metalness: 0.05,
+      transmission: 0.9,
+      thickness: 1.2,
+      ior: 1.47,
+      side: THREE.DoubleSide,
     });
-    const pasteMat = new THREE.MeshStandardMaterial({
-      color: 0xddd4be, metalness: 0.0, roughness: 0.94,
+    // Opaque ceramic paste inside (matching look-tab physical settings)
+    const pasteMat = new THREE.MeshPhysicalMaterial({
+      color: this.simMaterialState?.override_color
+        ? this.simMaterialState.color
+        : 0xddd4be,
+      roughness:       this.material.roughness,
+      metalness:       this.material.metalness,
+      clearcoat:       this.material.clearcoat,
+      clearcoatRoughness: this.material.clearcoatRoughness,
+      sheen:           this.material.sheen,
+      sheenColor:      this.material.sheenColor.clone(),
+      sheenRoughness:  this.material.sheenRoughness,
+      normalMap:       this.material.normalMap,
+      normalScale:     this.material.normalScale ? this.material.normalScale.clone() : undefined,
+      envMapIntensity: this.material.envMapIntensity,
     });
     // Ring end-cap material — DoubleSide so it's visible from any angle
     const ringMat = new THREE.MeshStandardMaterial({
@@ -1574,7 +1595,20 @@ export class ThreeScene {
       color: 0x020203,
       side: THREE.BackSide,
     });
-    mats.push(steel, barrelMat, pasteMat, ringMat, boreMat);
+    // Luer hub colored plastic / anodized aluminum
+    const hubMat = new THREE.MeshStandardMaterial({
+      color: 0x4fc3f7, metalness: 0.8, roughness: 0.2,
+    });
+    // Black rubber plunger piston
+    const rubberMat = new THREE.MeshStandardMaterial({
+      color: 0x1d1d1f, roughness: 0.85, metalness: 0.0,
+    });
+    // Plunger rod (steel or matching plastic)
+    const rodMat = new THREE.MeshStandardMaterial({
+      color: 0xdae2e8, metalness: 0.8, roughness: 0.2,
+    });
+
+    mats.push(steel, barrelMat, pasteMat, ringMat, boreMat, hubMat, rubberMat, rodMat);
 
     // ── Geometry helpers ───────────────────────────────────────────────────
     const addCyl = (
@@ -1601,18 +1635,20 @@ export class ThreeScene {
       group.add(mesh);
     };
 
-    // ── Needle — hollow dispensing tube ──────────────────────────────────
-    // Inner bore  = filament diameter (the channel through which paste flows).
-    // Outer radius adds a thin stainless wall (~30 % of bore radius, min 0.10 mm).
-    // The tube is OPEN-ENDED so the bore is visible at both ends.
+    // ── Proportions scaled relative to filament diameter ──────────────────
     const innerR     = filamentDiameter / 2;
-    // Wall ~15 % of bore radius (half of the previous 30 %) so the tube looks fine
-    // and realistic without being visually chunky.
     const wallThk    = Math.max(0.05, innerR * 0.15);
     const outerR     = Math.max(0.24, innerR + wallThk);
-    const NEEDLE_LEN = 22.0;
+    const NEEDLE_LEN = 16.5; // Shortened by 25% from 22.0
     const SEGS       = 24;
 
+    const hubRadius   = Math.max(2.5, outerR * 2.0);
+    const collarRadius = Math.max(3.5, outerR * 2.5);
+    const barrelRadius = Math.max(8.0, outerR * 5.0);
+    const barrelInnerRadius = barrelRadius - Math.max(0.6, barrelRadius * 0.08);
+    const barrelLen   = Math.max(40.0, barrelRadius * 4.0);
+
+    // ── Needle — hollow dispensing tube ──────────────────────────────────
     // Outer barrel — open-ended so end rings and bore are visible
     const outerMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(outerR, outerR, NEEDLE_LEN, SEGS, 1, true),
@@ -1623,7 +1659,6 @@ export class ThreeScene {
     group.add(outerMesh);
 
     // Tip annular face (Z = 0) — metal ring showing the wall cross-section.
-    // RingGeometry lies in the XY plane facing +Z; flip to face downward (−Z).
     const tipRing = new THREE.Mesh(
       new THREE.RingGeometry(innerR, outerR, SEGS),
       ringMat,
@@ -1632,7 +1667,7 @@ export class ThreeScene {
     tipRing.position.z = 0.001;   // ε above Z=0 prevents z-fighting with floor
     group.add(tipRing);
 
-    // Top annular face (Z = NEEDLE_LEN) — default orientation faces +Z
+    // Top annular face (Z = NEEDLE_LEN)
     const topRing = new THREE.Mesh(
       new THREE.RingGeometry(innerR, outerR, SEGS),
       ringMat,
@@ -1640,7 +1675,7 @@ export class ThreeScene {
     topRing.position.z = NEEDLE_LEN - 0.001;
     group.add(topRing);
 
-    // Inner bore surface — BackSide dark cylinder; shows a dark hollow at the tip
+    // Inner bore surface — BackSide dark cylinder
     const boreMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(innerR, innerR, NEEDLE_LEN, SEGS, 1, true),
       boreMat,
@@ -1650,33 +1685,31 @@ export class ThreeScene {
     group.add(boreMesh);
 
     // ── Live extrusion material ────────────────────────────────────────────
-    // Separate from pasteMat so its colour can be updated every frame to match
-    // the current section's colour (perimeter, infill, etc.).
-    // roughness / metalness mirror the Look-tab material settings at start;
-    // updateSimMaterial() keeps them in sync during playback.
-    const extrusionMat = new THREE.MeshStandardMaterial({
-      color:           0xddd4be,
-      roughness:       Math.max(pasteMat.roughness, 0.045),
-      metalness:       pasteMat.metalness,
-      envMapIntensity: 0.1,
+    const extrusionMat = new THREE.MeshPhysicalMaterial({
+      color:           this.simMaterialState?.override_color
+        ? this.simMaterialState.color
+        : 0xddd4be,
+      roughness:       this.material.roughness,
+      metalness:       this.material.metalness,
+      clearcoat:       this.material.clearcoat,
+      clearcoatRoughness: this.material.clearcoatRoughness,
+      sheen:           this.material.sheen,
+      sheenColor:      this.material.sheenColor.clone(),
+      sheenRoughness:  this.material.sheenRoughness,
+      normalMap:       this.material.normalMap,
+      normalScale:     this.material.normalScale ? this.material.normalScale.clone() : undefined,
+      envMapIntensity: this.material.envMapIntensity,
     });
     mats.push(extrusionMat);
 
     // ── 90-degree extrusion elbow ──────────────────────────────────────────
-    // Wrapped in a sub-group so it can be rotated each frame by setSimProgress
-    // to always point OPPOSITE to the travel direction (paste trails behind).
-    //
-    // Shape: exits the bore going −Z (downward from the tip), curves 90° to
-    // go in the −X direction (the initial "backward" reference direction).
-    // setSimProgress rotates this group around Z to match actual travel angle.
     const elbowGroup = new THREE.Group();
     group.add(elbowGroup);
     group.userData.elbowGroup  = elbowGroup;
     group.userData.extrusionMat = extrusionMat;
+    group.userData.pasteMat     = pasteMat;
 
     const bendR = innerR * 1.4;          // quarter-circle bend radius (30 % shorter)
-    // Stub length = bendR (50 % shorter than previous 2×bendR).
-    // Shorter tail causes less visual clipping at sharp turns.
     const stubLen = bendR;
     const elbowCurve = new THREE.QuadraticBezierCurve3(
       new THREE.Vector3(0,        0, 0),         // start: bore exit at nozzle tip
@@ -1686,22 +1719,42 @@ export class ThreeScene {
     const elbowTube = new THREE.TubeGeometry(
       elbowCurve,
       10,              // tubular segments
-      innerR * 0.95,  // tube radius ≈ bore radius
+      innerR,          // tube radius = bore radius (exact match)
       12,              // radial segments
       false,
     );
     elbowGroup.add(new THREE.Mesh(elbowTube, extrusionMat));
 
-    // ── Luer-lock / mount ─────────────────────────────────────────────────
-    addCyl(7.0,  outerR, 8.0,  26.0, steel);   // luer:    Z 22..30
-    addCyl(7.0,  7.0,    6.0,  33.0, steel);   // collar:  Z 30..36
+    // ── Luer-lock Hub & Syringe assembly ──────────────────────────────────
+    // Needle Hub (colored plastic hub of needle): Z: NEEDLE_LEN .. NEEDLE_LEN + 5.0
+    addCyl(hubRadius, outerR, 5.0, NEEDLE_LEN + 2.5, hubMat, true);
+    // Hub collar flange: Z: NEEDLE_LEN + 5.0 .. NEEDLE_LEN + 6.0
+    addCyl(hubRadius + 0.6, hubRadius + 0.6, 1.0, NEEDLE_LEN + 5.5, steel, true);
 
-    // ── Syringe barrel ────────────────────────────────────────────────────
-    addCyl(13.5, 13.5, 60.0, 66.0, barrelMat, true);  // barrel: Z 36..96
-    addCyl(12.2, 12.2,  2.0, 97.0, pasteMat);          // paste:  Z 96..98
+    // Syringe Luer Collar: Z: NEEDLE_LEN + 5.0 .. NEEDLE_LEN + 10.0
+    addCyl(collarRadius, collarRadius, 5.0, NEEDLE_LEN + 7.5, barrelMat, true);
+    // Syringe Nose Cone: Z: NEEDLE_LEN + 10.0 .. NEEDLE_LEN + 13.0
+    addCyl(barrelRadius, collarRadius, 3.0, NEEDLE_LEN + 11.5, barrelMat, true);
 
-    // Finger-grip ear-tabs
-    addBox(36, 7, 4, 35, steel, false);                 // ears:   Z 33..37
+    // Syringe Barrel Body: Z: NEEDLE_LEN + 13.0 .. NEEDLE_LEN + 13.0 + barrelLen
+    addCyl(barrelRadius, barrelRadius, barrelLen, NEEDLE_LEN + 13.0 + barrelLen / 2, barrelMat, true);
+
+    // Opaque Ceramic Paste inside the barrel
+    const pasteHeight = barrelLen * 0.65;
+    const pasteZ = NEEDLE_LEN + 13.0 + pasteHeight / 2;
+    addCyl(barrelInnerRadius - 0.05, barrelInnerRadius - 0.05, pasteHeight, pasteZ, pasteMat);
+
+    // Black Rubber Plunger/Piston on top of paste
+    const plungerZ = NEEDLE_LEN + 13.0 + pasteHeight + 2.5;
+    addCyl(barrelInnerRadius - 0.05, barrelInnerRadius - 0.05, 5.0, plungerZ, rubberMat);
+
+    // Metal Plunger Rod extending out of the top
+    const rodLen = (barrelLen - pasteHeight - 5.0) + 20.0;
+    const rodZ = NEEDLE_LEN + 13.0 + pasteHeight + 5.0 + rodLen / 2;
+    addCyl(collarRadius * 0.6, collarRadius * 0.6, rodLen, rodZ, rodMat);
+
+    // Finger flanges (ears)
+    addBox(barrelRadius * 2.8, barrelRadius * 1.5, 3.0, NEEDLE_LEN + 13.0 + barrelLen + 1.5, barrelMat, true);
 
     // ── Lighting ──────────────────────────────────────────────────────────
     const nozzleLight = new THREE.PointLight(0xfff4e0, 14, 55, 1.7);
@@ -1709,7 +1762,7 @@ export class ThreeScene {
     group.add(nozzleLight);
 
     const bodyLight = new THREE.PointLight(0xe8eeff, 3, 80, 1.5);
-    bodyLight.position.set(0, 0, 60);
+    bodyLight.position.set(0, 0, NEEDLE_LEN + 13.0 + barrelLen / 2);
     group.add(bodyLight);
 
     // Very subtle glow sphere at nozzle tip (ceramic is cold — nearly invisible)
@@ -1888,13 +1941,18 @@ export class ThreeScene {
         }
 
         // ── Sync extrusion colour to current section / material override ───
-        const extrusionMat = this.simNozzleGroup.userData.extrusionMat as THREE.MeshStandardMaterial | null;
+        const extrusionMat = this.simNozzleGroup.userData.extrusionMat as THREE.MeshPhysicalMaterial | null;
         if (extrusionMat && this.simSegments && this.simMaterialState) {
           const seg = this.simSegments[segIdx];
           const hex = this.simMaterialState.override_color
             ? this.simMaterialState.color
             : (SECTION_COLOR[seg.section] ?? "#cccccc");
           extrusionMat.color.set(hex);
+        }
+
+        const pasteMat = this.simNozzleGroup.userData.pasteMat as THREE.MeshPhysicalMaterial | null;
+        if (pasteMat && this.simMaterialState) {
+          pasteMat.color.set(this.simMaterialState.color);
         }
 
         this.simNozzleGroup.visible = true;
@@ -1915,12 +1973,59 @@ export class ThreeScene {
   updateSimMaterial(mat: MaterialState) {
     this.simMaterialState = mat;
     if (this.simNozzleGroup) {
-      const extrusionMat = this.simNozzleGroup.userData.extrusionMat as THREE.MeshStandardMaterial | null;
+      const extrusionMat = this.simNozzleGroup.userData.extrusionMat as THREE.MeshPhysicalMaterial | null;
       if (extrusionMat) {
         extrusionMat.roughness       = Math.max(mat.roughness, 0.045);
         extrusionMat.metalness       = mat.metallic;
-        extrusionMat.envMapIntensity = 0.1 + mat.metallic * 0.8;
+        extrusionMat.clearcoat       = mat.clearcoat;
+        extrusionMat.clearcoatRoughness = mat.clearcoat_roughness;
+        extrusionMat.sheen           = mat.sheen;
+        extrusionMat.sheenColor.set(mat.sheen_color);
+        extrusionMat.sheenRoughness  = Math.min(0.92, Math.max(0.3, mat.roughness));
+        extrusionMat.envMapIntensity = this.material.envMapIntensity;
+        extrusionMat.normalMap       = this.material.normalMap;
+        if (this.material.normalScale && extrusionMat.normalScale) {
+          extrusionMat.normalScale.copy(this.material.normalScale);
+        }
+        
+        // Sync color immediately
+        if (mat.override_color) {
+          extrusionMat.color.set(mat.color);
+        } else if (this.simSegments && this.simAllCumDist) {
+          const distanceMm = this.simProgressUniform.value;
+          const cumDist = this.simAllCumDist;
+          const n = cumDist.length;
+          let lo = 0, hi = n - 1;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (cumDist[mid] < distanceMm) lo = mid + 1;
+            else                            hi = mid;
+          }
+          const segIdx = Math.min(lo, n - 1);
+          if (segIdx < n) {
+            const seg = this.simSegments[segIdx];
+            extrusionMat.color.set(SECTION_COLOR[seg.section] ?? "#cccccc");
+          }
+        }
         extrusionMat.needsUpdate     = true;
+      }
+
+      const pasteMat = this.simNozzleGroup.userData.pasteMat as THREE.MeshPhysicalMaterial | null;
+      if (pasteMat) {
+        pasteMat.color.set(mat.color);
+        pasteMat.roughness       = Math.max(mat.roughness, 0.045);
+        pasteMat.metalness       = mat.metallic;
+        pasteMat.clearcoat       = mat.clearcoat;
+        pasteMat.clearcoatRoughness = mat.clearcoat_roughness;
+        pasteMat.sheen           = mat.sheen;
+        pasteMat.sheenColor.set(mat.sheen_color);
+        pasteMat.sheenRoughness  = Math.min(0.92, Math.max(0.3, mat.roughness));
+        pasteMat.envMapIntensity = this.material.envMapIntensity;
+        pasteMat.normalMap       = this.material.normalMap;
+        if (this.material.normalScale && pasteMat.normalScale) {
+          pasteMat.normalScale.copy(this.material.normalScale);
+        }
+        pasteMat.needsUpdate     = true;
       }
     }
   }
