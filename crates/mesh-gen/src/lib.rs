@@ -202,33 +202,6 @@ fn build_tube_mesh_impl(
 // Polyline grouping
 // ---------------------------------------------------------------------------
 
-/// Split filtered segments into connected polylines of the same section type.
-///
-/// A new polyline starts whenever the next segment's start position is not
-/// within 0.001 mm of the previous segment's end, or the section type changes.
-fn group_polylines(segs: &[&Segment]) -> Vec<(Vec<[f32; 3]>, SectionType)> {
-    let mut result: Vec<(Vec<[f32; 3]>, SectionType)> = Vec::new();
-    if segs.is_empty() { return result; }
-
-    let mut pts: Vec<[f32; 3]> = vec![segs[0].start, segs[0].end];
-    let mut cur_sec = segs[0].section;
-
-    for seg in segs.iter().skip(1) {
-        let prev_end = *pts.last().unwrap();
-        let connected  = pt_eq(seg.start, prev_end);
-        let same_sec   = seg.section == cur_sec;
-
-        if connected && same_sec {
-            pts.push(seg.end);
-        } else {
-            if pts.len() >= 2 { result.push((pts, cur_sec)); }
-            pts     = vec![seg.start, seg.end];
-            cur_sec = seg.section;
-        }
-    }
-    if pts.len() >= 2 { result.push((pts, cur_sec)); }
-    result
-}
 
 /// Split filtered segments (with cumulative distance info) into connected polylines.
 fn group_polylines_with_info(
@@ -269,19 +242,6 @@ fn pt_eq(a: [f32; 3], b: [f32; 3]) -> bool {
         && (a[2]-b[2]).abs() < 1e-3
 }
 
-// ---------------------------------------------------------------------------
-// Tube builder for a single polyline
-// ---------------------------------------------------------------------------
-
-fn build_polyline_tube(
-    pts:    &[[f32; 3]],
-    color:  [f32; 4],
-    params: &TubeParams,
-) -> (Vec<Vertex>, Vec<u32>) {
-    let pts_with_info: Vec<([f32; 3], f32)> = pts.iter().map(|&p| (p, 0.0)).collect();
-    let (verts, idxs, _) = build_polyline_tube_impl(&pts_with_info, color, params, false);
-    (verts, idxs)
-}
 
 /// Generic tube builder for a polyline that optionally records cumulative distance per vertex.
 fn build_polyline_tube_impl(

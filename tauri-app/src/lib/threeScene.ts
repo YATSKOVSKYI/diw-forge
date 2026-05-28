@@ -196,7 +196,7 @@ export class ThreeScene {
       toneMapped: false,
     });
 
-    const injectShaderReveal = (shader: THREE.Shader) => {
+    const injectShaderReveal = (shader: any) => {
       shader.uniforms.uProgress = this.simProgressUniform;
 
       shader.vertexShader = shader.vertexShader.replace(
@@ -1513,20 +1513,10 @@ export class ThreeScene {
 
   private simAllPositions:   Float32Array | null = null;
   private simAllCumDist:     Float32Array | null = null;
-  private simExtrudeCountAt: Int32Array   | null = null;
   private simTotalDist = 0;
 
-  // InstancedMesh of unit-cylinder beads — one instance per extrusion segment.
-  // Progressive reveal via .count; responds to scene lighting + casts shadows.
-  private simExtrudeMesh: THREE.InstancedMesh | null = null;
-  // Total allocated instance capacity (stored for updateSimMaterial colour re-sweep).
-  private simExtrudeTotal = 0;
   // Segments reference kept so updateSimMaterial can re-apply per-section colours.
   private simSegments: Segment[] | null = null;
-  // Flattened-sphere InstancedMesh placed at every extrusion junction.
-  // Covers the open cylinder ends and merges arc-corner clusters into a smooth blob.
-  // Instance count mirrors simExtrudeTotal — one sphere per extrusion segment start.
-  private simCapMesh: THREE.InstancedMesh | null = null;
 
   // Last MaterialState passed to setSimSegments — used in setSimProgress to colour
   // the live extrusion geometry to match the current section.
@@ -1538,18 +1528,6 @@ export class ThreeScene {
 
   private simNozzleGroup:     THREE.Group    | null = null;
   private simNozzleMaterials: THREE.Material[]       = [];
-
-  // Live bead: a single Mesh updated every frame to span from the current
-  // segment's start to the interpolated nozzle-base position.  Fills the
-  // visual gap between the revealed InstancedMesh beads and the moving elbow
-  // so the extrusion looks continuous instead of snapping at boundaries.
-  private simLiveBead:    THREE.Mesh | null = null;
-  private simLiveBeadMat: THREE.MeshStandardMaterial | null = null;
-  // Z-squash factor cached from setSimSegments for per-frame live bead scaling.
-  private simZSquash = 1.0;
-  // Scratch objects — allocated once, reused every animation frame.
-  private readonly _liveBDir  = new THREE.Vector3();
-  private readonly _liveYAxis = new THREE.Vector3(0, 1, 0);
 
   // ── Ceramic syringe extruder builder ─────────────────────────────────────
   //
@@ -1793,10 +1771,8 @@ export class ThreeScene {
     // Allocate arrays
     const allPos         = new Float32Array(n * 6);
     const cumDist        = new Float32Array(n);
-    const extrudeCountAt = new Int32Array(n);
 
     let totalDist = 0;
-    let extrIdx   = 0;
     // Bounding-box accumulators for shadow-camera update
     let minX =  Infinity, minY =  Infinity, minZ =  Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -1825,14 +1801,10 @@ export class ThreeScene {
         const pz = pt[2] + zOff;
         if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz;
       }
-
-      if (seg.is_extrusion) extrIdx++;
-      extrudeCountAt[i] = extrIdx;
     }
 
     this.simAllPositions   = allPos;
     this.simAllCumDist     = cumDist;
-    this.simExtrudeCountAt = extrudeCountAt;
     this.simTotalDist      = totalDist;
 
     // Update shadow-camera frustum to the actual segment extents so the
@@ -1969,13 +1941,10 @@ export class ThreeScene {
 
     this.simAllPositions   = null;
     this.simAllCumDist     = null;
-    this.simExtrudeCountAt = null;
     this.simTotalDist      = 0;
-    this.simExtrudeTotal   = 0;
     this.simSegments       = null;
     this.simMaterialState  = null;
     this.simNozzleLift     = 0;
-    this.simZSquash        = 1.0;
 
     // Restore floor/shadow frustum to defaults; setMesh will re-establish
     // proper bounds as soon as the tube mesh is rebuilt after sim exit.

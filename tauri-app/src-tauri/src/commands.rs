@@ -125,11 +125,7 @@ pub struct MeshData {
 /// Convert mesh-gen output (interleaved [`Vertex`]) into SoA arrays — much
 /// cheaper to consume on the JS side and matches Three.js' BufferAttribute
 /// expectations.
-fn pack(verts: Vec<mesh_gen::Vertex>, indices: Vec<u32>) -> MeshData {
-    pack_with_progress(verts, indices, vec![])
-}
-
-fn pack_with_progress(
+fn pack(
     verts: Vec<mesh_gen::Vertex>,
     indices: Vec<u32>,
     progress: Vec<f32>,
@@ -175,7 +171,7 @@ pub fn build_mesh(
     let (verts, idxs, progress) = build_tube_mesh_with_progress(
         &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
     );
-    pack_with_progress(verts, idxs, progress)
+    pack(verts, idxs, progress)
 }
 
 /// Capsule-union "B-Rep preview" mesh — sphere joints + cylinders, identical
@@ -193,7 +189,7 @@ pub fn build_brep_preview(
     let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
         &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
     );
-    pack_with_progress(verts, idxs, progress)
+    pack(verts, idxs, progress)
 }
 
 // ── Mesh exports (STL / OBJ / faceted STEP) ─────────────────────────────────
