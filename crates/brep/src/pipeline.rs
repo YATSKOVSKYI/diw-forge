@@ -243,10 +243,10 @@ fn cadcore_path_segments(
     match corner_mode {
         BrepCornerMode::CenterlineRadius => {
             if corner_radius > 0.0 {
-                let safe_corner_radius = corner_radius.max(profile_radius * 1.01);
-                return rounded_path_from_polyline(points, safe_corner_radius).unwrap_or_else(
-                    |_| sharp_path_from_polyline_samples(points, PathApproxOptions::default()),
-                );
+                return safe_centerline_radius_path(points, corner_radius, profile_radius)
+                    .unwrap_or_else(|| {
+                        sharp_path_from_polyline_samples(points, PathApproxOptions::default())
+                    });
             }
         }
         BrepCornerMode::EdgeChamfer => {
@@ -257,21 +257,96 @@ fn cadcore_path_segments(
                 return sampled;
             }
             if corner_radius > 0.0 {
-                let safe_corner_radius = corner_radius.max(profile_radius * 1.01);
-                return rounded_path_from_polyline(points, safe_corner_radius).unwrap_or_else(
-                    |_| sharp_path_from_polyline_samples(points, PathApproxOptions::default()),
-                );
+                return safe_centerline_radius_path(points, corner_radius, profile_radius)
+                    .unwrap_or_else(|| {
+                        sharp_path_from_polyline_samples(points, PathApproxOptions::default())
+                    });
             }
             if sampled_has_arcs {
                 eprintln!(
-                    "[brep] sampled arc radius is <= profile radius; restoring sharp corner to avoid invalid self-intersecting torus"
+                    "[brep] sampled arc radius is <= profile radius; rebuilding a safe centre-line radius to avoid invalid self-intersecting torus"
                 );
-                return sharp_path_from_polyline_samples(points, PathApproxOptions::default());
+                return safe_centerline_radius_path(points, profile_radius * 1.01, profile_radius)
+                    .unwrap_or_else(|| {
+                        sharp_path_from_polyline_samples(points, PathApproxOptions::default())
+                    });
             }
         }
     }
 
     line_path_segments(points)
+}
+
+fn safe_centerline_radius_path(
+    points: &[Point3],
+    requested_radius: f64,
+    profile_radius: f64,
+) -> Option<Vec<SweepPathSegment>> {
+    let sharp_segments = sharp_path_from_polyline_samples(points, PathApproxOptions::default());
+    let waypoints = path_waypoints(&sharp_segments);
+    if waypoints.len() < 2 {
+        return None;
+    }
+
+    let min_radius = profile_radius * 1.01;
+    let mut radius = requested_radius.max(min_radius);
+    if let Some(max_radius) = max_fitting_corner_radius(&waypoints) {
+        radius = radius.min(max_radius * 0.999);
+    }
+    if radius < min_radius {
+        return None;
+    }
+
+    rounded_path_from_polyline(&waypoints, radius).ok()
+}
+
+fn path_waypoints(path: &[SweepPathSegment]) -> Vec<Point3> {
+    let Some(first) = path.first() else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::with_capacity(path.len() + 1);
+    out.push(first.start());
+    for segment in path {
+        let end = segment.end();
+        if out
+            .last()
+            .map_or(true, |prev| (end - *prev).length() > 1.0e-7)
+        {
+            out.push(end);
+        }
+    }
+    out
+}
+
+fn max_fitting_corner_radius(points: &[Point3]) -> Option<f64> {
+    let mut best = f64::INFINITY;
+    for i in 1..points.len().saturating_sub(1) {
+        let incoming_vec = points[i] - points[i - 1];
+        let outgoing_vec = points[i + 1] - points[i];
+        let incoming_len = incoming_vec.length();
+        let outgoing_len = outgoing_vec.length();
+        let Some(incoming) = cadcore::math::UnitVec3::try_from_vec(incoming_vec) else {
+            continue;
+        };
+        let Some(outgoing) = cadcore::math::UnitVec3::try_from_vec(outgoing_vec) else {
+            continue;
+        };
+
+        let dot = incoming.dot(outgoing).clamp(-1.0, 1.0);
+        if dot > 0.999_999 {
+            continue;
+        }
+
+        let angle = dot.acos();
+        let tan_half = (angle * 0.5).tan();
+        if tan_half <= 1.0e-9 {
+            continue;
+        }
+        best = best.min(incoming_len.min(outgoing_len) / tan_half);
+    }
+
+    best.is_finite().then_some(best)
 }
 
 fn arc_radius(segment: &SweepPathSegment) -> Option<f64> {
@@ -422,7 +497,7 @@ mod tests {
         write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert!(!step.contains("TOROIDAL_SURFACE"));
+        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
         assert!(!step.contains("SPHERICAL_SURFACE"));
     }
 
@@ -483,6 +558,37 @@ mod tests {
     }
 
     #[test]
+    fn centerline_radius_mode_rebuilds_sampled_corner_from_sharp_path() {
+        let mut points = vec![[0.15, -1.0, 0.0], [0.15, 0.0, 0.0]];
+        for k in 1..=24 {
+            let a = std::f64::consts::FRAC_PI_2 * k as f64 / 24.0;
+            points.push([0.15 * a.cos(), 0.15 * a.sin(), 0.0]);
+        }
+        points.push([-1.0, 0.15, 0.0]);
+
+        let toolpaths = vec![Toolpath {
+            layer: 0,
+            feature: SectionType::Infill,
+            points,
+        }];
+        let params = BrepParams {
+            radius: 0.2,
+            fillet_radius: 0.8,
+            corner_mode: BrepCornerMode::CenterlineRadius,
+            ..BrepParams::default()
+        };
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+
+        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step = String::from_utf8(out).unwrap();
+
+        assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
+        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
+        assert!(!step.contains("SPHERICAL_SURFACE"));
+    }
+
+    #[test]
     fn rounded_scaffold_pipeline_exports() {
         let mut scaffold = PShapeScaffoldParams::default();
         scaffold.layer_count = 1;
@@ -502,7 +608,7 @@ mod tests {
         write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert!(!step.contains("TOROIDAL_SURFACE"));
+        assert!(step.contains("TOROIDAL_SURFACE"));
         assert!(!step.contains("SPHERICAL_SURFACE"));
     }
 }
