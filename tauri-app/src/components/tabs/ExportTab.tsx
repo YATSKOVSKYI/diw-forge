@@ -92,7 +92,7 @@ export function ExportTab() {
     try {
       const brepParams = {
         radius:              tube.diameter / 2,
-        simplify_eps:        0.0,
+        simplify_eps:        0.005,
         max_segments:        0,
         fuse_mode:           "per_path" as const,
         fuzzy_tolerance:     0.002,
