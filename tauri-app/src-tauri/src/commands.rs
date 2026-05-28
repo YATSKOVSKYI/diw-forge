@@ -13,7 +13,11 @@ use std::sync::atomic::AtomicUsize;
 use brep::{write_brep_step, BrepParams, ExportStats};
 use gcode_parser::{ParseResult, SectionType};
 use mesh_export::{write_obj, write_step, write_stl};
-use mesh_gen::{build_brep_preview_mesh, build_tube_mesh, TubeParams};
+use mesh_gen::{
+    build_brep_preview_mesh, build_tube_mesh,
+    build_tube_mesh_with_progress, build_brep_preview_mesh_with_progress,
+    TubeParams,
+};
 use scaffold_gen::{
     compute_layout, generate_p_shape_scaffold, generate_scaffold_gcode,
     snap_to_clean_tile, LayoutSummary, PShapeScaffoldParams,
@@ -115,12 +119,21 @@ pub struct MeshData {
     pub indices:   Vec<u32>,
     pub vertex_count: u32,
     pub index_count:  u32,
+    pub progress:  Vec<f32>,    // cumulative distance per vertex in mm
 }
 
 /// Convert mesh-gen output (interleaved [`Vertex`]) into SoA arrays — much
 /// cheaper to consume on the JS side and matches Three.js' BufferAttribute
 /// expectations.
 fn pack(verts: Vec<mesh_gen::Vertex>, indices: Vec<u32>) -> MeshData {
+    pack_with_progress(verts, indices, vec![])
+}
+
+fn pack_with_progress(
+    verts: Vec<mesh_gen::Vertex>,
+    indices: Vec<u32>,
+    progress: Vec<f32>,
+) -> MeshData {
     let n = verts.len();
     let mut positions = Vec::with_capacity(n * 3);
     let mut normals   = Vec::with_capacity(n * 3);
@@ -135,6 +148,7 @@ fn pack(verts: Vec<mesh_gen::Vertex>, indices: Vec<u32>) -> MeshData {
         positions, normals, colors, indices,
         vertex_count: n as u32,
         index_count,
+        progress,
     }
 }
 
@@ -158,10 +172,10 @@ pub fn build_mesh(
     layer_max:       u32,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
-    let (verts, idxs) = build_tube_mesh(
+    let (verts, idxs, progress) = build_tube_mesh_with_progress(
         &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
     );
-    pack(verts, idxs)
+    pack_with_progress(verts, idxs, progress)
 }
 
 /// Capsule-union "B-Rep preview" mesh — sphere joints + cylinders, identical
@@ -176,10 +190,10 @@ pub fn build_brep_preview(
     layer_max:       u32,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
-    let (verts, idxs) = build_brep_preview_mesh(
+    let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
         &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
     );
-    pack(verts, idxs)
+    pack_with_progress(verts, idxs, progress)
 }
 
 // ── Mesh exports (STL / OBJ / faceted STEP) ─────────────────────────────────
