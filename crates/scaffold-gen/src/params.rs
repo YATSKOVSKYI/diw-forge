@@ -123,6 +123,22 @@ pub struct PShapeScaffoldParams {
     /// Default: 1.75 (standard FDM filament).  For a 10 mL syringe with
     /// ~14.5 mm inner diameter, set this to 14.5.
     pub feed_diameter: f32,
+
+    /// Whether scaffold terminal trimming is enabled.
+    #[serde(default)]
+    pub trim_enabled: bool,
+    /// Distance to trim from opposing ends, in mm (usually a fraction of filament diameter).
+    #[serde(default)]
+    pub trim_offset: f32,
+    /// Whether silver electrode plates are enabled.
+    #[serde(default)]
+    pub electrodes_enabled: bool,
+    /// Thickness of silver plate electrodes, mm.
+    #[serde(default)]
+    pub electrode_thickness: f32,
+    /// Toggle to merge all layers into a single B-Rep solid object.
+    #[serde(default)]
+    pub fuse_layers: bool,
 }
 
 impl Default for PShapeScaffoldParams {
@@ -155,6 +171,11 @@ impl Default for PShapeScaffoldParams {
             first_layer_speed:    0.5,
             extrusion_multiplier: 1.0,
             feed_diameter:        1.75,
+            trim_enabled:         false,
+            trim_offset:          0.2, // default to half of default filament radius (0.4 / 2)
+            electrodes_enabled:   false,
+            electrode_thickness:  0.5, // 0.5 mm silver plates
+            fuse_layers:          false,
         }
     }
 }
@@ -224,6 +245,8 @@ impl PShapeScaffoldParams {
         nonneg("line_path_radius", self.line_path_radius)?;
         pos("feed_diameter",      self.feed_diameter)?;
         nonneg("extrusion_multiplier", self.extrusion_multiplier)?;
+        nonneg("trim_offset",          self.trim_offset)?;
+        nonneg("electrode_thickness",  self.electrode_thickness)?;
         if self.first_layer_speed <= 0.0 || self.first_layer_speed > 1.0 {
             return Err(ScaffoldError::NonPositive { field: "first_layer_speed", value: self.first_layer_speed });
         }

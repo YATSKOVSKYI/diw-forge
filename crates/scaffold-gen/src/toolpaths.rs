@@ -371,12 +371,29 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
             extend_endpoints(&mut pts, p.filament_diameter * 0.5);
         }
 
-        prev_end = pts.last().copied();
-        out.push(Toolpath {
-            layer_index,
-            path_index: layer_index, // one path per layer
-            points: pts,
-        });
+        if p.trim_enabled {
+            let y_min = p.trim_offset;
+            let y_max = p.structure_width - p.trim_offset;
+            let clipped = clip_points_by_y_planes(&pts, y_min, y_max);
+            for (sub_idx, sub_pts) in clipped.into_iter().enumerate() {
+                if sub_pts.len() < 2 { continue; }
+                if sub_idx == 0 {
+                    prev_end = sub_pts.last().copied();
+                }
+                out.push(Toolpath {
+                    layer_index,
+                    path_index: layer_index * 1000 + sub_idx as u32,
+                    points: sub_pts,
+                });
+            }
+        } else {
+            prev_end = pts.last().copied();
+            out.push(Toolpath {
+                layer_index,
+                path_index: layer_index, // one path per layer
+                points: pts,
+            });
+        }
     }
     out
 }
@@ -1551,3 +1568,82 @@ mod tests {
     }
 
 }
+
+fn clip_points_by_y_planes(points: &[[f32; 3]], y_min: f32, y_max: f32) -> Vec<Vec<[f32; 3]>> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    
+    // First clip by y_min plane (keeping Y >= y_min)
+    let step1 = clip_by_single_y_plane(points, y_min, true);
+    
+    // Then clip each resulting sub-polyline by y_max plane (keeping Y <= y_max)
+    let mut final_polys = Vec::new();
+    for poly in step1 {
+        let step2 = clip_by_single_y_plane(&poly, y_max, false);
+        final_polys.extend(step2);
+    }
+    final_polys
+}
+
+fn clip_by_single_y_plane(points: &[[f32; 3]], y_val: f32, keep_above: bool) -> Vec<Vec<[f32; 3]>> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    let mut current = Vec::new();
+
+    let is_inside = |pt: [f32; 3]| -> bool {
+        if keep_above {
+            pt[1] >= y_val - 1e-5
+        } else {
+            pt[1] <= y_val + 1e-5
+        }
+    };
+
+    let get_intersection = |p1: [f32; 3], p2: [f32; 3]| -> [f32; 3] {
+        let dy = p2[1] - p1[1];
+        if dy.abs() < 1e-6 {
+            return p1;
+        }
+        let t = (y_val - p1[1]) / dy;
+        [
+            p1[0] + (p2[0] - p1[0]) * t,
+            y_val,
+            p1[2] + (p2[2] - p1[2]) * t,
+        ]
+    };
+
+    let mut prev = points[0];
+    let mut prev_inside = is_inside(prev);
+
+    if prev_inside {
+        current.push(prev);
+    }
+
+    for &pt in points.iter().skip(1) {
+        let curr_inside = is_inside(pt);
+        if prev_inside && curr_inside {
+            current.push(pt);
+        } else if prev_inside && !curr_inside {
+            let intersect = get_intersection(prev, pt);
+            current.push(intersect);
+            if current.len() >= 2 {
+                result.push(current);
+            }
+            current = Vec::new();
+        } else if !prev_inside && curr_inside {
+            let intersect = get_intersection(prev, pt);
+            current.push(intersect);
+            current.push(pt);
+        }
+        prev = pt;
+        prev_inside = curr_inside;
+    }
+
+    if current.len() >= 2 {
+        result.push(current);
+    }
+    result
+}
+

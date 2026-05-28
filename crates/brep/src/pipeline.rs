@@ -100,6 +100,30 @@ pub struct BrepParams {
     /// Corner handling mode for CAD export.
     #[serde(default)]
     pub corner_mode: BrepCornerMode,
+    /// Structure length (X extent), mm.
+    #[serde(default)]
+    pub structure_length: f64,
+    /// Structure width (Y extent), mm.
+    #[serde(default)]
+    pub structure_width: f64,
+    /// Toggle to enable trimming of sacrificial outer zones.
+    #[serde(default)]
+    pub trim_enabled: bool,
+    /// Trimming offset distance, mm.
+    #[serde(default)]
+    pub trim_offset: f64,
+    /// Toggle to enable adjacent silver plate electrodes.
+    #[serde(default)]
+    pub electrodes_enabled: bool,
+    /// Electrode plate thickness, mm.
+    #[serde(default)]
+    pub electrode_thickness: f64,
+    /// Toggle to merge/fuse all layer solids into a single B-Rep object.
+    #[serde(default)]
+    pub fuse_layers: bool,
+    /// Vertical step between consecutive layers, mm.
+    #[serde(default)]
+    pub layer_spacing: f64,
 }
 
 impl Default for BrepParams {
@@ -117,6 +141,14 @@ impl Default for BrepParams {
             fillet_radius: 0.0,
             solid_fillet_radius: 0.0,
             corner_mode: BrepCornerMode::Auto,
+            structure_length: 20.0,
+            structure_width: 20.0,
+            trim_enabled: false,
+            trim_offset: 0.2,
+            electrodes_enabled: false,
+            electrode_thickness: 0.5,
+            fuse_layers: false,
+            layer_spacing: 0.3,
         }
     }
 }
@@ -176,13 +208,73 @@ pub fn write_brep_step(
             name: Some(format!("path_{idx}")),
         };
 
-        match sweep_circle_along_path(&mut brep, &path_segments, params.radius, &opts) {
+        // Detect cut planes at endpoints
+        let mut start_cut_normal = None;
+        let mut end_cut_normal = None;
+        if params.trim_enabled && !path_segments.is_empty() {
+            let y_left = params.trim_offset;
+            let y_right = params.structure_width - params.trim_offset;
+            let p_start = path_segments[0].start();
+            let p_end = path_segments.last().unwrap().end();
+            if (p_start.y - y_left).abs() < 1e-3 {
+                start_cut_normal = Some(cadcore::math::UnitVec3::Y);
+            } else if (p_start.y - y_right).abs() < 1e-3 {
+                start_cut_normal = Some(-cadcore::math::UnitVec3::Y);
+            }
+            if (p_end.y - y_left).abs() < 1e-3 {
+                end_cut_normal = Some(cadcore::math::UnitVec3::Y);
+            } else if (p_end.y - y_right).abs() < 1e-3 {
+                end_cut_normal = Some(-cadcore::math::UnitVec3::Y);
+            }
+        }
+
+        match cadcore::ops::sweep_circle_along_path_with_caps(
+            &mut brep,
+            &path_segments,
+            params.radius,
+            &opts,
+            start_cut_normal,
+            end_cut_normal,
+        ) {
             Ok(_) => ok_count += 1,
             Err(err) => eprintln!("[brep] path {idx}: {err}"),
         }
 
         let pct = 5 + (idx + 1) * 80 / n_tp;
         progress.store(pct.min(85), Ordering::Relaxed);
+    }
+
+    if params.electrodes_enabled {
+        let xmin = 0.0;
+        let xmax = params.structure_length;
+        let zmin = 0.0;
+        let zmax = params.layer_spacing * capped_tps.iter().map(|tp| tp.layer).max().unwrap_or(0) as f64 + params.radius * 2.0;
+
+        let y_left = params.trim_offset;
+        let y_right = params.structure_width - params.trim_offset;
+        let th = params.electrode_thickness;
+
+        // Left silver plate
+        let _ = cadcore::ops::build_solid_box(
+            &mut brep,
+            xmin, xmax,
+            y_left - th, y_left,
+            zmin, zmax,
+            Some("electrode_left".to_string()),
+        );
+
+        // Right silver plate
+        let _ = cadcore::ops::build_solid_box(
+            &mut brep,
+            xmin, xmax,
+            y_right, y_right + th,
+            zmin, zmax,
+            Some("electrode_right".to_string()),
+        );
+    }
+
+    if params.fuse_layers {
+        brep.fuse_solids();
     }
 
     if ok_count == 0 {
