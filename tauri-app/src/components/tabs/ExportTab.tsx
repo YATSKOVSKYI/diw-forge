@@ -31,10 +31,6 @@ export function ExportTab() {
 
   const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
-  const safeLinePathRadius = scaffold.line_path_radius > 0
-    ? Math.max(scaffold.line_path_radius, tube.diameter / 2 + 0.01)
-    : 0.0;
-
   const disabled = !parsed || busy !== null;
 
   function sectionVec(): boolean[] {
@@ -97,7 +93,7 @@ export function ExportTab() {
         fuse_mode:           "per_path" as const,
         fuzzy_tolerance:     0.002,
         use_pipe_shell:      false,
-        line_path_radius:    safeLinePathRadius,
+        line_path_radius:    Math.max(0, scaffold.line_path_radius),
         corner_fillet_radius: 0.0,
         corner_mode:         "auto" as const,
         fillet_radius:       0.0,

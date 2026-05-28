@@ -55,6 +55,17 @@ pub struct PShapeScaffoldParams {
     /// instead of being recessed by half a filament radius.
     pub extend_leg_ends: bool,
 
+    /// When `true`, every new layer is forced to begin at the exact XY position
+    /// where the previous layer ended — only Z changes between layers.  This
+    /// eliminates horizontal travel moves between layers entirely, preventing
+    /// the nozzle from dragging material across already-printed filaments.
+    ///
+    /// Requires `clean_tile = true` on both orientations; the generator will
+    /// use a best-effort XY match if the pitch doesn't tile exactly.
+    /// Use the "Suggest" button to guarantee a valid clean-tiling configuration.
+    #[serde(default)]
+    pub clean_layer_start: bool,
+
     /// Number of skirt loops printed around the scaffold perimeter before
     /// the first layer.  0 = no skirt (default).
     pub skirt_loops: u32,
@@ -67,7 +78,6 @@ pub struct PShapeScaffoldParams {
 
     /// XY speed for infill extrusion moves, mm/min.  Default: 360.
     pub print_speed: f32,
-
 
     /// XY speed for skirt extrusion lines, mm/min.  Default: 180.
     pub skirt_speed: f32,
@@ -105,6 +115,7 @@ impl Default for PShapeScaffoldParams {
             alternate_path_direction: false,
             fit_to_structure: true,
             extend_leg_ends:  false,
+            clean_layer_start: false,
             skirt_loops:      0,
             skirt_gap:        2.0,
             print_speed:          360.0,
@@ -131,6 +142,7 @@ pub enum ScaffoldError {
         u_width: f32, u_length: f32,
         usable_w: f32, usable_l: f32,
     },
+    LinePathRadiusTooSmall { radius: f32, min_radius: f32 },
     LinePathRadiusTooLarge { radius: f32, max_radius: f32 },
 }
 
@@ -147,6 +159,8 @@ impl fmt::Display for ScaffoldError {
                 write!(f, "filament_diameter ({diameter} mm) must be ≤ filament_spacing ({spacing} mm)"),
             Self::UOutOfBounds { u_width, u_length, usable_w, usable_l } =>
                 write!(f, "U-shape ({u_width}×{u_length} mm) does not fit usable area ({usable_w}×{usable_l} mm)"),
+            Self::LinePathRadiusTooSmall { radius, min_radius } =>
+                write!(f, "line_path_radius ({radius} mm) must be > filament radius ({min_radius} mm)"),
             Self::LinePathRadiusTooLarge { radius, max_radius } =>
                 write!(f, "line_path_radius ({radius} mm) must be ≤ u_shape_width/2 ({max_radius} mm)"),
         }
@@ -228,12 +242,22 @@ impl PShapeScaffoldParams {
             });
         }
 
-        let max_r = self.u_shape_width * 0.5;
-        if self.line_path_radius > max_r + 1e-4 {
-            return Err(ScaffoldError::LinePathRadiusTooLarge {
-                radius:     self.line_path_radius,
-                max_radius: max_r,
-            });
+        if self.line_path_radius > 1e-6 {
+            let min_r = self.filament_diameter * 0.5 + 0.01;
+            if self.line_path_radius < min_r - 1e-4 {
+                return Err(ScaffoldError::LinePathRadiusTooSmall {
+                    radius:     self.line_path_radius,
+                    min_radius: min_r,
+                });
+            }
+
+            let max_r = self.u_shape_width * 0.5;
+            if self.line_path_radius > max_r + 1e-4 {
+                return Err(ScaffoldError::LinePathRadiusTooLarge {
+                    radius:     self.line_path_radius,
+                    max_radius: max_r,
+                });
+            }
         }
 
         Ok(())
