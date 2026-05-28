@@ -120,7 +120,7 @@ export function Viewport() {
           sectionVisible: sectionVisibilityMask(secVis),
           layerMin,
           layerMax,
-          corner_radius: safeCornerFilletRadius,
+          cornerRadius: safeCornerFilletRadius,
         });
         if (!cancelled) {
           setBuildMsg(null);
