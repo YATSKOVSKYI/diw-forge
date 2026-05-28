@@ -105,10 +105,10 @@ export function Viewport() {
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
   useEffect(() => {
-    if (!parsed || sim.mode) {
+    if (!parsed) {
       localScene.current?.setMesh(null);
       setBuildMsg(null);
-      if (!parsed) fittedFileName.current = null;
+      fittedFileName.current = null;
       return;
     }
 
@@ -148,7 +148,7 @@ export function Viewport() {
       clearTimeout(timer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, sim.mode, fileName]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName]);
 
   const getTimeToDistance = useCallback((t: number): number => {
     const segments = simSegmentsRef.current;

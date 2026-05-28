@@ -105,30 +105,97 @@ pub fn build_tube_mesh(
     layer_min:       u32,
     layer_max:       u32,
 ) -> (Vec<Vertex>, Vec<u32>) {
-    // Collect filtered segment refs in order
-    let filtered: Vec<&Segment> = segments.iter()
-        .filter(|s| {
+    let (verts, idxs, _) = build_tube_mesh_impl(
+        segments,
+        params,
+        show_travel,
+        section_visible,
+        layer_min,
+        layer_max,
+        false,
+    );
+    (verts, idxs)
+}
+
+/// Build a single combined mesh with progress tracking for progressive rendering.
+///
+/// Returns `(vertices, indices, progress)` where `progress` contains cumulative path length per vertex in mm.
+pub fn build_tube_mesh_with_progress(
+    segments:        &[Segment],
+    params:          &TubeParams,
+    show_travel:     bool,
+    section_visible: &[bool; SectionType::COUNT],
+    layer_min:       u32,
+    layer_max:       u32,
+) -> (Vec<Vertex>, Vec<u32>, Vec<f32>) {
+    build_tube_mesh_impl(
+        segments,
+        params,
+        show_travel,
+        section_visible,
+        layer_min,
+        layer_max,
+        true,
+    )
+}
+
+/// Helper function to build tube mesh with optional progress tracking.
+fn build_tube_mesh_impl(
+    segments:        &[Segment],
+    params:          &TubeParams,
+    show_travel:     bool,
+    section_visible: &[bool; SectionType::COUNT],
+    layer_min:       u32,
+    layer_max:       u32,
+    with_progress:   bool,
+) -> (Vec<Vertex>, Vec<u32>, Vec<f32>) {
+    // 1. Precompute cumulative path lengths for ALL segments in order
+    let mut current_dist = 0.0_f32;
+    let mut seg_info = Vec::with_capacity(segments.len());
+    for seg in segments {
+        let dx = seg.end[0] - seg.start[0];
+        let dy = seg.end[1] - seg.start[1];
+        let dz = seg.end[2] - seg.start[2];
+        let len = (dx*dx + dy*dy + dz*dz).sqrt();
+        let dist_start = current_dist;
+        current_dist += len;
+        let dist_end = current_dist;
+        seg_info.push((dist_start, dist_end));
+    }
+
+    // 2. Filter segment refs in order and keep their cumulative progress
+    let filtered_with_info: Vec<(&Segment, f32, f32)> = segments.iter()
+        .enumerate()
+        .filter(|&(_idx, s)| {
             s.layer >= layer_min
                 && s.layer <= layer_max
                 && (show_travel || s.is_extrusion)
                 && section_visible[s.section as usize]
         })
+        .map(|(idx, s)| {
+            let (dist_start, dist_end) = seg_info[idx];
+            (s, dist_start, dist_end)
+        })
         .collect();
 
-    if filtered.is_empty() { return (vec![], vec![]); }
+    if filtered_with_info.is_empty() { return (vec![], vec![], vec![]); }
 
     let mut verts: Vec<Vertex> = Vec::new();
     let mut idxs:  Vec<u32>   = Vec::new();
+    let mut progress: Vec<f32> = Vec::new();
 
-    for (pts, section) in group_polylines(&filtered) {
+    for (pts_with_info, section) in group_polylines_with_info(&filtered_with_info) {
         let color = section_color(section);
-        let (pv, pi) = build_polyline_tube(&pts, color, params);
+        let (pv, pi, pp) = build_polyline_tube_impl(&pts_with_info, color, params, with_progress);
         let base = verts.len() as u32;
         verts.extend_from_slice(&pv);
         idxs.extend(pi.iter().map(|&i| i + base));
+        if with_progress {
+            progress.extend(pp);
+        }
     }
 
-    (verts, idxs)
+    (verts, idxs, progress)
 }
 
 // ---------------------------------------------------------------------------
@@ -163,6 +230,38 @@ fn group_polylines(segs: &[&Segment]) -> Vec<(Vec<[f32; 3]>, SectionType)> {
     result
 }
 
+/// Split filtered segments (with cumulative distance info) into connected polylines.
+fn group_polylines_with_info(
+    segs_with_info: &[(&Segment, f32, f32)]
+) -> Vec<(Vec<([f32; 3], f32)>, SectionType)> {
+    let mut result = Vec::new();
+    if segs_with_info.is_empty() { return result; }
+
+    let (seg0, d_start0, d_end0) = segs_with_info[0];
+    let mut pts = vec![(seg0.start, d_start0), (seg0.end, d_end0)];
+    let mut cur_sec = seg0.section;
+
+    for &(seg, d_start, d_end) in segs_with_info.iter().skip(1) {
+        let prev_end = pts.last().unwrap().0;
+        let connected = pt_eq(seg.start, prev_end);
+        let same_sec = seg.section == cur_sec;
+
+        if connected && same_sec {
+            pts.push((seg.end, d_end));
+        } else {
+            if pts.len() >= 2 {
+                result.push((pts, cur_sec));
+            }
+            pts = vec![(seg.start, d_start), (seg.end, d_end)];
+            cur_sec = seg.section;
+        }
+    }
+    if pts.len() >= 2 {
+        result.push((pts, cur_sec));
+    }
+    result
+}
+
 #[inline]
 fn pt_eq(a: [f32; 3], b: [f32; 3]) -> bool {
     (a[0]-b[0]).abs() < 1e-3
@@ -179,13 +278,27 @@ fn build_polyline_tube(
     color:  [f32; 4],
     params: &TubeParams,
 ) -> (Vec<Vertex>, Vec<u32>) {
-    let n = pts.len();
+    let pts_with_info: Vec<([f32; 3], f32)> = pts.iter().map(|&p| (p, 0.0)).collect();
+    let (verts, idxs, _) = build_polyline_tube_impl(&pts_with_info, color, params, false);
+    (verts, idxs)
+}
+
+/// Generic tube builder for a polyline that optionally records cumulative distance per vertex.
+fn build_polyline_tube_impl(
+    pts_with_info: &[( [f32; 3], f32 )],
+    color:         [f32; 4],
+    params:        &TubeParams,
+    with_progress: bool,
+) -> (Vec<Vertex>, Vec<u32>, Vec<f32>) {
+    let n = pts_with_info.len();
     debug_assert!(n >= 2);
 
     let radius      = params.radius();
     let sides       = params.sides;
     let s           = sides as usize;
     let miter_limit = params.miter_limit;
+
+    let pts: Vec<[f32; 3]> = pts_with_info.iter().map(|p| p.0).collect();
 
     // Per-segment unit direction vectors
     let dirs: Vec<Vec3> = pts.windows(2).map(|w| {
@@ -194,10 +307,6 @@ fn build_polyline_tube(
     }).collect();
 
     // ---- Generate one ring per vertex ------
-    //
-    // Each ring holds `sides` Vertex values (position + averaged normal + color).
-    // Interior rings are offset along the tube axis to lie on the miter plane.
-
     let rings: Vec<Vec<Vertex>> = (0..n).map(|i| {
         let center = Vec3::from(pts[i]);
         let d_in   = if i == 0   { dirs[0] }     else { dirs[i - 1] };
@@ -206,14 +315,20 @@ fn build_polyline_tube(
         make_miter_ring(center, d_in, d_out, is_end, radius, sides, miter_limit, color)
     }).collect();
 
-    // ---- Vertex + index buffers ----
+    // ---- Vertex + index + progress buffers ----
     let mut verts: Vec<Vertex> = Vec::new();
     let mut idxs:  Vec<u32>   = Vec::new();
+    let mut progress: Vec<f32> = Vec::new();
 
     // Deposit all ring vertices and record their base indices
-    let ring_base: Vec<u32> = rings.iter().map(|ring| {
+    let ring_base: Vec<u32> = (0..n).map(|i| {
         let base = verts.len() as u32;
+        let ring = &rings[i];
         verts.extend_from_slice(ring);
+        if with_progress {
+            let prog_val = pts_with_info[i].1;
+            progress.extend(std::iter::repeat(prog_val).take(ring.len()));
+        }
         base
     }).collect();
 
@@ -223,7 +338,6 @@ fn build_polyline_tube(
         let b1 = ring_base[i + 1];
         for j in 0..s as u32 {
             let j1 = (j + 1) % s as u32;
-            // Front face (outward): CCW when viewed from outside
             idxs.extend([b0+j, b0+j1, b1+j,   b0+j1, b1+j1, b1+j]);
         }
     }
@@ -235,13 +349,19 @@ fn build_polyline_tube(
         let cap_n  = -dirs[0];
         let center = verts.len() as u32;
         verts.push(Vertex { position: pts[0], normal: cap_n.to_array(), color });
+        if with_progress {
+            progress.push(pts_with_info[0].1);
+        }
         let rim = verts.len() as u32;
         for v in &rings[0] {
             verts.push(Vertex { position: v.position, normal: cap_n.to_array(), color });
+            if with_progress {
+                progress.push(pts_with_info[0].1);
+            }
         }
         for j in 0..s as u32 {
             let j1 = (j + 1) % s as u32;
-            idxs.extend([center, rim + j1, rim + j]); // reversed winding for inward-facing cap
+            idxs.extend([center, rim + j1, rim + j]);
         }
     }
 
@@ -250,17 +370,23 @@ fn build_polyline_tube(
         let cap_n  = dirs[n - 2];
         let center = verts.len() as u32;
         verts.push(Vertex { position: pts[n - 1], normal: cap_n.to_array(), color });
+        if with_progress {
+            progress.push(pts_with_info[n - 1].1);
+        }
         let rim = verts.len() as u32;
         for v in &rings[n - 1] {
             verts.push(Vertex { position: v.position, normal: cap_n.to_array(), color });
+            if with_progress {
+                progress.push(pts_with_info[n - 1].1);
+            }
         }
         for j in 0..s as u32 {
             let j1 = (j + 1) % s as u32;
-            idxs.extend([center, rim + j, rim + j1]); // forward winding for outward-facing cap
+            idxs.extend([center, rim + j, rim + j1]);
         }
     }
 
-    (verts, idxs)
+    (verts, idxs, progress)
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +487,25 @@ pub fn build_brep_preview_mesh(
     layer_max:       u32,
 ) -> (Vec<Vertex>, Vec<u32>) {
     build_tube_mesh(
+        segments,
+        params,
+        show_travel,
+        section_visible,
+        layer_min,
+        layer_max,
+    )
+}
+
+/// Build a B-Rep preview mesh with progress tracking.
+pub fn build_brep_preview_mesh_with_progress(
+    segments:        &[Segment],
+    params:          &TubeParams,
+    show_travel:     bool,
+    section_visible: &[bool; SectionType::COUNT],
+    layer_min:       u32,
+    layer_max:       u32,
+) -> (Vec<Vertex>, Vec<u32>, Vec<f32>) {
+    build_tube_mesh_with_progress(
         segments,
         params,
         show_travel,

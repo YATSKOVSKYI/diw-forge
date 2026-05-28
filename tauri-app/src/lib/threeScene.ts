@@ -102,6 +102,7 @@ export class ThreeScene {
   private resizeObs?: ResizeObserver;
   private rafId?: number;
   private running = true;
+  private simProgressUniform = { value: 999999.0 };
 
   // ── Orientation gizmo (DOM-driven, no WebGL overhead) ────────────────────
   // Each axis ball is a <button> in React; ThreeScene projects world-axis
@@ -194,6 +195,49 @@ export class ThreeScene {
       depthWrite: false,
       toneMapped: false,
     });
+
+    const injectShaderReveal = (shader: THREE.Shader) => {
+      shader.uniforms.uProgress = this.simProgressUniform;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <common>",
+        `
+        #include <common>
+        attribute float pathProgress;
+        varying float vPathProgress;
+        `
+      );
+
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <begin_vertex>",
+        `
+        #include <begin_vertex>
+        vPathProgress = pathProgress;
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <common>",
+        `
+        #include <common>
+        uniform float uProgress;
+        varying float vPathProgress;
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "void main() {",
+        `
+        void main() {
+          if (vPathProgress > uProgress) {
+            discard;
+          }
+        `
+      );
+    };
+
+    this.material.onBeforeCompile = injectShaderReveal;
+    this.edgeMaterial.onBeforeCompile = injectShaderReveal;
 
     // ── Fusion-like studio lighting (Z-up world) ───────────────────────────
     this.lightTarget = new THREE.Object3D();
@@ -385,6 +429,9 @@ export class ThreeScene {
     geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(data.positions), 3));
     geom.setAttribute("normal",   new THREE.BufferAttribute(new Float32Array(data.normals),   3));
     geom.setAttribute("color",    new THREE.BufferAttribute(new Float32Array(data.colors),    4));
+    if (data.progress && data.progress.length > 0) {
+      geom.setAttribute("pathProgress", new THREE.BufferAttribute(new Float32Array(data.progress), 1));
+    }
 
     // UV = planar XY projection (world space, mm units).
     // texture.repeat = 1/scale tiles the pattern every `scale` mm.
@@ -1254,6 +1301,34 @@ export class ThreeScene {
     if (!this.renderState.cad_edges) return;
 
     const edges = new THREE.EdgesGeometry(source, this.renderState.cad_edge_threshold);
+
+    // Map progress values from source geometry to edge lines
+    const sourcePos = source.getAttribute("position");
+    const sourceProg = source.getAttribute("pathProgress");
+    if (sourcePos && sourceProg) {
+      const progMap = new Map<string, number>();
+      for (let i = 0; i < sourcePos.count; i++) {
+        const x = sourcePos.getX(i);
+        const y = sourcePos.getY(i);
+        const z = sourcePos.getZ(i);
+        const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`;
+        progMap.set(key, sourceProg.getX(i));
+      }
+
+      const edgePos = edges.getAttribute("position");
+      if (edgePos) {
+        const edgeProgArray = new Float32Array(edgePos.count);
+        for (let i = 0; i < edgePos.count; i++) {
+          const x = edgePos.getX(i);
+          const y = edgePos.getY(i);
+          const z = edgePos.getZ(i);
+          const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`;
+          edgeProgArray[i] = progMap.get(key) ?? 0;
+        }
+        edges.setAttribute("pathProgress", new THREE.BufferAttribute(edgeProgArray, 1));
+      }
+    }
+
     this.edgeLines = new THREE.LineSegments(edges, this.edgeMaterial);
     this.edgeLines.renderOrder = 2;
     this.edgeLines.visible = this.renderState.cad_edges;
@@ -1768,226 +1843,6 @@ export class ThreeScene {
     };
     this.updateGroundAndShadowCamera();
 
-    // ── Extrusion bead geometry (InstancedMesh) ────────────────────────────
-    //
-    // Each extruded segment becomes a real 3D cylinder ("bead") oriented along
-    // the segment direction.  InstancedMesh issues one draw call for all beads
-    // and responds to scene lighting + VSM shadows — exactly like the tube mesh.
-    //
-    // Progressive reveal: set .count = N each frame (N = segments printed so
-    // far).  Only the first N instance matrices are drawn; zero re-uploads.
-    if (extrudeTotal > 0) {
-      // Bead radius = half the scaffold filament diameter (ground truth for the
-      // generated path) — matches the physical filament cross-section.
-      const beadR = params.filamentDiameter / 2;
-
-      // Z-squash: scale the bead's Z extent so it fills exactly one layer height.
-      //   Full bead Z = filamentDiameter × zSquash  →  set = layerSpacing
-      //   → zSquash = layerSpacing / filamentDiameter
-      // Clamped to [0.1, 1.5] to avoid degenerate shapes while still handling
-      // widely-spaced layers (zSquash > 1 = bead taller than it is wide → gap
-      // between layers is visible).
-      const zSquash = params.layerSpacing != null
-        ? Math.max(0.1, Math.min(1.5, params.layerSpacing / params.filamentDiameter))
-        : 0.75;
-
-      // ── Shared env-map intensity ──────────────────────────────────────────
-      // Ceramic paste is nearly matte.  Keep env intensity very low so the
-      // environment map doesn't highlight polygon edges on the cylinder sides.
-      // Scales with metallic so metallic overrides still look reflective.
-      const envInt = 0.1 + params.material.metallic * 0.8;
-
-      // Open-ended cylinder, 64 radial sides.
-      //   • openEnded = true  → no flat cap disks at the ends; sphere-cap instances
-      //                         (below) cover those openings with smooth geometry.
-      //   • 64 sides          → each face subtends 5.6°, imperceptible as faceting
-      //                         even in close-up views.
-      // Y is scaled per-instance to segment length; X keeps beadR from geometry;
-      // Z will be squashed by zSquash to match the layer height.
-      const beadGeom = new THREE.CylinderGeometry(beadR, beadR, 1.0, 64, 1, true);
-
-      // White base × instanceColor = final colour.
-      // Roughness / metalness mirror the Look-tab material settings.
-      const beadMat = new THREE.MeshStandardMaterial({
-        color:           0xffffff,
-        roughness:       Math.max(params.material.roughness, 0.045),
-        metalness:       params.material.metallic,
-        envMapIntensity: envInt,
-      });
-
-      this.simExtrudeTotal = extrudeTotal;
-      this.simExtrudeMesh  = new THREE.InstancedMesh(beadGeom, beadMat, extrudeTotal);
-      this.simExtrudeMesh.count          = 0;   // start fully hidden
-      this.simExtrudeMesh.castShadow     = true;
-      this.simExtrudeMesh.receiveShadow  = true;
-      this.simExtrudeMesh.renderOrder    = 0;
-      // Disable frustum culling: Three.js uses the *unit* bounding sphere of
-      // the template geometry, which is tiny and gets clipped as soon as the
-      // camera moves close.  All instances span the full model extent so we
-      // must always draw them.
-      this.simExtrudeMesh.frustumCulled  = false;
-
-      // ── Junction sphere caps ──────────────────────────────────────────────
-      // TWO spheres per extrusion segment: cap[2·i] = segment START, cap[2·i+1]
-      // = segment END.  The doubled count ensures that the final extended leg
-      // endpoint (from extend_leg_ends) always gets a sphere, fixing the missing
-      // cap at each leg terminus that was invisible before.
-      // Interior junctions share a position (end[i] == start[i+1]) but the
-      // overlap is harmless with InstancedMesh.
-      const capGeom = new THREE.SphereGeometry(beadR, 16, 12);
-      const capMat  = new THREE.MeshStandardMaterial({
-        color:           0xffffff,
-        roughness:       Math.max(params.material.roughness, 0.045),
-        metalness:       params.material.metallic,
-        envMapIntensity: envInt,
-      });
-      this.simCapMesh  = new THREE.InstancedMesh(capGeom, capMat, extrudeTotal * 2);
-      this.simCapMesh.count         = 0;
-      this.simCapMesh.castShadow    = true;
-      this.simCapMesh.receiveShadow = true;
-      this.simCapMesh.renderOrder   = 0;
-      this.simCapMesh.frustumCulled = false;
-
-      // Reusable scratch objects — avoids per-segment heap allocations
-      const dummy    = new THREE.Object3D();
-      const dummyCap = new THREE.Object3D();
-      const yAxis    = new THREE.Vector3(0, 1, 0);
-      const _start   = new THREE.Vector3();
-      const _end     = new THREE.Vector3();
-      const _dir     = new THREE.Vector3();
-      const _col     = new THREE.Color();
-
-      let extrI = 0;
-      for (let i = 0; i < n; i++) {
-        const seg = segments[i];
-        if (!seg.is_extrusion) continue;
-
-        // zOff lifts every bead to match place_on_bed + substrate offset — must be
-        // applied here (visual positions) as well as in allPos (nozzle tracking).
-        _start.set(seg.start[0], seg.start[1], seg.start[2] + zOff);
-        _end  .set(seg.end[0],   seg.end[1],   seg.end[2]   + zOff);
-        _dir  .subVectors(_end, _start);
-        const len = _dir.length();
-
-        // Junction = adjacent segment is extrusion AND spatially connected.
-        // Scaffold layers have no travel moves between them — both segments are
-        // extrusion but there is a spatial gap at the layer boundary.  Without the
-        // connectivity check the sphere cap would be placed at the terminal end,
-        // causing a visible rounded protrusion past the scaffold edge.
-        const TOL_SQ = 1e-4; // (0.01 mm)² — well below the 0.5 mm sub-segment
-        const prevSeg = i > 0       ? segments[i - 1] : null;
-        const nextSeg = i + 1 < n   ? segments[i + 1] : null;
-        const prevIsExtr = (() => {
-          if (!prevSeg || !prevSeg.is_extrusion) return false;
-          const dx = prevSeg.end[0] - seg.start[0];
-          const dy = prevSeg.end[1] - seg.start[1];
-          const dz = prevSeg.end[2] - seg.start[2];
-          return dx*dx + dy*dy + dz*dz < TOL_SQ;
-        })();
-        const nextIsExtr = (() => {
-          if (!nextSeg || !nextSeg.is_extrusion) return false;
-          const dx = nextSeg.start[0] - seg.end[0];
-          const dy = nextSeg.start[1] - seg.end[1];
-          const dz = nextSeg.start[2] - seg.end[2];
-          return dx*dx + dy*dy + dz*dz < TOL_SQ;
-        })();
-
-        if (len < 0.001) {
-          // Degenerate segment — park it invisibly below the floor
-          dummy.position.set(0, 0, -9999);
-          dummy.scale.setScalar(0.001);
-          dummy.quaternion.identity();
-        } else {
-          _dir.normalize();   // unit direction; reused for quaternion below
-          const ov = len * 0.05;   // 5% overlap per capped junction end
-
-          // Extend the cylinder only into ends that have a sphere cap; leave
-          // terminal ends flush with the segment endpoint.
-          const sx = _start.x - (prevIsExtr ? _dir.x * ov : 0);
-          const sy = _start.y - (prevIsExtr ? _dir.y * ov : 0);
-          const sz = _start.z - (prevIsExtr ? _dir.z * ov : 0);
-          const ex = _end.x   + (nextIsExtr ? _dir.x * ov : 0);
-          const ey = _end.y   + (nextIsExtr ? _dir.y * ov : 0);
-          const ez = _end.z   + (nextIsExtr ? _dir.z * ov : 0);
-
-          const adjLen = (prevIsExtr ? ov : 0) + len + (nextIsExtr ? ov : 0);
-          dummy.position.set((sx + ex) * 0.5, (sy + ey) * 0.5, (sz + ez) * 0.5);
-          dummy.scale.set(1, adjLen, zSquash);
-          dummy.quaternion.setFromUnitVectors(yAxis, _dir);  // already normalised
-        }
-        dummy.updateMatrix();
-        this.simExtrudeMesh.setMatrixAt(extrI, dummy.matrix);
-
-        // Sphere caps at segment START (index 2·i) and END (index 2·i+1).
-        // Only interior junctions get a sphere — it rounds the corner between two
-        // cylinders.  Terminal positions are parked off-screen (see above).
-
-        dummyCap.quaternion.identity();
-
-        if (prevIsExtr) {
-          dummyCap.position.copy(_start);
-          dummyCap.scale.set(1, 1, zSquash);
-        } else {
-          dummyCap.position.set(0, 0, -9999);   // park below the floor
-          dummyCap.scale.setScalar(0.001);
-        }
-        dummyCap.updateMatrix();
-        this.simCapMesh.setMatrixAt(extrI * 2, dummyCap.matrix);
-
-        if (nextIsExtr) {
-          dummyCap.position.copy(_end);
-          dummyCap.scale.set(1, 1, zSquash);
-        } else {
-          dummyCap.position.set(0, 0, -9999);
-          dummyCap.scale.setScalar(0.001);
-        }
-        dummyCap.updateMatrix();
-        this.simCapMesh.setMatrixAt(extrI * 2 + 1, dummyCap.matrix);
-
-        // Colour: respect material override or use per-section palette.
-        if (params.material.override_color) {
-          _col.set(params.material.color);
-        } else {
-          _col.set(SECTION_COLOR[seg.section] ?? "#cccccc");
-        }
-        this.simExtrudeMesh.setColorAt(extrI, _col);
-        this.simCapMesh.setColorAt(extrI * 2,     _col);
-        this.simCapMesh.setColorAt(extrI * 2 + 1, _col);
-
-        extrI++;
-      }
-
-      this.simExtrudeMesh.instanceMatrix.needsUpdate = true;
-      if (this.simExtrudeMesh.instanceColor)
-        this.simExtrudeMesh.instanceColor.needsUpdate = true;
-      this.simCapMesh.instanceMatrix.needsUpdate = true;
-      if (this.simCapMesh.instanceColor)
-        this.simCapMesh.instanceColor.needsUpdate = true;
-
-      this.scene.add(this.simExtrudeMesh);
-      this.scene.add(this.simCapMesh);
-
-      // ── Live bead mesh — single cylinder updated every frame ──────────────
-      // Spans from the start of the current segment to the interpolated tip
-      // position, making the currently-depositing bead visible while the
-      // nozzle moves smoothly.  Uses the same geometry params as the instance.
-      this.simZSquash = zSquash;
-
-      const liveGeom = new THREE.CylinderGeometry(beadR, beadR, 1.0, 64, 1, true);
-      this.simLiveBeadMat = new THREE.MeshStandardMaterial({
-        color:           0xffffff,
-        roughness:       Math.max(params.material.roughness, 0.045),
-        metalness:       params.material.metallic,
-        envMapIntensity: envInt,
-      });
-      this.simLiveBead = new THREE.Mesh(liveGeom, this.simLiveBeadMat);
-      this.simLiveBead.frustumCulled = false;
-      this.simLiveBead.castShadow    = true;
-      this.simLiveBead.receiveShadow = true;
-      this.simLiveBead.visible       = false;
-      this.scene.add(this.simLiveBead);
-    }
-
     // ── Syringe extruder assembly ──────────────────────────────────────────
     this.simNozzleMaterials = [];
     this.simNozzleGroup     = this.buildSimNozzle(params.filamentDiameter);
@@ -2005,6 +1860,9 @@ export class ThreeScene {
   setSimProgress(distanceMm: number) {
     if (!this.simAllCumDist || !this.simAllPositions) return;
 
+    // Set uniform progress for shader reveal
+    this.simProgressUniform.value = distanceMm;
+
     const cumDist = this.simAllCumDist;
     const n       = cumDist.length;
 
@@ -2017,56 +1875,31 @@ export class ThreeScene {
     }
     const segIdx = Math.min(lo, n - 1);
 
-    // ── Reveal extrusion beads ───────────────────────────────────────────────
-    // Only reveal COMPLETED segments — hide the current one so the bead never
-    // appears ahead of the moving nozzle.  The live extrusion elbow (below)
-    // visually represents the bead currently being deposited.
-    if (this.simExtrudeCountAt && this.simSegments) {
-      const rawCount          = this.simExtrudeCountAt[segIdx];
-      const currentIsExtrude  = this.simSegments[segIdx]?.is_extrusion ?? false;
-      const bCount            = Math.max(0, rawCount - (currentIsExtrude ? 1 : 0));
-      if (this.simExtrudeMesh) this.simExtrudeMesh.count = bCount;
-      // Two cap spheres per extrusion segment (start + end), so cap count = 2 × bead count.
-      if (this.simCapMesh)     this.simCapMesh.count     = bCount * 2;
-    }
-
-    // ── Move nozzle + update live extrusion ──────────────────────────────────
+    // ── Move nozzle ──────────────────────────────────
     if (this.simNozzleGroup) {
       if (distanceMm > 0 && segIdx < n) {
         const off0 = segIdx * 6;     // start of segment in position flat-array
         const off1 = segIdx * 6 + 3; // end   of segment
         const pos  = this.simAllPositions;
 
-        // ── Compute segment direction ──────────────────────────────────────
         const dx      = pos[off1]     - pos[off0];
         const dy      = pos[off1 + 1] - pos[off0 + 1];
         const dz      = pos[off1 + 2] - pos[off0 + 2];
         const dLen    = Math.sqrt(dx * dx + dy * dy);          // XY for elbow orient
-        const segLen3D = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
-        // ── Interpolation fraction within this segment ─────────────────────
-        // cumDist[segIdx] = total distance at END of segIdx.
-        // cumDist[segIdx-1] (or 0) = total distance at START of segIdx.
-        // t ∈ [0,1] moves the nozzle smoothly from start to end of the segment.
         const prevDist = segIdx > 0 ? cumDist[segIdx - 1] : 0;
         const segDist  = cumDist[segIdx] - prevDist;
         const t        = segDist > 1e-6
           ? Math.min(1.0, (distanceMm - prevDist) / segDist)
           : 1.0;
 
-        // Smoothly interpolated base position of the nozzle tip
         const baseX = pos[off0]     + dx * t;
         const baseY = pos[off0 + 1] + dy * t;
         const baseZ = pos[off0 + 2] + dz * t;
 
-        // Lift the nozzle so the elbow's horizontal exit aligns with the bead
-        // centre-line.  bendR (= filamentDiameter/2 × 1.4) is the local-Z offset
-        // from nozzle origin to the elbow end-point, so nozzle_Z = bead_Z + bendR.
         const nozzleLift = this.simNozzleLift;
         const stubLen    = nozzleLift;   // same as bendR
 
-        // Offset the nozzle origin forward so the stub end lands exactly at
-        // the current interpolated bead tip with zero gap.
         const fwdX = dLen > 1e-6 ? (dx / dLen) * stubLen : 0;
         const fwdY = dLen > 1e-6 ? (dy / dLen) * stubLen : 0;
 
@@ -2077,9 +1910,6 @@ export class ThreeScene {
         );
 
         // ── Rotate extrusion elbow to trail behind the nozzle ─────────────
-        // The elbow curve was built pointing in −X.  Rotating it around Z by
-        // the travel angle makes the exit face the direction the nozzle came
-        // FROM (opposite to travel = "behind"), so paste always trails behind.
         const elbowGroup = this.simNozzleGroup.userData.elbowGroup as THREE.Group | null;
         if (elbowGroup) {
           elbowGroup.rotation.z = Math.atan2(dy, dx);
@@ -2095,56 +1925,8 @@ export class ThreeScene {
           extrusionMat.color.set(hex);
         }
 
-        // ── Live bead: span from segment start → current interpolated tip ──
-        // Fills the visual gap between the last revealed InstancedMesh bead
-        // and the moving nozzle elbow exit so the extrusion looks continuous.
-        if (this.simLiveBead && this.simLiveBeadMat && this.simSegments) {
-          const seg = this.simSegments[segIdx];
-          if (seg.is_extrusion) {
-            const liveLen = segLen3D * t;
-            if (liveLen > 0.001) {
-              // Mid-point of the live bead cylinder
-              const midX = pos[off0]     + dx * t * 0.5;
-              const midY = pos[off0 + 1] + dy * t * 0.5;
-              const midZ = pos[off0 + 2] + dz * t * 0.5;
-
-              // Unit direction of the full segment (not the live sub-length)
-              this._liveBDir.set(
-                segLen3D > 1e-6 ? dx / segLen3D : 0,
-                segLen3D > 1e-6 ? dy / segLen3D : 0,
-                segLen3D > 1e-6 ? dz / segLen3D : 1,
-              );
-
-              this.simLiveBead.position.set(midX, midY, midZ);
-              // Y = length (×1.10 matches the slight overlap used on instances)
-              // Z = zSquash so the bead height matches the layer spacing
-              this.simLiveBead.scale.set(1, liveLen * 1.10, this.simZSquash);
-              this.simLiveBead.quaternion.setFromUnitVectors(
-                this._liveYAxis,
-                this._liveBDir,
-              );
-
-              // Colour: match current section / material override
-              const liveHex = this.simMaterialState
-                ? (this.simMaterialState.override_color
-                    ? this.simMaterialState.color
-                    : (SECTION_COLOR[seg.section] ?? "#cccccc"))
-                : "#cccccc";
-              this.simLiveBeadMat.color.set(liveHex);
-
-              this.simLiveBead.visible = true;
-            } else {
-              this.simLiveBead.visible = false;
-            }
-          } else {
-            // Travel move — no bead being deposited
-            this.simLiveBead.visible = false;
-          }
-        }
-
         this.simNozzleGroup.visible = true;
       } else {
-        if (this.simLiveBead) this.simLiveBead.visible = false;
         this.simNozzleGroup.visible = false;
       }
     }
@@ -2159,95 +1941,21 @@ export class ThreeScene {
    * roughness / metalness / colour-override in the Look tab while sim is active.
    */
   updateSimMaterial(mat: MaterialState) {
-    if (!this.simExtrudeMesh) return;
-
-    const envInt = 0.1 + mat.metallic * 0.8;
-
-    // ── Bead surface properties ────────────────────────────────────────────
-    const beadMat = this.simExtrudeMesh.material as THREE.MeshStandardMaterial;
-    beadMat.roughness       = Math.max(mat.roughness, 0.045);
-    beadMat.metalness       = mat.metallic;
-    beadMat.envMapIntensity = envInt;
-    beadMat.needsUpdate     = true;
-
-    // ── Cap sphere material (mirrors bead) ─────────────────────────────────
-    if (this.simCapMesh) {
-      const capMat = this.simCapMesh.material as THREE.MeshStandardMaterial;
-      capMat.roughness       = beadMat.roughness;
-      capMat.metalness       = beadMat.metalness;
-      capMat.envMapIntensity = envInt;
-      capMat.needsUpdate     = true;
-    }
-
-    // ── Live extrusion material (elbow + paste drop) ────────────────────────
+    this.simMaterialState = mat;
     if (this.simNozzleGroup) {
       const extrusionMat = this.simNozzleGroup.userData.extrusionMat as THREE.MeshStandardMaterial | null;
       if (extrusionMat) {
-        extrusionMat.roughness       = beadMat.roughness;
-        extrusionMat.metalness       = beadMat.metalness;
-        extrusionMat.envMapIntensity = envInt;
+        extrusionMat.roughness       = Math.max(mat.roughness, 0.045);
+        extrusionMat.metalness       = mat.metallic;
+        extrusionMat.envMapIntensity = 0.1 + mat.metallic * 0.8;
         extrusionMat.needsUpdate     = true;
       }
-    }
-
-    // ── Live bead material (growing cylinder under the nozzle) ──────────────
-    if (this.simLiveBeadMat) {
-      this.simLiveBeadMat.roughness       = beadMat.roughness;
-      this.simLiveBeadMat.metalness       = beadMat.metalness;
-      this.simLiveBeadMat.envMapIntensity = envInt;
-      this.simLiveBeadMat.needsUpdate     = true;
-      // Per-frame colour is set in setSimProgress; only surface props needed here.
-    }
-
-    this.simMaterialState = mat;
-
-    // ── Per-instance colours ───────────────────────────────────────────────
-    // Re-stamp every instance so colour-override toggle takes effect live.
-    if (this.simSegments) {
-      const col = new THREE.Color();
-      let extrI = 0;
-      for (const seg of this.simSegments) {
-        if (!seg.is_extrusion) continue;
-        col.set(mat.override_color ? mat.color : SECTION_COLOR[seg.section] ?? "#cccccc");
-        if (this.simExtrudeMesh.instanceColor)
-          this.simExtrudeMesh.setColorAt(extrI, col);
-        if (this.simCapMesh?.instanceColor) {
-          this.simCapMesh.setColorAt(extrI * 2,     col);
-          this.simCapMesh.setColorAt(extrI * 2 + 1, col);
-        }
-        extrI++;
-        if (extrI >= this.simExtrudeTotal) break;
-      }
-      if (this.simExtrudeMesh.instanceColor)
-        this.simExtrudeMesh.instanceColor.needsUpdate = true;
-      if (this.simCapMesh?.instanceColor)
-        this.simCapMesh.instanceColor.needsUpdate = true;
     }
   }
 
   /** Remove all simulation geometry and free GPU resources. */
   clearSim() {
-    if (this.simCapMesh) {
-      this.scene.remove(this.simCapMesh);
-      this.simCapMesh.geometry.dispose();
-      (this.simCapMesh.material as THREE.Material).dispose();
-      this.simCapMesh = null;
-    }
-
-    if (this.simExtrudeMesh) {
-      this.scene.remove(this.simExtrudeMesh);
-      this.simExtrudeMesh.geometry.dispose();
-      (this.simExtrudeMesh.material as THREE.Material).dispose();
-      this.simExtrudeMesh = null;
-    }
-
-    if (this.simLiveBead) {
-      this.scene.remove(this.simLiveBead);
-      this.simLiveBead.geometry.dispose();
-      (this.simLiveBead.material as THREE.Material).dispose();
-      this.simLiveBead    = null;
-      this.simLiveBeadMat = null;
-    }
+    this.simProgressUniform.value = 999999.0;
 
     if (this.simNozzleGroup) {
       this.scene.remove(this.simNozzleGroup);

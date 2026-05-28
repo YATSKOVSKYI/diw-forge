@@ -181,6 +181,7 @@ export interface MeshData {
   indices:      number[];
   vertex_count: number;
   index_count:  number;
+  progress:     number[];
 }
 
 export interface TubeState {
