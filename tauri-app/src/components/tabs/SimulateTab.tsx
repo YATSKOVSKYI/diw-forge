@@ -6,6 +6,7 @@ import { useApp }   from "@/store";
 import { SECTION_LABEL, SECTION_COLOR, type SectionType } from "@/lib/types";
 import { fmtCount } from "@/lib/utils";
 import { cn }       from "@/lib/utils";
+import { Switch }   from "@/components/ui/Toggle";
 
 /** Stats about the loaded path shown in the inspect panel. */
 function PathStats() {
@@ -59,10 +60,12 @@ function PathStats() {
 }
 
 export function SimulateTab() {
-  const sim      = useApp((s) => s.sim);
-  const setSim   = useApp((s) => s.setSim);
-  const resetSim = useApp((s) => s.resetSim);
-  const parsed   = useApp((s) => s.parsed);
+  const sim         = useApp((s) => s.sim);
+  const setSim      = useApp((s) => s.setSim);
+  const resetSim    = useApp((s) => s.resetSim);
+  const parsed      = useApp((s) => s.parsed);
+  const scaffold    = useApp((s) => s.scaffold);
+  const setScaffold = useApp((s) => s.setScaffold);
 
   const canSim = !!parsed;
 
@@ -77,6 +80,44 @@ export function SimulateTab() {
 
   return (
     <>
+      {/* ── Simulation preparation ───────────────────────────────────────────── */}
+      <Section title="Simulation preparation">
+        <Switch
+          label="Trim terminals"
+          hint="Cut sacrificial outer serpentine segments"
+          checked={scaffold.trim_enabled}
+          onChange={(v) => setScaffold({ trim_enabled: v })}
+        />
+        {scaffold.trim_enabled && (
+          <Slider
+            label="Trimming offset" unit="mm"
+            value={scaffold.trim_offset}
+            min={0.01} max={5.0} step={0.01} digits={2}
+            onChange={(v) => setScaffold({ trim_offset: v })}
+          />
+        )}
+        <Switch
+          label="Add silver electrodes"
+          hint="Attach silver plate contact boundaries"
+          checked={scaffold.electrodes_enabled}
+          onChange={(v) => setScaffold({ electrodes_enabled: v })}
+        />
+        {scaffold.electrodes_enabled && (
+          <Slider
+            label="Electrode thickness" unit="mm"
+            value={scaffold.electrode_thickness}
+            min={0.05} max={5.0} step={0.05} digits={2}
+            onChange={(v) => setScaffold({ electrode_thickness: v })}
+          />
+        )}
+        <Switch
+          label="Fuse layers"
+          hint="Fuse overlapping filaments into a single continuous solid body"
+          checked={scaffold.fuse_layers}
+          onChange={(v) => setScaffold({ fuse_layers: v })}
+        />
+      </Section>
+
       {/* ── Activation ─────────────────────────────────────────────────────── */}
       <Section title="Simulation">
         {!sim.mode ? (
