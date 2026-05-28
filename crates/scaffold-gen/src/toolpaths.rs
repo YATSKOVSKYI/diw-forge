@@ -1220,6 +1220,11 @@ mod tests {
             first_layer_speed:    0.5,
             extrusion_multiplier: 1.0,
             feed_diameter:        1.75,
+            trim_enabled:         false,
+            trim_offset:          0.2,
+            electrodes_enabled:   false,
+            electrode_thickness:  0.5,
+            fuse_layers:          false,
         }
     }
 
