@@ -129,6 +129,9 @@ export function Viewport() {
           sectionVisible: sectionVisibilityMask(secVis),
           layerMin,
           layerMax,
+          trimEnabled: scaffold.trim_enabled,
+          trimOffset: scaffold.trim_offset,
+          structureWidth: scaffold.structure_width,
         });
         if (!cancelled) {
           setBuildMsg(null);
@@ -149,7 +152,7 @@ export function Viewport() {
       clearTimeout(timer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, scaffold.trim_enabled, scaffold.trim_offset, scaffold.structure_width]);
 
   const getTimeToDistance = useCallback((t: number): number => {
     const segments = simSegmentsRef.current;
