@@ -220,7 +220,7 @@ export function Viewport() {
       const zOffset = transform.place_on_bed
         ? -(parsed.bounds_min[2] - scaffold.filament_diameter / 2) + substrateLift : 0;
       const totalDist = scene.setSimSegments(parsed.segments, showTravel, {
-        filamentDiameter: scaffold.filament_diameter,
+        filamentDiameter: tube.diameter,
         layerSpacing:     scaffold.layer_spacing,
         material,
         zOffset,
