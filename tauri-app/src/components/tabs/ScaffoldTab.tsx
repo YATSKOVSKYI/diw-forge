@@ -525,7 +525,7 @@ export function ScaffoldTab() {
   return (
     <>
       {/* ── Topology ────────────────────────────────────────────────────────── */}
-      <Section title="Topology">
+      <Section title="Topology" className={cn("transition-all duration-200", dropdownOpen && "relative z-50")}>
         <div className="relative" ref={dropdownRef}>
           <button
             type="button"
