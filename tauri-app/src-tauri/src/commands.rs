@@ -166,10 +166,19 @@ pub fn build_mesh(
     section_visible: Vec<bool>,
     layer_min:       u32,
     layer_max:       u32,
+    trim_enabled:    Option<bool>,
+    trim_offset:     Option<f32>,
+    structure_width: Option<f32>,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
+    let mut segments = parsed.segments;
+    if trim_enabled.unwrap_or(false) {
+        let y_min = trim_offset.unwrap_or(0.0);
+        let y_max = structure_width.unwrap_or(20.0) - y_min;
+        segments = clip_segments_by_y(&segments, y_min, y_max);
+    }
     let (verts, idxs, progress) = build_tube_mesh_with_progress(
-        &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
+        &segments, &params, show_travel, &mask, layer_min, layer_max,
     );
     pack(verts, idxs, progress)
 }
@@ -184,10 +193,19 @@ pub fn build_brep_preview(
     section_visible: Vec<bool>,
     layer_min:       u32,
     layer_max:       u32,
+    trim_enabled:    Option<bool>,
+    trim_offset:     Option<f32>,
+    structure_width: Option<f32>,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
+    let mut segments = parsed.segments;
+    if trim_enabled.unwrap_or(false) {
+        let y_min = trim_offset.unwrap_or(0.0);
+        let y_max = structure_width.unwrap_or(20.0) - y_min;
+        segments = clip_segments_by_y(&segments, y_min, y_max);
+    }
     let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
-        &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
+        &segments, &params, show_travel, &mask, layer_min, layer_max,
     );
     pack(verts, idxs, progress)
 }
@@ -332,8 +350,14 @@ pub fn export_brep_step(
     layer_max:       u32,
     path:            String,
 ) -> Result<BrepExportResult, String> {
+    let mut segments = parsed.segments;
+    if brep_params.trim_enabled {
+        let y_min = brep_params.trim_offset as f32;
+        let y_max = (brep_params.structure_width - brep_params.trim_offset) as f32;
+        segments = clip_segments_by_y(&segments, y_min, y_max);
+    }
     let toolpaths = brep::extract_toolpaths(
-        &parsed.segments,
+        &segments,
         layer_min,
         layer_max,
         brep_params.simplify_eps,
@@ -459,3 +483,69 @@ fn write_gcode_impl(
 
     Ok((extrude_moves, travel_moves))
 }
+
+fn clip_segments_by_y(segments: &[gcode_parser::Segment], y_min: f32, y_max: f32) -> Vec<gcode_parser::Segment> {
+    let mut out = Vec::new();
+    for seg in segments {
+        if !seg.is_extrusion {
+            out.push(seg.clone());
+            continue;
+        }
+
+        let p1 = seg.start;
+        let p2 = seg.end;
+
+        if let Some((c1, c2)) = clip_line_y(p1, p2, y_min, y_max) {
+            let mut new_seg = seg.clone();
+            new_seg.start = c1;
+            new_seg.end = c2;
+            out.push(new_seg);
+        }
+    }
+    out
+}
+
+fn clip_line_y(p1: [f32; 3], p2: [f32; 3], y_min: f32, y_max: f32) -> Option<([f32; 3], [f32; 3])> {
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    let dy = p2[1] - p1[1];
+
+    if dy.abs() < 1e-6 {
+        if p1[1] >= y_min && p1[1] <= y_max {
+            return Some((p1, p2));
+        } else {
+            return None;
+        }
+    }
+
+    if dy > 0.0 {
+        let r0 = (y_min - p1[1]) / dy;
+        if r0 > t0 { t0 = r0; }
+        let r1 = (y_max - p1[1]) / dy;
+        if r1 < t1 { t1 = r1; }
+    } else {
+        let r0 = (y_max - p1[1]) / dy;
+        if r0 > t0 { t0 = r0; }
+        let r1 = (y_min - p1[1]) / dy;
+        if r1 < t1 { t1 = r1; }
+    }
+
+    if t0 <= t1 && t0 <= 1.0 && t1 >= 0.0 {
+        let t0 = t0.clamp(0.0, 1.0);
+        let t1 = t1.clamp(0.0, 1.0);
+        let c1 = [
+            p1[0] + (p2[0] - p1[0]) * t0,
+            p1[1] + (p2[1] - p1[1]) * t0,
+            p1[2] + (p2[2] - p1[2]) * t0,
+        ];
+        let c2 = [
+            p1[0] + (p2[0] - p1[0]) * t1,
+            p1[1] + (p2[1] - p1[1]) * t1,
+            p1[2] + (p2[2] - p1[2]) * t1,
+        ];
+        Some((c1, c2))
+    } else {
+        None
+    }
+}
+
