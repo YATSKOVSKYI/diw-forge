@@ -1649,16 +1649,25 @@ export class ThreeScene {
 
     // ── Proportions scaled relative to filament diameter ──────────────────
     const innerR     = filamentDiameter / 2;
-    const wallThk    = Math.max(0.05, innerR * 0.15);
-    const outerR     = Math.max(0.24, innerR + wallThk);
-    const NEEDLE_LEN = 16.5; // Shortened by 25% from 22.0
+    const wallThk    = innerR * 0.15;
+    const outerR     = innerR + wallThk;
+    const NEEDLE_LEN = innerR * 12.0; // Shorter relative needle length
     const SEGS       = 24;
 
-    const hubRadius   = Math.max(2.5, outerR * 2.0);
-    const collarRadius = Math.max(3.5, outerR * 2.5);
-    const barrelRadius = Math.max(8.0, outerR * 5.0);
-    const barrelInnerRadius = barrelRadius - Math.max(0.6, barrelRadius * 0.08);
-    const barrelLen   = Math.max(40.0, barrelRadius * 4.0);
+    const hubRadius         = outerR * 2.0;
+    const collarRadius      = outerR * 2.8;
+    const barrelRadius      = outerR * 4.5;
+    const barrelInnerRadius = barrelRadius * 0.88;
+
+    const hubHeight       = NEEDLE_LEN * 0.25;
+    const flangeHeight    = NEEDLE_LEN * 0.05;
+    const collarHeight    = NEEDLE_LEN * 0.25;
+    const noseHeight      = NEEDLE_LEN * 0.15;
+    const barrelLen       = barrelRadius * 4.0;
+    const plungerHeight   = Math.max(1.5, barrelRadius * 0.4);
+
+    const noseStart   = NEEDLE_LEN + hubHeight + collarHeight;
+    const barrelStart = noseStart + noseHeight;
 
     // ── Needle — hollow dispensing tube ──────────────────────────────────
     // Outer barrel — open-ended so end rings and bore are visible
@@ -1738,44 +1747,44 @@ export class ThreeScene {
     elbowGroup.add(new THREE.Mesh(elbowTube, extrusionMat));
 
     // ── Luer-lock Hub & Syringe assembly ──────────────────────────────────
-    // Needle Hub (colored plastic hub of needle): Z: NEEDLE_LEN .. NEEDLE_LEN + 5.0
-    addCyl(hubRadius, outerR, 5.0, NEEDLE_LEN + 2.5, hubMat, true);
-    // Hub collar flange: Z: NEEDLE_LEN + 5.0 .. NEEDLE_LEN + 6.0
-    addCyl(hubRadius + 0.6, hubRadius + 0.6, 1.0, NEEDLE_LEN + 5.5, steel, true);
+    // Needle Hub (colored plastic hub of needle): Z: NEEDLE_LEN .. NEEDLE_LEN + hubHeight
+    addCyl(hubRadius, outerR, hubHeight, NEEDLE_LEN + hubHeight / 2, hubMat, true);
+    // Hub collar flange: Z: NEEDLE_LEN + hubHeight .. NEEDLE_LEN + hubHeight + flangeHeight
+    addCyl(hubRadius + outerR * 0.3, hubRadius + outerR * 0.3, flangeHeight, NEEDLE_LEN + hubHeight + flangeHeight / 2, steel, true);
 
-    // Syringe Luer Collar: Z: NEEDLE_LEN + 5.0 .. NEEDLE_LEN + 10.0
-    addCyl(collarRadius, collarRadius, 5.0, NEEDLE_LEN + 7.5, barrelMat, true);
-    // Syringe Nose Cone: Z: NEEDLE_LEN + 10.0 .. NEEDLE_LEN + 13.0
-    addCyl(barrelRadius, collarRadius, 3.0, NEEDLE_LEN + 11.5, barrelMat, true);
+    // Syringe Luer Collar: Z: NEEDLE_LEN + hubHeight .. noseStart
+    addCyl(collarRadius, collarRadius, collarHeight, NEEDLE_LEN + hubHeight + collarHeight / 2, barrelMat, true);
+    // Syringe Nose Cone: Z: noseStart .. barrelStart
+    addCyl(barrelRadius, collarRadius, noseHeight, noseStart + noseHeight / 2, barrelMat, true);
 
-    // Syringe Barrel Body: Z: NEEDLE_LEN + 13.0 .. NEEDLE_LEN + 13.0 + barrelLen
-    addCyl(barrelRadius, barrelRadius, barrelLen, NEEDLE_LEN + 13.0 + barrelLen / 2, barrelMat, true);
+    // Syringe Barrel Body: Z: barrelStart .. barrelStart + barrelLen
+    addCyl(barrelRadius, barrelRadius, barrelLen, barrelStart + barrelLen / 2, barrelMat, true);
 
     // Opaque Ceramic Paste inside the barrel
     const pasteHeight = barrelLen * 0.65;
-    const pasteZ = NEEDLE_LEN + 13.0 + pasteHeight / 2;
+    const pasteZ = barrelStart + pasteHeight / 2;
     addCyl(barrelInnerRadius - 0.05, barrelInnerRadius - 0.05, pasteHeight, pasteZ, pasteMat);
 
     // Nose cone paste (tapering from barrelInnerRadius down to Luer connector)
-    addCyl(barrelInnerRadius - 0.05, collarRadius - 0.4, 3.0, NEEDLE_LEN + 11.5, pasteMat);
+    addCyl(barrelInnerRadius - 0.05, collarRadius - 0.4, noseHeight, noseStart + noseHeight / 2, pasteMat);
 
     // Collar paste (inside the Luer collar)
-    addCyl(collarRadius - 0.4, collarRadius - 0.4, 5.0, NEEDLE_LEN + 7.5, pasteMat);
+    addCyl(collarRadius - 0.4, collarRadius - 0.4, collarHeight, NEEDLE_LEN + hubHeight + collarHeight / 2, pasteMat);
 
     // Hub paste (inside the Luer hub, tapering down to the needle inner bore)
-    addCyl(collarRadius - 0.4, innerR, 5.0, NEEDLE_LEN + 2.5, pasteMat);
+    addCyl(collarRadius - 0.4, innerR, hubHeight, NEEDLE_LEN + hubHeight / 2, pasteMat);
 
     // Black Rubber Plunger/Piston on top of paste
-    const plungerZ = NEEDLE_LEN + 13.0 + pasteHeight + 2.5;
-    addCyl(barrelInnerRadius - 0.05, barrelInnerRadius - 0.05, 5.0, plungerZ, rubberMat);
+    const plungerZ = barrelStart + pasteHeight + plungerHeight / 2;
+    addCyl(barrelInnerRadius - 0.05, barrelInnerRadius - 0.05, plungerHeight, plungerZ, rubberMat);
 
     // Metal Plunger Rod extending out of the top
-    const rodLen = (barrelLen - pasteHeight - 5.0) + 20.0;
-    const rodZ = NEEDLE_LEN + 13.0 + pasteHeight + 5.0 + rodLen / 2;
+    const rodLen = (barrelLen - pasteHeight - plungerHeight) + barrelRadius * 1.5;
+    const rodZ = barrelStart + pasteHeight + plungerHeight + rodLen / 2;
     addCyl(collarRadius * 0.6, collarRadius * 0.6, rodLen, rodZ, rodMat);
 
     // Finger flanges (ears)
-    addBox(barrelRadius * 2.8, barrelRadius * 1.5, 3.0, NEEDLE_LEN + 13.0 + barrelLen + 1.5, barrelMat, true);
+    addBox(barrelRadius * 2.8, barrelRadius * 1.5, flangeHeight, barrelStart + barrelLen + flangeHeight / 2, barrelMat, true);
 
     // ── Lighting ──────────────────────────────────────────────────────────
     const nozzleLight = new THREE.PointLight(0xfff4e0, 14, 55, 1.7);
@@ -1783,7 +1792,7 @@ export class ThreeScene {
     group.add(nozzleLight);
 
     const bodyLight = new THREE.PointLight(0xe8eeff, 3, 80, 1.5);
-    bodyLight.position.set(0, 0, NEEDLE_LEN + 13.0 + barrelLen / 2);
+    bodyLight.position.set(0, 0, barrelStart + barrelLen / 2);
     group.add(bodyLight);
 
     // Very subtle glow sphere at nozzle tip (ceramic is cold — nearly invisible)
@@ -1792,7 +1801,7 @@ export class ThreeScene {
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
     mats.push(glowMat);
-    const glow = new THREE.Mesh(new THREE.SphereGeometry(1.1, 10, 8), glowMat);
+    const glow = new THREE.Mesh(new THREE.SphereGeometry(innerR * 1.1, 10, 8), glowMat);
     glow.position.z = 0;
     group.add(glow);
 
