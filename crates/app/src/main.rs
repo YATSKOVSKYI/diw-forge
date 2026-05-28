@@ -1305,6 +1305,18 @@ impl App {
                     });
                 ui.end_row();
 
+                if sp.pattern == scaffold_gen::ScaffoldPattern::Diamond {
+                    ui.label(RichText::new("Layer 1 Angle, °").small().color(p.fg_muted));
+                    ui.add(egui::DragValue::new(&mut sp.diamond_angle_1)
+                        .speed(1.0).range(-180.0..=180.0));
+                    ui.end_row();
+
+                    ui.label(RichText::new("Layer 2 Angle, °").small().color(p.fg_muted));
+                    ui.add(egui::DragValue::new(&mut sp.diamond_angle_2)
+                        .speed(1.0).range(-180.0..=180.0));
+                    ui.end_row();
+                }
+
                 ui.label(RichText::new("Length, mm").small().color(p.fg_muted));
                 ui.add(egui::DragValue::new(&mut sp.structure_length)
                     .speed(0.5).range(0.5_f32..=500.0));
