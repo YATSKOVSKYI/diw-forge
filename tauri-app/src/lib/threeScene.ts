@@ -1651,19 +1651,19 @@ export class ThreeScene {
     const innerR     = filamentDiameter / 2;
     const wallThk    = innerR * 0.15;
     const outerR     = innerR + wallThk;
-    const NEEDLE_LEN = innerR * 12.0; // Shorter relative needle length
+    const NEEDLE_LEN = innerR * 26.0; // Needle at least twice as long (from 12.0)
     const SEGS       = 24;
 
-    const hubRadius         = outerR * 2.0;
-    const collarRadius      = outerR * 2.8;
-    const barrelRadius      = outerR * 4.5;
+    const hubRadius         = outerR * 2.5;
+    const collarRadius      = outerR * 3.5;
+    const barrelRadius      = outerR * 6.5;
     const barrelInnerRadius = barrelRadius * 0.88;
 
     const hubHeight       = NEEDLE_LEN * 0.25;
     const flangeHeight    = NEEDLE_LEN * 0.05;
     const collarHeight    = NEEDLE_LEN * 0.25;
     const noseHeight      = NEEDLE_LEN * 0.15;
-    const barrelLen       = barrelRadius * 4.0;
+    const barrelLen       = barrelRadius * 5.0;
     const plungerHeight   = Math.max(1.5, barrelRadius * 0.4);
 
     const noseStart   = NEEDLE_LEN + hubHeight + collarHeight;
