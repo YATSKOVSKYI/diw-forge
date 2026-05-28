@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import * as RSlider from "@radix-ui/react-slider";
-import { ChevronUp, ChevronDown } from "lucide-react";
+import { ChevronUp, ChevronDown, Lock, Unlock } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -15,6 +15,8 @@ interface Props {
   onChange: (v: number) => void;
   disabled?: boolean;
   className?: string;
+  locked?: boolean;
+  onLockToggle?: (locked: boolean) => void;
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -59,6 +61,7 @@ const SPRING_CHIP = { type: "spring", stiffness: 500, damping: 25 } as const;
 export function Slider({
   label, unit, value, min, max, step,
   digits = 2, onChange, disabled, className,
+  locked, onLockToggle,
 }: Props) {
   const steps = makeSteps(step, min, max);
   // Default active step = the slider's native step (always in `steps`).
@@ -102,9 +105,30 @@ export function Slider({
       {label && (
         <div className="flex items-center justify-between gap-2">
           {/* Label */}
-          <span className="text-[11px] text-muted-foreground leading-none shrink-0 select-none">
-            {label}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0 select-none">
+            {onLockToggle && (
+              <button
+                type="button"
+                onClick={() => onLockToggle(!locked)}
+                className={cn(
+                  "p-0.5 rounded transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-primary/50",
+                  locked 
+                    ? "text-primary hover:text-primary/80" 
+                    : "text-muted-foreground/35 hover:text-muted-foreground/75"
+                )}
+                title={locked ? "Parameter is locked (fixed during target volume solving)" : "Parameter is unlocked (free to vary during target volume solving)"}
+              >
+                {locked ? (
+                  <Lock className="w-3.5 h-3.5" />
+                ) : (
+                  <Unlock className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+            <span className="text-[11px] text-muted-foreground leading-none">
+              {label}
+            </span>
+          </div>
 
           {/* ── Stepper pill ──────────────────────────────────────────────── */}
           <div className={cn(

@@ -38,6 +38,7 @@ export interface PShapeScaffoldParams {
   alternate_path_direction: boolean;
   fit_to_structure: boolean;
   extend_leg_ends:  boolean;
+  clean_layer_start: boolean;
   skirt_loops: number;
   skirt_gap:   number;
   // ── G-code print settings ────────────────────────────────────────────────
@@ -65,6 +66,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   alternate_path_direction: false,
   fit_to_structure: true,
   extend_leg_ends:  false,
+  clean_layer_start: false,
   skirt_loops: 0,
   skirt_gap:   2.0,
   print_speed:          360.0,

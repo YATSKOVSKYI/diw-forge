@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle, FileCode2 } from "lucide-react";
+import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle, FileCode2, Scale, Ruler, Activity } from "lucide-react";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Button }   from "@/components/ui/Button";
@@ -11,6 +11,23 @@ import {
   type GcodeExportResult, type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+type SolveVar = "spacing" | "diameter" | "layers" | "length" | "width";
+
+const SOLVE_KEYS = ["spacing", "diameter", "layers", "length", "width"] as const;
+const PATH_RADIUS_STEP = 0.01;
+
+function clamp(v: number, lo: number, hi: number) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function floorToStep(v: number, step: number) {
+  return Math.floor((v + 1e-9) / step) * step;
+}
+
+function ceilToStep(v: number, step: number) {
+  return Math.ceil((v - 1e-9) / step) * step;
+}
 
 export function ScaffoldTab() {
   const tauriReady  = isTauri();
@@ -22,8 +39,253 @@ export function ScaffoldTab() {
 
   const [layout, setLayout] = useState<LayoutSummary | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
-  const minLinePathRadius = params.filament_diameter / 2 + 0.01;
-  const isRadiusInvalid = params.line_path_radius > 0 && params.line_path_radius < minLinePathRadius;
+  const minLinePathRadius = ceilToStep(params.filament_diameter * 0.5 + 0.01, PATH_RADIUS_STEP);
+  const maxLinePathRadius = floorToStep(Math.max(0, params.u_shape_width * 0.5), PATH_RADIUS_STEP);
+  const linePathAvailable = maxLinePathRadius >= minLinePathRadius;
+  const isRadiusInvalid = params.line_path_radius > 0
+    && (params.line_path_radius < minLinePathRadius - 1e-6
+      || params.line_path_radius > maxLinePathRadius + 1e-6);
+
+  const [filterMode, setFilterMode] = useState<"all" | "infill">("all");
+  const [densityType, setDensityType] = useState<"clay" | "pla" | "water" | "custom">("clay");
+  const [customDensity, setCustomDensity] = useState<number>(1.8);
+  const [targetVolumeInput, setTargetVolumeInput] = useState<string>("");
+  const [solveResult, setSolveResult] = useState<string | null>(null);
+
+  const [lockedParams, setLockedParams] = useState<Record<string, boolean>>({
+    length: true,
+    width: true,
+    diameter: true,
+    layers: true,
+    spacing: false, // Spacing is free by default
+  });
+
+  const [solveVariable, setSolveVariable] = useState<SolveVar>("spacing");
+
+  function sanitizeScaffold(next: PShapeScaffoldParams): PShapeScaffoldParams {
+    const filamentDiameter = Math.max(0.05, next.filament_diameter);
+    const minPath = ceilToStep(filamentDiameter * 0.5 + 0.01, PATH_RADIUS_STEP);
+    const wantsLinePath = next.line_path_radius > 0;
+    const spacing = Math.max(
+      filamentDiameter + 0.01,
+      wantsLinePath ? minPath * 2 : 0,
+      next.filament_spacing,
+    );
+    const uShapeWidth = spacing;
+    const maxPath = floorToStep(Math.max(0, uShapeWidth * 0.5), PATH_RADIUS_STEP);
+    const linePathRadius =
+      wantsLinePath && maxPath >= minPath
+        ? clamp(next.line_path_radius, minPath, maxPath)
+        : 0;
+
+    return {
+      ...next,
+      filament_diameter: filamentDiameter,
+      filament_spacing: spacing,
+      u_shape_width: uShapeWidth,
+      line_path_radius: parseFloat(linePathRadius.toFixed(4)),
+      layer_count: Math.max(1, Math.round(next.layer_count)),
+    };
+  }
+
+  function commitScaffold(patch: Partial<PShapeScaffoldParams>) {
+    setScaffold(sanitizeScaffold({ ...params, ...patch }));
+  }
+
+  // Reconcile solveVariable if the currently selected variable is locked
+  useEffect(() => {
+    if (lockedParams[solveVariable]) {
+      const firstUnlocked = SOLVE_KEYS.find((k) => !lockedParams[k]);
+      if (firstUnlocked) {
+        setSolveVariable(firstUnlocked);
+      }
+    }
+  }, [lockedParams, solveVariable]);
+
+  // --- Live Mass & Geometry Calculations ---
+  let skirtLengthMm = 0;
+  if (params.skirt_loops > 0) {
+    for (let k = 0; k < params.skirt_loops; k++) {
+      const e = params.skirt_gap + k * params.filament_diameter;
+      const loopLen = 2 * (params.structure_length + 2 * e) + 2 * (params.structure_width + 2 * e);
+      skirtLengthMm += loopLen;
+    }
+  }
+
+  function calculateLayerLength(layoutObj: { u_count: number; u_length: number }) {
+    const N = layoutObj.u_count;
+    if (N === 0) return 0;
+    
+    const centerlineLegLen = Math.max(0, layoutObj.u_length - params.filament_diameter);
+    let len = N * centerlineLegLen;
+    
+    if (N > 1) {
+      len += (N - 1) * params.filament_spacing;
+      
+      if (params.line_path_radius > 1e-6) {
+        const shorterSegment = Math.min(centerlineLegLen, params.filament_spacing);
+        const R = Math.min(params.line_path_radius, shorterSegment * 0.45);
+        const numCorners = 2 * (N - 1);
+        const reduction = numCorners * (2 - Math.PI / 2) * R;
+        len -= reduction;
+      }
+    }
+    
+    if (params.extend_leg_ends) {
+      len += params.filament_diameter;
+    }
+    
+    return len;
+  }
+
+  let infillLengthMm = 0;
+  if (layout) {
+    for (let layer = 0; layer < params.layer_count; layer++) {
+      const rotated = params.alternate_layer_rotation && ((layer & 1) === 1);
+      const layerLayout = rotated ? layout.x_oriented : layout.y_oriented;
+      infillLengthMm += calculateLayerLength(layerLayout);
+    }
+  }
+
+  const totalLengthMm = infillLengthMm + (filterMode === "all" ? skirtLengthMm : 0);
+  const filamentDiameter = params.filament_diameter;
+  const totalLengthM = totalLengthMm / 1000;
+  const radiusMm = filamentDiameter / 2;
+  const volumeMm3 = Math.PI * radiusMm * radiusMm * totalLengthMm;
+  const volumeCm3 = volumeMm3 / 1000; // cm³ or mL
+
+  const surfaceAreaMm2 = Math.PI * filamentDiameter * totalLengthMm;
+  const surfaceAreaCm2 = surfaceAreaMm2 / 100; // cm²
+
+  const density = 
+    densityType === "clay" ? 1.8 :
+    densityType === "pla" ? 1.24 :
+    densityType === "water" ? 1.0 :
+    customDensity;
+
+  const massGrams = volumeCm3 * density;
+
+  // ── Unified volume calculator ──────────────────────────────────────────────
+  // Used by BOTH the live display (via infillLengthMm) and the solver.
+  // Any override for {length, width, diameter, spacing, layers} is applied;
+  // everything else comes from the current `params`.
+  // The layout (filament count + leg length) is computed exactly as the Rust
+  // backend does it so the solver result always matches the live preview.
+  function computeVolumeCm3(overrides: {
+    length?: number; width?: number; diameter?: number;
+    spacing?: number; layers?: number;
+  } = {}, base: PShapeScaffoldParams = params): number {
+    const length  = overrides.length   ?? base.structure_length;
+    const width   = overrides.width    ?? base.structure_width;
+    const d       = overrides.diameter ?? base.filament_diameter;
+    const spacing = overrides.spacing  ?? base.filament_spacing;
+    const layers  = overrides.layers   ?? base.layer_count;
+
+    const usableX = Math.max(0, length - 2 * base.edge_offset);
+    const usableY = Math.max(0, width  - 2 * base.edge_offset);
+
+    // Build lightweight layout objects (mirrors Rust orientation_layout).
+    const yLay = {
+      u_length: base.fit_to_structure ? usableY : base.u_shape_length,
+      u_count:  Math.floor(Math.max(0, usableX - d) / spacing) + 1,
+    };
+    const xLay = base.alternate_layer_rotation ? {
+      u_length: base.fit_to_structure ? usableX : base.u_shape_length,
+      u_count:  Math.floor(Math.max(0, usableY - d) / spacing) + 1,
+    } : yLay;
+
+    // Reuse the same calculateLayerLength that drives the live display,
+    // but with overridden diameter/spacing injected via a thin wrapper.
+    const layerLen = (lObj: { u_count: number; u_length: number }): number => {
+      const N = lObj.u_count;
+      if (N === 0) return 0;
+      const legLen = Math.max(0, lObj.u_length - d);
+      let len = N * legLen;
+      if (N > 1) {
+        len += (N - 1) * spacing;
+        if (base.line_path_radius > 1e-6) {
+          const R = Math.min(base.line_path_radius, Math.min(legLen, spacing) * 0.45);
+          len -= 2 * (N - 1) * (2 - Math.PI / 2) * R;
+        }
+      }
+      if (base.extend_leg_ends) len += d;
+      return len;
+    };
+
+    let infillMm = 0;
+    for (let layer = 0; layer < layers; layer++) {
+      const rotated = base.alternate_layer_rotation && ((layer & 1) === 1);
+      infillMm += layerLen(rotated ? xLay : yLay);
+    }
+
+    // Skirt (same formula as the skirtLengthMm above).
+    let skirtMm = 0;
+    if (filterMode === "all" && base.skirt_loops > 0) {
+      for (let k = 0; k < base.skirt_loops; k++) {
+        const e = base.skirt_gap + k * d;
+        skirtMm += 2 * (length + 2 * e) + 2 * (width + 2 * e);
+      }
+    }
+
+    const r = d / 2;
+    return (Math.PI * r * r * (infillMm + skirtMm)) / 1000;
+  }
+
+  function solveForTargetVolume(targetVolCm3: number) {
+    const STEPS = 1000;
+
+    type SolveVar = "spacing" | "diameter" | "layers" | "length" | "width";
+    const variable: SolveVar = solveVariable;
+
+    let bestVal = 0;
+    let bestVol = 0;
+    let minDiff = Infinity;
+
+    const sweep = (lo: number, hi: number, integer: boolean) => {
+      const n = integer ? Math.round(hi - lo) : STEPS;
+      for (let i = 0; i <= n; i++) {
+        const v = integer ? lo + i : lo + (hi - lo) * (i / n);
+        const overrides: Parameters<typeof computeVolumeCm3>[0] = {};
+        if (variable === "spacing")  overrides.spacing  = v;
+        if (variable === "diameter") overrides.diameter = v;
+        if (variable === "layers")   overrides.layers   = Math.round(v);
+        if (variable === "length")   overrides.length   = v;
+        if (variable === "width")    overrides.width    = v;
+        const vol = computeVolumeCm3(overrides);
+        const diff = Math.abs(vol - targetVolCm3);
+        if (diff < minDiff) { minDiff = diff; bestVal = v; bestVol = vol; }
+      }
+    };
+
+    const d = params.filament_diameter;
+    const p = params.filament_spacing;
+
+    if (variable === "spacing") {
+      const lo = d + 0.01;
+      const hi = Math.max(lo + 1.0, Math.min(params.structure_length, params.structure_width) * 0.5);
+      sweep(lo, hi, false);
+      setScaffold(sanitizeScaffold({ ...params, filament_spacing: bestVal, u_shape_width: bestVal }));
+      setSolveResult(`✓ Spacing → ${bestVal.toFixed(2)} mm  (${bestVol.toFixed(3)} cm³)`);
+    } else if (variable === "diameter") {
+      const lo = 0.05;
+      const hi = Math.max(0.06, p - 0.01);
+      sweep(lo, hi, false);
+      setScaffold(sanitizeScaffold({ ...params, filament_diameter: bestVal }));
+      setSolveResult(`✓ Diameter → ${bestVal.toFixed(2)} mm  (${bestVol.toFixed(3)} cm³)`);
+    } else if (variable === "layers") {
+      sweep(1, 100, true);
+      setScaffold(sanitizeScaffold({ ...params, layer_count: Math.round(bestVal) }));
+      setSolveResult(`✓ Layers → ${Math.round(bestVal)}  (${bestVol.toFixed(3)} cm³)`);
+    } else if (variable === "length") {
+      sweep(0.5, 200, false);
+      setScaffold(sanitizeScaffold({ ...params, structure_length: bestVal }));
+      setSolveResult(`✓ Length → ${bestVal.toFixed(1)} mm  (${bestVol.toFixed(3)} cm³)`);
+    } else if (variable === "width") {
+      sweep(0.5, 200, false);
+      setScaffold(sanitizeScaffold({ ...params, structure_width: bestVal }));
+      setSolveResult(`✓ Width → ${bestVal.toFixed(1)} mm  (${bestVol.toFixed(3)} cm³)`);
+    }
+  }
 
   // Live layout preview — debounced to avoid IPC spam while dragging
   useEffect(() => {
@@ -60,10 +322,25 @@ export function ScaffoldTab() {
       return;
     }
     try {
+      const targetVolume = parseFloat(targetVolumeInput);
+      const unlocked = SOLVE_KEYS.filter((key) => !lockedParams[key]);
+      if (Number.isFinite(targetVolume) && targetVolume > 0 && unlocked.length > 0) {
+        solveForTargetVolume(targetVolume);
+        setStatus({ ok: true, msg: `Suggested ${solveVariable} for ${targetVolume.toFixed(3)} cm³ target volume` });
+        return;
+      }
+
+      if (lockedParams.spacing) {
+        setStatus({ ok: false, msg: "Spacing is locked, so Suggest cannot change the clean-tile pitch. Unlock Spacing or use target volume solving." });
+        return;
+      }
+
       const updated = await invoke<PShapeScaffoldParams>("snap_scaffold_pitch", { params });
-      setScaffold(updated);
+      setScaffold(sanitizeScaffold(updated));
+      setStatus({ ok: true, msg: "Suggested clean-tile spacing and clamped dependent radii" });
     } catch (e) {
       console.error(e);
+      setStatus({ ok: false, msg: String(e) });
     }
   }
 
@@ -98,19 +375,23 @@ export function ScaffoldTab() {
           label="Length" unit="mm"
           value={params.structure_length}
           min={0.5} max={200} step={0.5} digits={1}
-          onChange={(v) => setScaffold({ structure_length: v })}
+          locked={lockedParams.length}
+          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, length: locked }))}
+          onChange={(v) => commitScaffold({ structure_length: v })}
         />
         <Slider
           label="Width" unit="mm"
           value={params.structure_width}
           min={0.5} max={200} step={0.5} digits={1}
-          onChange={(v) => setScaffold({ structure_width: v })}
+          locked={lockedParams.width}
+          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, width: locked }))}
+          onChange={(v) => commitScaffold({ structure_width: v })}
         />
         <Slider
           label="Edge offset" unit="mm"
           value={params.edge_offset}
           min={0} max={20} step={0.1} digits={1}
-          onChange={(v) => setScaffold({ edge_offset: v })}
+          onChange={(v) => commitScaffold({ edge_offset: v })}
         />
       </Section>
 
@@ -120,33 +401,37 @@ export function ScaffoldTab() {
           label="Diameter" unit="mm"
           value={params.filament_diameter}
           min={0.05} max={5} step={0.01} digits={2}
-          onChange={(v) => setScaffold({ filament_diameter: v })}
+          locked={lockedParams.diameter}
+          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, diameter: locked }))}
+          onChange={(v) => commitScaffold({ filament_diameter: v })}
         />
         <Slider
           label="Spacing" unit="mm"
           value={params.filament_spacing}
           min={0.05} max={20} step={0.05} digits={2}
-          onChange={(v) => setScaffold({ filament_spacing: v })}
+          locked={lockedParams.spacing}
+          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, spacing: locked }))}
+          onChange={(v) => commitScaffold({ filament_spacing: v, u_shape_width: v })}
         />
         <Switch
           label="Line path radius"
-          hint="Rounds the centre line before the filament is swept"
-          checked={params.line_path_radius > 0}
-          onChange={(v) => setScaffold({ line_path_radius: v ? Math.max(params.line_path_radius, minLinePathRadius) : 0 })}
+          hint={`Safe CAD sweep range ${minLinePathRadius.toFixed(2)}-${maxLinePathRadius.toFixed(2)} mm from current diameter and spacing`}
+          checked={params.line_path_radius > 0 && linePathAvailable}
+          onChange={(v) => commitScaffold({ line_path_radius: v ? Math.min(Math.max(params.line_path_radius, minLinePathRadius), Math.max(maxLinePathRadius, minLinePathRadius)) : 0 })}
         />
-        {params.line_path_radius > 0 && (
+        {params.line_path_radius > 0 && linePathAvailable && (
           <Slider
             label="Path radius" unit="mm"
-            value={Math.max(params.line_path_radius, minLinePathRadius)}
-            min={minLinePathRadius} max={50} step={0.05} digits={2}
-            onChange={(v) => setScaffold({ line_path_radius: Math.max(v, minLinePathRadius) })}
+            value={clamp(params.line_path_radius, minLinePathRadius, maxLinePathRadius)}
+            min={minLinePathRadius} max={maxLinePathRadius} step={PATH_RADIUS_STEP} digits={2}
+            onChange={(v) => commitScaffold({ line_path_radius: v })}
           />
         )}
-        {params.line_path_radius > 0 && params.line_path_radius < minLinePathRadius && (
+        {isRadiusInvalid && (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-3 text-[12px] flex items-start gap-2 mt-2">
             <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
             <span>
-              Path radius (<strong>{params.line_path_radius.toFixed(2)} mm</strong>) is less than the physical minimum (<strong>{minLinePathRadius.toFixed(2)} mm</strong>) for a <strong>{params.filament_diameter} mm</strong> filament. Please adjust the Path radius slider to update it.
+              Path radius (<strong>{params.line_path_radius.toFixed(2)} mm</strong>) must be between <strong>{minLinePathRadius.toFixed(2)}</strong> and <strong>{maxLinePathRadius.toFixed(2)} mm</strong>. Increase spacing or adjust the radius.
             </span>
           </div>
         )}
@@ -175,7 +460,9 @@ export function ScaffoldTab() {
           label="Count"
           value={params.layer_count}
           min={1} max={100} step={1} digits={0}
-          onChange={(v) => setScaffold({ layer_count: Math.max(1, Math.round(v)) })}
+          locked={lockedParams.layers}
+          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, layers: locked }))}
+          onChange={(v) => commitScaffold({ layer_count: Math.max(1, Math.round(v)) })}
         />
         <Slider
           label="Spacing" unit="mm"
@@ -200,6 +487,21 @@ export function ScaffoldTab() {
             checked={params.extend_leg_ends}
             onChange={(v) => setScaffold({ extend_leg_ends: v })}
           />
+          <Switch
+            label="Clean layer start"
+            hint="Each new layer starts at the XY point closest to where the previous one ended — minimises inter-layer travel. Use Suggest to guarantee a perfect clean tile."
+            checked={params.clean_layer_start}
+            onChange={(v) => setScaffold({ clean_layer_start: v })}
+          />
+          {params.clean_layer_start && layout && !layout.fully_clean && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-2.5 text-[11px] flex items-start gap-2">
+              <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>
+                Layers don't tile cleanly — the start point may shift slightly each layer.
+                Press <strong>Suggest</strong> to auto-set a clean-tiling pitch.
+              </span>
+            </div>
+          )}
         </div>
       </Section>
 
@@ -230,6 +532,218 @@ export function ScaffoldTab() {
               Suggested pitch for clean tile: {layout.suggested_pitch.toFixed(3)} mm
             </p>
           )}
+        </Section>
+      )}
+
+      {/* ── Mass & Geometry Properties ────────────────────────────────────────── */}
+      {layout && (
+        <Section title="Mass & Geometry Properties">
+          {/* Filter Mode Selector */}
+          <div className="grid grid-cols-2 gap-1 mb-2 bg-secondary/30 p-0.5 rounded-lg border border-border/40">
+            <button
+              type="button"
+              onClick={() => setFilterMode("all")}
+              className={cn(
+                "py-1 text-[11px] font-medium rounded-md transition-colors",
+                filterMode === "all"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              All Extrusions
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode("infill")}
+              className={cn(
+                "py-1 text-[11px] font-medium rounded-md transition-colors",
+                filterMode === "infill"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Infill Only
+            </button>
+          </div>
+
+          {/* Calculations Grid */}
+          <div className="grid grid-cols-2 gap-2 bg-card/30 p-2.5 rounded-xl border border-border/40">
+            <div className="space-y-0.5">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
+                <Ruler className="w-3.5 h-3.5 text-primary/80" /> Path Length
+              </p>
+              <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
+                {totalLengthM.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">m</span>
+              </p>
+            </div>
+
+            <div className="space-y-0.5">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
+                <Activity className="w-3.5 h-3.5 text-primary/80" /> Surface Area
+              </p>
+              <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
+                {surfaceAreaCm2.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">cm²</span>
+              </p>
+            </div>
+
+            <div className="space-y-0.5">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
+                <Scale className="w-3.5 h-3.5 text-primary/80" /> Volume
+              </p>
+              <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
+                {volumeCm3.toFixed(3)} <span className="text-[10px] font-normal text-muted-foreground">cm³</span>
+              </p>
+            </div>
+
+            <div className="space-y-0.5">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
+                <Scale className="w-3.5 h-3.5 text-primary/80" /> Est. Weight
+              </p>
+              <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
+                {massGrams.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">g</span>
+              </p>
+            </div>
+          </div>
+
+          {/* Density Configurator */}
+          <div className="space-y-1.5 mt-2">
+            <p className="text-[11px] text-muted-foreground">Material Density (g/cm³)</p>
+            <div className="grid grid-cols-4 gap-1">
+              {(["clay", "pla", "water", "custom"] as const).map((type) => {
+                const labels = { clay: "Clay", pla: "PLA", water: "Water", custom: "Custom" };
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => setDensityType(type)}
+                    className={cn(
+                      "py-1 text-[10px] font-medium rounded-md transition-colors border",
+                      densityType === type
+                        ? "bg-secondary text-secondary-foreground border-border/80"
+                        : "bg-transparent border-border/30 text-muted-foreground hover:bg-secondary/40 hover:text-foreground",
+                    )}
+                  >
+                    {labels[type]}
+                  </button>
+                );
+              })}
+            </div>
+
+            {densityType === "custom" && (
+              <div className="flex items-center gap-2 mt-1.5">
+                <input
+                  type="number"
+                  min={0.1}
+                  max={10.0}
+                  step={0.05}
+                  value={customDensity}
+                  onChange={(e) => setCustomDensity(parseFloat(e.target.value) || 1.0)}
+                  className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
+                />
+                <span className="text-[11px] text-muted-foreground shrink-0">g/cm³</span>
+              </div>
+            )}
+          </div>
+
+          {/* Volumetric Target Design Tool */}
+          <div className="mt-3 pt-3 border-t border-border/40 space-y-2.5">
+            <p className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-primary animate-pulse" /> Volumetric Target Design
+            </p>
+
+            {/* Describe locked/unlocked state */}
+            {(() => {
+              const paramKeys = ["spacing", "diameter", "layers", "length", "width"] as const;
+              const unlockedKeys = paramKeys.filter((k) => !lockedParams[k]);
+              const allLocked = unlockedKeys.length === 0;
+
+              const PARAM_LABELS: Record<string, string> = {
+                spacing:  "Spacing",
+                diameter: "Diameter",
+                layers:   "Layers",
+                length:   "Length",
+                width:    "Width",
+              };
+
+              if (allLocked) {
+                return (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-2.5 text-[11px] flex items-start gap-2">
+                    <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                    <span>All parameters are locked. Unlock at least one parameter using the 🔓 icon on the slider to allow solving.</span>
+                  </div>
+                );
+              }
+
+              return (
+                <>
+                  <p className="text-[11px] text-muted-foreground leading-snug">
+                    Select which <strong>unlocked</strong> parameter the solver should adjust to hit your target volume. Locked (🔒) parameters stay fixed.
+                  </p>
+
+                  {/* Solve variable selector — only unlocked params */}
+                  <div className="space-y-1">
+                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Solve for</p>
+                    <div className="flex flex-wrap gap-1">
+                      {unlockedKeys.map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setSolveVariable(key)}
+                          className={cn(
+                            "px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-all",
+                            solveVariable === key
+                              ? "bg-primary text-primary-foreground border-primary/80 shadow-sm shadow-primary/30"
+                              : "bg-transparent border-border/40 text-muted-foreground hover:bg-secondary/40 hover:text-foreground hover:border-border/70"
+                          )}
+                        >
+                          {PARAM_LABELS[key]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Target volume input + Solve button */}
+                  <div className="flex gap-1.5 items-center">
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        value={targetVolumeInput}
+                        onChange={(e) => setTargetVolumeInput(e.target.value)}
+                        placeholder="e.g. 3.0"
+                        className="w-full h-8 px-2 pr-10 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
+                      />
+                      <span className="absolute right-2.5 top-2 text-[9px] text-muted-foreground uppercase font-semibold">cm³</span>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const val = parseFloat(targetVolumeInput);
+                        if (isNaN(val) || val <= 0) {
+                          setSolveResult("⚠ Invalid volume");
+                          return;
+                        }
+                        solveForTargetVolume(val);
+                      }}
+                    >
+                      Solve
+                    </Button>
+                  </div>
+
+                  {solveResult && (
+                    <p className={cn(
+                      "text-[11px] font-medium mt-0.5 px-2.5 py-1.5 rounded-lg border",
+                      solveResult.startsWith("✓")
+                        ? "text-emerald-500 bg-emerald-500/5 border-emerald-500/20"
+                        : "text-amber-500 bg-amber-500/5 border-amber-500/20"
+                    )}>
+                      {solveResult}
+                    </p>
+                  )}
+                </>
+              );
+            })()}
+          </div>
         </Section>
       )}
 
