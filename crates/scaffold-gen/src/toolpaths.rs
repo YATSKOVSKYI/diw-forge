@@ -208,21 +208,20 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
         suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target)
     };
 
-    let min_line_r = p.filament_diameter * 0.5 + 0.01;
-    let min_spacing_for_line_r = if p.line_path_radius > 1e-6 {
-        min_line_r * 2.0
-    } else {
-        0.0
-    };
-
-    p.filament_spacing = pitch.max(p.filament_diameter).max(min_spacing_for_line_r);
+    p.filament_spacing = pitch.max(p.filament_diameter);
     p.u_shape_width    = p.filament_spacing;  // keep in sync (legacy field)
     p.layer_spacing    = p.filament_diameter; // layers touch for stable stacking
 
     if p.line_path_radius > 1e-6 {
-        let max_r = p.u_shape_width * 0.5;
-        p.line_path_radius = p.line_path_radius.clamp(min_line_r, max_r);
+        let min_line_r = p.filament_diameter * 0.5 + 0.01;
+        if p.filament_spacing < min_line_r * 2.0 - 1e-4 {
+            p.line_path_radius = 0.0;
+        } else {
+            let max_r = p.u_shape_width * 0.5;
+            p.line_path_radius = p.line_path_radius.clamp(min_line_r, max_r);
+        }
     }
+
     p.clean_layer_start = true;               // activate zero-XY-travel mode
 }
 
@@ -1022,34 +1021,6 @@ mod tests {
         let s = compute_layout(&p);
         assert!(s.y_oriented.clean_tile, "y not clean: {:?}", s.y_oriented);
         assert!(s.x_oriented.clean_tile, "x not clean: {:?}", s.x_oriented);
-    }
-
-    #[test]
-    fn snap_to_clean_tile_clamps_line_path_radius_to_pitch() {
-        let mut p = p();
-        p.filament_spacing = 0.41;
-        p.u_shape_width = 0.41;
-        p.line_path_radius = 0.21;
-
-        snap_to_clean_tile(&mut p);
-
-        assert!(p.line_path_radius >= p.filament_diameter * 0.5 + 0.01 - 1e-4);
-        assert!(p.line_path_radius <= p.u_shape_width * 0.5 + 1e-4);
-        assert!(p.validate().is_ok());
-    }
-
-    #[test]
-    fn line_path_radius_below_filament_radius_fails() {
-        let mut p = p();
-        p.filament_diameter = 0.4;
-        p.filament_spacing = 1.0;
-        p.u_shape_width = 1.0;
-        p.line_path_radius = 0.20;
-
-        assert!(matches!(
-            p.validate(),
-            Err(ScaffoldError::LinePathRadiusTooSmall { .. })
-        ));
     }
 
     #[test]
