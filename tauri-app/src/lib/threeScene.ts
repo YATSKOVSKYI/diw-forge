@@ -196,48 +196,8 @@ export class ThreeScene {
       toneMapped: false,
     });
 
-    const injectShaderReveal = (shader: any) => {
-      shader.uniforms.uProgress = this.simProgressUniform;
-
-      shader.vertexShader = shader.vertexShader.replace(
-        "#include <common>",
-        `
-        #include <common>
-        attribute float pathProgress;
-        varying float vPathProgress;
-        `
-      );
-
-      shader.vertexShader = shader.vertexShader.replace(
-        "#include <begin_vertex>",
-        `
-        #include <begin_vertex>
-        vPathProgress = pathProgress;
-        `
-      );
-
-      shader.fragmentShader = shader.fragmentShader.replace(
-        "#include <common>",
-        `
-        #include <common>
-        uniform float uProgress;
-        varying float vPathProgress;
-        `
-      );
-
-      shader.fragmentShader = shader.fragmentShader.replace(
-        "void main() {",
-        `
-        void main() {
-          if (vPathProgress > uProgress) {
-            discard;
-          }
-        `
-      );
-    };
-
-    this.material.onBeforeCompile = injectShaderReveal;
-    this.edgeMaterial.onBeforeCompile = injectShaderReveal;
+    this.material.onBeforeCompile = (shader) => this.injectShaderReveal(shader);
+    this.edgeMaterial.onBeforeCompile = (shader) => this.injectShaderReveal(shader);
 
     // ── Fusion-like studio lighting (Z-up world) ───────────────────────────
     this.lightTarget = new THREE.Object3D();
@@ -453,6 +413,18 @@ export class ThreeScene {
     this.mesh = new THREE.Mesh(geom, this.material);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
+
+    // Custom depth & distance materials for shadow reveal
+    const customDepthMat = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+    });
+    customDepthMat.onBeforeCompile = (shader) => this.injectShaderReveal(shader);
+    this.mesh.customDepthMaterial = customDepthMat;
+
+    const customDistanceMat = new THREE.MeshDistanceMaterial();
+    customDistanceMat.onBeforeCompile = (shader) => this.injectShaderReveal(shader);
+    this.mesh.customDistanceMaterial = customDistanceMat;
+
     this.modelGroup.add(this.mesh);
     this.rebuildEdgeLines(geom);
 
@@ -693,6 +665,46 @@ export class ThreeScene {
       }
     }
     return box;
+  }
+
+  private injectShaderReveal(shader: any) {
+    shader.uniforms.uProgress = this.simProgressUniform;
+
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <common>",
+      `
+      #include <common>
+      attribute float pathProgress;
+      varying float vPathProgress;
+      `
+    );
+
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      `
+      #include <begin_vertex>
+      vPathProgress = pathProgress;
+      `
+    );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <common>",
+      `
+      #include <common>
+      uniform float uProgress;
+      varying float vPathProgress;
+      `
+    );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "void main() {",
+      `
+      void main() {
+        if (vPathProgress > uProgress) {
+          discard;
+        }
+      `
+    );
   }
 
   // ── Procedural normal-map system ────────────────────────────────────────────
@@ -1744,6 +1756,15 @@ export class ThreeScene {
     const pasteZ = NEEDLE_LEN + 13.0 + pasteHeight / 2;
     addCyl(barrelInnerRadius - 0.05, barrelInnerRadius - 0.05, pasteHeight, pasteZ, pasteMat);
 
+    // Nose cone paste (tapering from barrelInnerRadius down to Luer connector)
+    addCyl(barrelInnerRadius - 0.05, collarRadius - 0.4, 3.0, NEEDLE_LEN + 11.5, pasteMat);
+
+    // Collar paste (inside the Luer collar)
+    addCyl(collarRadius - 0.4, collarRadius - 0.4, 5.0, NEEDLE_LEN + 7.5, pasteMat);
+
+    // Hub paste (inside the Luer hub, tapering down to the needle inner bore)
+    addCyl(collarRadius - 0.4, innerR, 5.0, NEEDLE_LEN + 2.5, pasteMat);
+
     // Black Rubber Plunger/Piston on top of paste
     const plungerZ = NEEDLE_LEN + 13.0 + pasteHeight + 2.5;
     addCyl(barrelInnerRadius - 0.05, barrelInnerRadius - 0.05, 5.0, plungerZ, rubberMat);
@@ -1812,7 +1833,8 @@ export class ThreeScene {
     // centre-line: nozzle_Z = bead_center_Z + bendR.
     this.simNozzleLift = (params.filamentDiameter / 2) * 1.4;
 
-    const zOff = params.zOffset ?? 0;
+    // Ignore params.zOffset and use 0 because the nozzle group is added as a child of modelGroup
+    const zOff = 0;
 
     // Keep reference for lightweight colour updates in updateSimMaterial().
     this.simSegments = segments;
@@ -1831,8 +1853,7 @@ export class ThreeScene {
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
     // Pass 1 — distances, cumulative counts, bounding box.
-    // zOff is applied to every Z so the nozzle-tracking positions match the
-    // visual bead positions in the scene (place_on_bed alignment).
+    // No zOff is applied since the nozzle group moves in modelGroup's local space.
     for (let i = 0; i < n; i++) {
       const seg = segments[i];
       allPos[i * 6]     = seg.start[0];
@@ -1860,19 +1881,19 @@ export class ThreeScene {
     this.simAllCumDist     = cumDist;
     this.simTotalDist      = totalDist;
 
-    // Update shadow-camera frustum to the actual segment extents so the
-    // syringe barrel (which can be 100 mm above the bed) casts clean shadows.
-    this.lastBounds = {
+    // Update shadow-camera frustum in world space by transforming raw bounds
+    const rawBounds = {
       min: new THREE.Vector3(minX, minY, minZ),
       max: new THREE.Vector3(maxX, maxY, maxZ),
     };
+    this.lastBounds = this.transformedBox(rawBounds, this.modelGroup.matrix);
     this.updateGroundAndShadowCamera();
 
     // ── Syringe extruder assembly ──────────────────────────────────────────
     this.simNozzleMaterials = [];
     this.simNozzleGroup     = this.buildSimNozzle(params.filamentDiameter);
     this.simNozzleGroup.visible = false;
-    this.scene.add(this.simNozzleGroup);
+    this.modelGroup.add(this.simNozzleGroup); // Add to modelGroup so it inherits scale, rotation, translation
 
     return totalDist;
   }
@@ -2035,7 +2056,7 @@ export class ThreeScene {
     this.simProgressUniform.value = 999999.0;
 
     if (this.simNozzleGroup) {
-      this.scene.remove(this.simNozzleGroup);
+      this.modelGroup.remove(this.simNozzleGroup);
       this.simNozzleGroup.traverse((obj) => {
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
