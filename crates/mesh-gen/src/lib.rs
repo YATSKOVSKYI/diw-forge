@@ -150,17 +150,17 @@ fn build_tube_mesh_impl(
     with_progress:   bool,
 ) -> (Vec<Vertex>, Vec<u32>, Vec<f32>) {
     // 1. Precompute cumulative path lengths for ALL segments in order
-    let mut current_dist = 0.0_f32;
+    let mut current_dist = 0.0_f64;
     let mut seg_info = Vec::with_capacity(segments.len());
     for seg in segments {
-        let dx = seg.end[0] - seg.start[0];
-        let dy = seg.end[1] - seg.start[1];
-        let dz = seg.end[2] - seg.start[2];
+        let dx = (seg.end[0] - seg.start[0]) as f64;
+        let dy = (seg.end[1] - seg.start[1]) as f64;
+        let dz = (seg.end[2] - seg.start[2]) as f64;
         let len = (dx*dx + dy*dy + dz*dz).sqrt();
         let dist_start = current_dist;
         current_dist += len;
         let dist_end = current_dist;
-        seg_info.push((dist_start, dist_end));
+        seg_info.push((dist_start as f32, dist_end as f32));
     }
 
     // 2. Filter segment refs in order and keep their cumulative progress
