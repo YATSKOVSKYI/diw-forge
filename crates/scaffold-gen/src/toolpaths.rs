@@ -231,11 +231,11 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         let mut pts = optimal_serpentine_start(p, rotated, z, prev_end);
         if pts.len() < 2 { continue; }
 
-        // Round sharp 90° corners with circular arcs when a non-zero radius
-        // has been requested.  This must run before extend_leg_ends so the
-        // endpoint extension applies to the arc-rounded path.
-        if p.corner_radius > 1e-6 {
-            pts = round_corners(&pts, p.corner_radius);
+        // Round the centre-line path with circular arcs when requested.  This
+        // is separate from the CAD corner fillet radius, which is applied by
+        // cadcore during B-Rep export.
+        if p.line_path_radius > 1e-6 {
+            pts = round_corners(&pts, p.line_path_radius);
         }
 
         if p.extend_leg_ends {
@@ -764,6 +764,7 @@ mod tests {
             u_shape_length:    18.0,
             edge_offset:       0.0,
             corner_radius:     0.0,
+            line_path_radius:  0.0,
             alternate_layer_rotation: true,
             alternate_path_direction: false,
             fit_to_structure: true,

@@ -5,10 +5,10 @@ import { create } from "zustand";
 import {
   type Tab, type Theme, type ParseResult, type PShapeScaffoldParams,
   type MaterialState, type TubeState, type TransformState,
-  type BrepFilletState, type SectionType, type RenderState, type RenderStats,
+  type SectionType, type RenderState, type RenderStats,
   type SimState, type SubstrateState, type MaterialPreset,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
-  DEFAULT_BREP_FILLET, DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
+  DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
 } from "@/lib/types";
 
@@ -64,10 +64,6 @@ interface AppState {
   transform: TransformState;
   setTransform:   (t: Partial<TransformState>) => void;
   resetTransform: () => void;
-
-  // B-Rep fillet (for export tab)
-  brepFillet:    BrepFilletState;
-  setBrepFillet: (f: Partial<BrepFilletState>) => void;
 
   // Print simulation
   sim: SimState;
@@ -168,9 +164,6 @@ export const useApp = create<AppState>((set) => ({
   transform:    DEFAULT_TRANSFORM,
   setTransform: (t) => set((s) => ({ transform: { ...s.transform, ...t } })),
   resetTransform: () => set({ transform: DEFAULT_TRANSFORM }),
-
-  brepFillet:    DEFAULT_BREP_FILLET,
-  setBrepFillet: (f) => set((s) => ({ brepFillet: { ...s.brepFillet, ...f } })),
 
   sim: DEFAULT_SIM,
   setSim:   (s) => set((st) => ({ sim: { ...st.sim, ...s } })),
