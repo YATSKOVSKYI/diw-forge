@@ -63,6 +63,16 @@ export function Viewport() {
   simPlayingRef.current = sim.playing;
   simSpeedRef.current   = sim.speed;
 
+  const simTotalTimeRef = useRef(0);
+  const simTimeRef      = useRef(0);
+  const simSegmentsRef  = useRef<{
+    length: number;
+    speed: number;
+    duration: number;
+    cumTime: number;
+    cumDist: number;
+  }[]>([]);
+
   // Track which fileName we've already auto-fitted — so re-generating a scaffold
   // with changed parameters does NOT snap the camera back (only a genuinely new
   // file or first-ever load should auto-fit).
@@ -140,6 +150,66 @@ export function Viewport() {
     };
   }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, sim.mode, fileName]);
 
+  const getTimeToDistance = useCallback((t: number): number => {
+    const segments = simSegmentsRef.current;
+    const n = segments.length;
+    if (n === 0) return 0;
+    if (t <= 0) return 0;
+    if (t >= simTotalTimeRef.current) return simTotalRef.current;
+
+    let lo = 0, hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (segments[mid].cumTime < t) lo = mid + 1;
+      else                            hi = mid;
+    }
+    const idx = Math.min(lo, n - 1);
+
+    const prevSeg = segments[idx - 1];
+    const prevTime = prevSeg ? prevSeg.cumTime : 0;
+    const prevDist = prevSeg ? prevSeg.cumDist : 0;
+
+    const currSeg = segments[idx];
+    const currTime = currSeg.cumTime;
+    const currDist = currSeg.cumDist;
+
+    const segmentDuration = currTime - prevTime;
+    if (segmentDuration < 1e-6) return currDist;
+
+    const fraction = (t - prevTime) / segmentDuration;
+    return prevDist + fraction * (currDist - prevDist);
+  }, []);
+
+  const getDistanceToTime = useCallback((d: number): number => {
+    const segments = simSegmentsRef.current;
+    const n = segments.length;
+    if (n === 0) return 0;
+    if (d <= 0) return 0;
+    if (d >= simTotalRef.current) return simTotalTimeRef.current;
+
+    let lo = 0, hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (segments[mid].cumDist < d) lo = mid + 1;
+      else                            hi = mid;
+    }
+    const idx = Math.min(lo, n - 1);
+
+    const prevSeg = segments[idx - 1];
+    const prevDist = prevSeg ? prevSeg.cumDist : 0;
+    const prevTime = prevSeg ? prevSeg.cumTime : 0;
+
+    const currSeg = segments[idx];
+    const currDist = currSeg.cumDist;
+    const currTime = currSeg.cumTime;
+
+    const segmentDist = currDist - prevDist;
+    if (segmentDist < 1e-6) return currTime;
+
+    const fraction = (d - prevDist) / segmentDist;
+    return prevTime + fraction * (currTime - prevTime);
+  }, []);
+
   // ── Enter / exit simulation mode ──────────────────────────────────────────
   useEffect(() => {
     const scene = localScene.current;
@@ -156,7 +226,58 @@ export function Viewport() {
         zOffset,
       });
       simTotalRef.current = totalDist;
+
+      // Compute speed and time mapping for each segment
+      const minLayer = parsed.segments.reduce((min, s) => s.layer < min ? s.layer : min, Infinity);
+      let cumTime = 0;
+      let cumDist = 0;
+      const printSpeedSec = (scaffold.print_speed || 600) / 60;
+      const skirtSpeedSec = (scaffold.skirt_speed || 600) / 60;
+      const travelSpeedSec = (scaffold.travel_speed || 1200) / 60;
+      const zSpeedSec = (scaffold.z_speed || 600) / 60;
+      const firstLayerMult = scaffold.first_layer_speed !== undefined ? scaffold.first_layer_speed : 0.5;
+
+      const timeSegments = parsed.segments.map((seg) => {
+        const dx = seg.end[0] - seg.start[0];
+        const dy = seg.end[1] - seg.start[1];
+        const dz = seg.end[2] - seg.start[2];
+        const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+        let speed = printSpeedSec;
+        if (seg.section === "skirt" || seg.section === "brim") {
+          speed = skirtSpeedSec;
+        } else if (!seg.is_extrusion || seg.section === "travel") {
+          if (Math.abs(dz) > 1e-4) {
+            speed = zSpeedSec;
+          } else {
+            speed = travelSpeedSec;
+          }
+        }
+
+        if (seg.is_extrusion && seg.layer === minLayer) {
+          speed *= firstLayerMult;
+        }
+
+        if (speed < 0.1) speed = 0.1; // Safety clamp
+
+        const duration = len / speed;
+        cumTime += duration;
+        cumDist += len;
+
+        return {
+          length: len,
+          speed,
+          duration,
+          cumTime,
+          cumDist,
+        };
+      });
+
+      simSegmentsRef.current = timeSegments;
+      simTotalTimeRef.current = cumTime;
+      simTimeRef.current = 0;
       simFloatRef.current = 0;
+
       scene.setSimProgress(0);
       setSim({ progress: 0, playing: false });
     } else {
@@ -164,6 +285,7 @@ export function Viewport() {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sim.mode, parsed, showTravel, scaffold.filament_diameter, scaffold.layer_spacing,
+      scaffold.print_speed, scaffold.skirt_speed, scaffold.travel_speed, scaffold.z_speed, scaffold.first_layer_speed,
       transform.place_on_bed, substrate.enabled, substrate.thickness]);
 
   // ── Live material sync in sim mode ────────────────────────────────────────
@@ -184,32 +306,42 @@ export function Viewport() {
       if (!simPlayingRef.current) return;
       const dt = (now - last) / 1000;
       last = now;
-      const total = simTotalRef.current;
-      if (total === 0) { setSim({ playing: false }); return; }
-      simFloatRef.current = Math.min(simFloatRef.current + simSpeedRef.current * dt, total);
-      localScene.current?.setSimProgress(simFloatRef.current);
+      const totalTime = simTotalTimeRef.current;
+      const totalDist = simTotalRef.current;
+      if (totalTime === 0 || totalDist === 0) { setSim({ playing: false }); return; }
+
+      const speedMultiplier = simSpeedRef.current;
+      simTimeRef.current = Math.min(simTimeRef.current + speedMultiplier * dt, totalTime);
+
+      const distanceMm = getTimeToDistance(simTimeRef.current);
+      simFloatRef.current = distanceMm;
+      localScene.current?.setSimProgress(distanceMm);
+
       if (now - progressThrottle > 66) {
-        setSim({ progress: simFloatRef.current / total });
+        setSim({ progress: distanceMm / totalDist });
         progressThrottle = now;
       }
-      if (simFloatRef.current >= total) {
+      if (simTimeRef.current >= totalTime) {
         setSim({ playing: false, progress: 1 });
-        localScene.current?.setSimProgress(total);
+        localScene.current?.setSimProgress(totalDist);
         return;
       }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [sim.playing, setSim]);
+  }, [sim.playing, setSim, getTimeToDistance]);
 
   // ── Seek callback ─────────────────────────────────────────────────────────
   const seekToProgress = useCallback((p: number) => {
-    const total = simTotalRef.current;
-    simFloatRef.current = p * total;
-    localScene.current?.setSimProgress(simFloatRef.current);
+    const totalDist = simTotalRef.current;
+    const distanceMm = p * totalDist;
+    simFloatRef.current = distanceMm;
+    simTimeRef.current = getDistanceToTime(distanceMm);
+
+    localScene.current?.setSimProgress(distanceMm);
     setSim({ progress: p, playing: false });
-  }, [setSim]);
+  }, [getDistanceToTime, setSim]);
 
   return (
     <div className="absolute inset-0 bg-background overflow-hidden">
