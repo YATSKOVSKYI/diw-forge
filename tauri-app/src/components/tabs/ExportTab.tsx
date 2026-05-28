@@ -102,6 +102,7 @@ export function ExportTab() {
         structure_width:     scaffold.structure_width,
         trim_enabled:        scaffold.trim_enabled,
         trim_offset:         scaffold.trim_offset,
+        trim_side:           scaffold.trim_side,
         electrodes_enabled:  scaffold.electrodes_enabled,
         electrode_thickness: scaffold.electrode_thickness,
         fuse_layers:         scaffold.fuse_layers,

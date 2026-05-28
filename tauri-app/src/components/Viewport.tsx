@@ -139,6 +139,7 @@ export function Viewport() {
           layerMax,
           trimEnabled: tab === "fem" && scaffold.trim_enabled,
           trimOffset: scaffold.trim_offset,
+          trimSide: scaffold.trim_side,
           structureWidth: scaffold.structure_width,
         });
         if (!cancelled) {
@@ -160,7 +161,7 @@ export function Viewport() {
       clearTimeout(timer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, scaffold.trim_enabled, scaffold.trim_offset, scaffold.structure_width, tab]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, scaffold.trim_enabled, scaffold.trim_offset, scaffold.trim_side, scaffold.structure_width, tab]);
 
   const getTimeToDistance = useCallback((t: number): number => {
     const segments = simSegmentsRef.current;

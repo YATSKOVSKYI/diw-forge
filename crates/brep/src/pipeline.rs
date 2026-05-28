@@ -112,6 +112,9 @@ pub struct BrepParams {
     /// Trimming offset distance, mm.
     #[serde(default)]
     pub trim_offset: f64,
+    /// Trimming side: "both", "left", or "right".
+    #[serde(default)]
+    pub trim_side: Option<String>,
     /// Toggle to enable adjacent silver plate electrodes.
     #[serde(default)]
     pub electrodes_enabled: bool,
@@ -145,6 +148,7 @@ impl Default for BrepParams {
             structure_width: 20.0,
             trim_enabled: false,
             trim_offset: 0.2,
+            trim_side: None,
             electrodes_enabled: false,
             electrode_thickness: 0.5,
             fuse_layers: false,
@@ -216,14 +220,18 @@ pub fn write_brep_step(
             let y_right = params.structure_width - params.trim_offset;
             let p_start = path_segments[0].start();
             let p_end = path_segments.last().unwrap().end();
-            if (p_start.y - y_left).abs() < 1e-3 {
+            let trim_side = params.trim_side.as_deref().unwrap_or("both");
+            let cut_left = trim_side == "both" || trim_side == "left";
+            let cut_right = trim_side == "both" || trim_side == "right";
+
+            if cut_left && (p_start.y - y_left).abs() < 1e-3 {
                 start_cut_normal = Some(cadcore::math::UnitVec3::Y);
-            } else if (p_start.y - y_right).abs() < 1e-3 {
+            } else if cut_right && (p_start.y - y_right).abs() < 1e-3 {
                 start_cut_normal = Some(-cadcore::math::UnitVec3::Y);
             }
-            if (p_end.y - y_left).abs() < 1e-3 {
+            if cut_left && (p_end.y - y_left).abs() < 1e-3 {
                 end_cut_normal = Some(cadcore::math::UnitVec3::Y);
-            } else if (p_end.y - y_right).abs() < 1e-3 {
+            } else if cut_right && (p_end.y - y_right).abs() < 1e-3 {
                 end_cut_normal = Some(-cadcore::math::UnitVec3::Y);
             }
         }
@@ -254,23 +262,31 @@ pub fn write_brep_step(
         let y_right = params.structure_width - params.trim_offset;
         let th = params.electrode_thickness;
 
-        // Left silver plate
-        let _ = cadcore::ops::build_solid_box(
-            &mut brep,
-            xmin, xmax,
-            y_left - th, y_left,
-            zmin, zmax,
-            Some("electrode_left".to_string()),
-        );
+        let trim_side = params.trim_side.as_deref().unwrap_or("both");
+        let has_left = trim_side == "both" || trim_side == "left";
+        let has_right = trim_side == "both" || trim_side == "right";
 
-        // Right silver plate
-        let _ = cadcore::ops::build_solid_box(
-            &mut brep,
-            xmin, xmax,
-            y_right, y_right + th,
-            zmin, zmax,
-            Some("electrode_right".to_string()),
-        );
+        if has_left {
+            // Left silver plate
+            let _ = cadcore::ops::build_solid_box(
+                &mut brep,
+                xmin, xmax,
+                y_left - th, y_left,
+                zmin, zmax,
+                Some("electrode_left".to_string()),
+            );
+        }
+
+        if has_right {
+            // Right silver plate
+            let _ = cadcore::ops::build_solid_box(
+                &mut brep,
+                xmin, xmax,
+                y_right, y_right + th,
+                zmin, zmax,
+                Some("electrode_right".to_string()),
+            );
+        }
     }
 
     if params.fuse_layers {

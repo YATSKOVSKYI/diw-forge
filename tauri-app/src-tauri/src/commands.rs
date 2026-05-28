@@ -168,13 +168,19 @@ pub fn build_mesh(
     layer_max:       u32,
     trim_enabled:    Option<bool>,
     trim_offset:     Option<f32>,
+    trim_side:       Option<String>,
     structure_width: Option<f32>,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let mut segments = parsed.segments;
     if trim_enabled.unwrap_or(false) {
-        let y_min = trim_offset.unwrap_or(0.0);
-        let y_max = structure_width.unwrap_or(20.0) - y_min;
+        let offset = trim_offset.unwrap_or(0.0);
+        let width = structure_width.unwrap_or(20.0);
+        let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
+            "left" => (offset, 100000.0),
+            "right" => (-100000.0, width - offset),
+            _ => (offset, width - offset),
+        };
         segments = clip_segments_by_y(&segments, y_min, y_max);
     }
     let (verts, idxs, progress) = build_tube_mesh_with_progress(
@@ -195,13 +201,19 @@ pub fn build_brep_preview(
     layer_max:       u32,
     trim_enabled:    Option<bool>,
     trim_offset:     Option<f32>,
+    trim_side:       Option<String>,
     structure_width: Option<f32>,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let mut segments = parsed.segments;
     if trim_enabled.unwrap_or(false) {
-        let y_min = trim_offset.unwrap_or(0.0);
-        let y_max = structure_width.unwrap_or(20.0) - y_min;
+        let offset = trim_offset.unwrap_or(0.0);
+        let width = structure_width.unwrap_or(20.0);
+        let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
+            "left" => (offset, 100000.0),
+            "right" => (-100000.0, width - offset),
+            _ => (offset, width - offset),
+        };
         segments = clip_segments_by_y(&segments, y_min, y_max);
     }
     let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
@@ -352,8 +364,13 @@ pub fn export_brep_step(
 ) -> Result<BrepExportResult, String> {
     let mut segments = parsed.segments;
     if brep_params.trim_enabled {
-        let y_min = brep_params.trim_offset as f32;
-        let y_max = (brep_params.structure_width - brep_params.trim_offset) as f32;
+        let offset = brep_params.trim_offset as f32;
+        let width = brep_params.structure_width as f32;
+        let (y_min, y_max) = match brep_params.trim_side.as_deref().unwrap_or("both") {
+            "left" => (offset, 100000.0),
+            "right" => (-100000.0, width - offset),
+            _ => (offset, width - offset),
+        };
         segments = clip_segments_by_y(&segments, y_min, y_max);
     }
     let toolpaths = brep::extract_toolpaths(
@@ -510,8 +527,8 @@ fn clip_line_y(p1: [f32; 3], p2: [f32; 3], y_min: f32, y_max: f32) -> Option<([f
     let mut t1 = 1.0f32;
     let dy = p2[1] - p1[1];
 
-    if dy.abs() < 1e-6 {
-        if p1[1] >= y_min && p1[1] <= y_max {
+    if dy.abs() < 1e-5 {
+        if p1[1] >= y_min - 1e-4 && p1[1] <= y_max + 1e-4 {
             return Some((p1, p2));
         } else {
             return None;
