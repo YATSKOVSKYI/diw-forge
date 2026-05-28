@@ -5,7 +5,7 @@
 //! Each toolpath is swept via cadcore analytic path APIs:
 //!   - straight runs become cylinder faces
 //!   - sampled scaffold arcs are recovered as single torus faces
-//!   - optional `fillet_radius` rounds sharp centre-line corners before sweep
+//!   - optional line/corner radii round sharp centre-line corners before sweep
 //!   - 2 planar end caps
 //!
 //! Construction is **O(N)** per path.  No Boolean union.  No mesh.
@@ -163,17 +163,24 @@ pub fn write_brep_step(
 
     for (idx, tp) in capped_tps.iter().enumerate() {
         let points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
-        let line_path_radius = if params.line_path_radius > 0.0 {
+        let requested_line_path_radius = if params.line_path_radius > 0.0 {
             params.line_path_radius
         } else {
             params.fillet_radius
         };
         let corner_fillet_radius = params.corner_fillet_radius.max(params.solid_fillet_radius);
-        let path_segments = cadcore_path_segments(&points, line_path_radius, params.radius);
+        let sweep_path_radius = if requested_line_path_radius > 0.0 {
+            requested_line_path_radius
+        } else if corner_fillet_radius > 0.0 {
+            params.radius + corner_fillet_radius
+        } else {
+            0.0
+        };
+        let path_segments = cadcore_path_segments(&points, sweep_path_radius, params.radius);
 
         let opts = SweepOptions {
-            fillet_corners: line_path_radius <= 1.0e-9 && corner_fillet_radius > 1.0e-9,
-            corner_fillet_radius,
+            fillet_corners: false,
+            corner_fillet_radius: 0.0,
             name: Some(format!("path_{idx}")),
         };
 
@@ -448,6 +455,10 @@ mod tests {
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
         assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
+        assert!(
+            !step.contains("ELLIPSE"),
+            "corner radius should replace miter cuts with a rounded path"
+        );
         assert!(!step.contains("SPHERICAL_SURFACE"));
     }
 

@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 gcode-parser = { path = "../gcode-parser" }
-cadcore      = "0.1.10"
+cadcore      = { path = "../../../../../cadcore/crates/cadcore", version = "0.1.11" }
 serde        = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
