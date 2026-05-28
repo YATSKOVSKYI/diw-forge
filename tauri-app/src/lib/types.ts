@@ -26,6 +26,7 @@ export interface ParseResult {
 export interface PShapeScaffoldParams {
   structure_length: number;
   structure_width:  number;
+  pattern:          "orthogonal" | "diamond";
   filament_diameter: number;
   filament_spacing:  number;
   layer_spacing:     number;
@@ -54,6 +55,7 @@ export interface PShapeScaffoldParams {
 export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   structure_length: 20.0,
   structure_width:  20.0,
+  pattern:          "orthogonal",
   filament_diameter: 0.40,
   filament_spacing:  1.20,
   layer_spacing:     0.30,

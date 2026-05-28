@@ -18,7 +18,7 @@
 use gcode_parser::{ParseResult, Segment, SectionType};
 use serde::{Deserialize, Serialize};
 
-use crate::params::{PShapeScaffoldParams, ScaffoldError};
+use crate::params::{PShapeScaffoldParams, ScaffoldError, ScaffoldPattern};
 
 /// A single generated centre-line: ordered 3-D points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,11 +88,27 @@ pub fn compute_layout(p: &PShapeScaffoldParams) -> LayoutSummary {
     // tiling cleanly along the longer axis usually still works on the
     // shorter one because the perpendicular swap is symmetric.
     let perp = usable_x.max(usable_y);
-    let suggested = suggest_uniform_pitch(
-        perp,
-        p.filament_diameter,
-        p.filament_spacing.max(p.filament_diameter),
-    );
+    let along = usable_x.min(usable_y);
+    let suggested = match p.pattern {
+        ScaffoldPattern::Orthogonal => suggest_uniform_pitch(
+            perp,
+            p.filament_diameter,
+            p.filament_spacing.max(p.filament_diameter),
+        ),
+        ScaffoldPattern::Diamond => {
+            let leg_len = if p.fit_to_structure {
+                (along - p.filament_diameter).max(0.0)
+            } else {
+                (p.u_shape_length - p.filament_diameter).max(0.0)
+            };
+            suggest_uniform_pitch_diamond(
+                perp,
+                leg_len,
+                p.filament_diameter,
+                p.filament_spacing.max(p.filament_diameter),
+            )
+        }
+    };
 
     LayoutSummary {
         y_oriented: y,
@@ -109,15 +125,22 @@ fn orientation_layout(
     along: f32,  // axis along which the legs run
 ) -> OrientationLayout {
     let u_length = if p.fit_to_structure { along } else { p.u_shape_length };
+    let leg_len = (u_length - p.filament_diameter).max(0.0);
 
-    let count = legs_that_fit(perp, p.filament_diameter, p.filament_spacing);
+    let count = match p.pattern {
+        ScaffoldPattern::Orthogonal => legs_that_fit(perp, p.filament_diameter, p.filament_spacing),
+        ScaffoldPattern::Diamond => legs_that_fit_diamond(perp, leg_len, p.filament_diameter, p.filament_spacing),
+    };
 
     // Used extent = filament edge-to-edge span of the snake along `perp`.
     // First centre at d/2, last at d/2 + (count-1)·pitch, plus d/2 on either side.
     let used = if count == 0 {
         0.0
     } else {
-        (count as f32 - 1.0) * p.filament_spacing + p.filament_diameter
+        match p.pattern {
+            ScaffoldPattern::Orthogonal => (count as f32 - 1.0) * p.filament_spacing + p.filament_diameter,
+            ScaffoldPattern::Diamond => (count as f32 - 1.0) * p.filament_spacing + p.filament_diameter + leg_len,
+        }
     };
 
     OrientationLayout {
@@ -144,38 +167,53 @@ fn suggest_uniform_pitch(extent: f32, diameter: f32, target_pitch: f32) -> f32 {
     pitch.max(diameter).max(0.05)
 }
 
-/// Mutating helper: rewrite `filament_spacing` (and mirror to `u_shape_width`
-/// for backward compat) so the scaffold tiles cleanly along **both** structure
-/// axes, and set `layer_spacing = filament_diameter` for a stacked lattice
-/// where successive layers touch.
-///
-/// Strategy: the pitch must produce a clean tile on both the X and Y axes.
-/// We search in 1-mm steps around the user's current pitch for the first pitch
-/// that tiles cleanly on both axes simultaneously.  If that fails (rectangular
-/// structures where axes have different usable extents), we prefer the pitch
-/// that minimises the total residual error across both axes.
-///
-/// Also enables `clean_layer_start` so that each new layer starts at the
-/// exact XY point where the previous one ended.
+fn suggest_uniform_pitch_diamond(extent: f32, leg_len: f32, diameter: f32, target_pitch: f32) -> f32 {
+    let span = (extent - diameter - leg_len).max(0.0);
+    let target = target_pitch.max(diameter);
+    if span < 1e-6 || target < 1e-6 { return target.max(0.05); }
+    let n_f = (span / target).round().max(1.0);
+    let n   = n_f as u32 + 1;
+    let pitch = span / (n as f32 - 1.0).max(1.0);
+    pitch.max(diameter).max(0.05)
+}
+
 pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
     let usable_x = (p.structure_length - 2.0 * p.edge_offset).max(0.0);
     let usable_y = (p.structure_width  - 2.0 * p.edge_offset).max(0.0);
 
     // residual_for_pitch: how far the used extent is from the usable extent
     // when using this pitch on a given axis.
-    let residual = |extent: f32, pitch: f32| -> f32 {
-        let span = (extent - p.filament_diameter).max(0.0);
-        if pitch < 1e-6 { return span; }
-        let n = (span / pitch).floor() as u32 + 1;
-        let used = (n as f32 - 1.0) * pitch + p.filament_diameter;
+    let residual = |extent: f32, along: f32, pitch: f32| -> f32 {
+        let leg_len = if p.fit_to_structure {
+            (along - p.filament_diameter).max(0.0)
+        } else {
+            (p.u_shape_length - p.filament_diameter).max(0.0)
+        };
+        let count = match p.pattern {
+            ScaffoldPattern::Orthogonal => legs_that_fit(extent, p.filament_diameter, pitch),
+            ScaffoldPattern::Diamond => legs_that_fit_diamond(extent, leg_len, p.filament_diameter, pitch),
+        };
+        if count == 0 { return extent; }
+        let used = match p.pattern {
+            ScaffoldPattern::Orthogonal => (count as f32 - 1.0) * pitch + p.filament_diameter,
+            ScaffoldPattern::Diamond => (count as f32 - 1.0) * pitch + p.filament_diameter + leg_len,
+        };
         (extent - used).abs()
     };
 
     // Candidate pitches: integer fractions of both axes.
     // For each N legs fitting in each axis, pitch = span / (N - 1).
     let mut candidates: Vec<f32> = Vec::new();
-    for extent in [usable_x, usable_y] {
-        let span = (extent - p.filament_diameter).max(0.0);
+    for (extent, along) in [(usable_x, usable_y), (usable_y, usable_x)] {
+        let leg_len = if p.fit_to_structure {
+            (along - p.filament_diameter).max(0.0)
+        } else {
+            (p.u_shape_length - p.filament_diameter).max(0.0)
+        };
+        let span = match p.pattern {
+            ScaffoldPattern::Orthogonal => (extent - p.filament_diameter).max(0.0),
+            ScaffoldPattern::Diamond => (extent - p.filament_diameter - leg_len).max(0.0),
+        };
         let target = p.filament_spacing.max(p.filament_diameter);
         // Try N legs from 2 to span/diameter.
         let n_max = ((span / p.filament_diameter).floor() as u32).max(2);
@@ -198,14 +236,36 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
         candidates.iter().copied()
             .filter(|&c| c >= p.filament_diameter)
             .min_by(|&a, &b| {
-                let ra = residual(usable_x, a) + residual(usable_y, a);
-                let rb = residual(usable_x, b) + residual(usable_y, b);
+                let ra = residual(usable_x, usable_y, a) + residual(usable_y, usable_x, a);
+                let rb = residual(usable_x, usable_y, b) + residual(usable_y, usable_x, b);
                 ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
             })
-            .unwrap_or(suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target))
+            .unwrap_or(match p.pattern {
+                ScaffoldPattern::Orthogonal => suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target),
+                ScaffoldPattern::Diamond => {
+                    let along = usable_x.min(usable_y);
+                    let leg_len = if p.fit_to_structure {
+                        (along - p.filament_diameter).max(0.0)
+                    } else {
+                        (p.u_shape_length - p.filament_diameter).max(0.0)
+                    };
+                    suggest_uniform_pitch_diamond(usable_x.max(usable_y), leg_len, p.filament_diameter, target)
+                }
+            })
     } else {
         // Degenerate: fall back to single-axis suggestion.
-        suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target)
+        match p.pattern {
+            ScaffoldPattern::Orthogonal => suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target),
+            ScaffoldPattern::Diamond => {
+                let along = usable_x.min(usable_y);
+                let leg_len = if p.fit_to_structure {
+                    (along - p.filament_diameter).max(0.0)
+                } else {
+                    (p.u_shape_length - p.filament_diameter).max(0.0)
+                };
+                suggest_uniform_pitch_diamond(usable_x.max(usable_y), leg_len, p.filament_diameter, target)
+            }
+        }
     };
 
     p.filament_spacing = pitch.max(p.filament_diameter);
@@ -217,7 +277,7 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
         if p.filament_spacing < min_line_r * 2.0 - 1e-4 {
             p.line_path_radius = 0.0;
         } else {
-            let max_r = p.u_shape_width * 0.5;
+            let max_r = (p.u_shape_width * 0.5).max(min_line_r);
             p.line_path_radius = p.line_path_radius.clamp(min_line_r, max_r);
         }
     }
@@ -479,8 +539,11 @@ fn build_layer_serpentine(
 
         // First filament centre at inset + half_d (edge flush with boundary).
         let x_start = inset + half_d;
-        let n = legs_that_fit(max_x - inset, p.filament_diameter, pitch);
-        build_serpentine(n, |i| x_start + i as f32 * pitch, y_min, y_max, z, reverse, false)
+        let n = match p.pattern {
+            ScaffoldPattern::Orthogonal => legs_that_fit(max_x - inset, p.filament_diameter, pitch),
+            ScaffoldPattern::Diamond => legs_that_fit_diamond(max_x - inset, leg_len, p.filament_diameter, pitch),
+        };
+        build_serpentine_generic(n, |i| x_start + i as f32 * pitch, y_min, y_max, z, reverse, false, p.pattern)
     } else {
         // Legs along X, snake along Y.
         let leg_x0 = inset + half_d;
@@ -495,8 +558,11 @@ fn build_layer_serpentine(
         let x_max = leg_x0 + leg_len;
 
         let y_start = inset + half_d;
-        let n = legs_that_fit(max_y - inset, p.filament_diameter, pitch);
-        build_serpentine(n, |i| y_start + i as f32 * pitch, x_min, x_max, z, reverse, true)
+        let n = match p.pattern {
+            ScaffoldPattern::Orthogonal => legs_that_fit(max_y - inset, p.filament_diameter, pitch),
+            ScaffoldPattern::Diamond => legs_that_fit_diamond(max_y - inset, leg_len, p.filament_diameter, pitch),
+        };
+        build_serpentine_generic(n, |i| y_start + i as f32 * pitch, x_min, x_max, z, reverse, true, p.pattern)
     }
 }
 
@@ -504,7 +570,7 @@ fn build_layer_serpentine(
 /// perpendicular coordinate of leg `i`; `lo`/`hi` are the longitudinal extents
 /// of every leg.  `transpose` swaps the (perp, along) tuple into (X, Y) so the
 /// same builder serves both orientations.
-fn build_serpentine(
+fn build_serpentine_generic(
     n:        u32,
     axis_pos: impl Fn(u32) -> f32,
     lo:       f32,
@@ -512,9 +578,12 @@ fn build_serpentine(
     z:        f32,
     reverse:  bool,
     transpose: bool,
+    pattern:  ScaffoldPattern,
 ) -> Vec<[f32; 3]> {
     if n == 0 { return Vec::new(); }
     let mut pts = Vec::with_capacity(2 * n as usize);
+    let h_len = hi - lo;
+
     let push = |pts: &mut Vec<[f32; 3]>, perp: f32, along: f32| {
         if transpose {
             pts.push([along, perp, z]);
@@ -524,21 +593,36 @@ fn build_serpentine(
     };
 
     for i in 0..n {
-        let perp = axis_pos(i);
+        let p_start = axis_pos(i);
+        let (perp_lo, perp_hi) = match pattern {
+            ScaffoldPattern::Orthogonal => (p_start, p_start),
+            ScaffoldPattern::Diamond => {
+                if !transpose {
+                    (p_start, p_start + h_len)
+                } else {
+                    (p_start + h_len, p_start)
+                }
+            }
+        };
+
         // Leg i goes up (lo → hi) when i is even (or reverse swaps parity).
         let up = (i & 1 == 0) ^ reverse;
         if i == 0 {
-            push(&mut pts, perp, if up { lo } else { hi });
-            push(&mut pts, perp, if up { hi } else { lo });
+            push(&mut pts, if up { perp_lo } else { perp_hi }, if up { lo } else { hi });
+            push(&mut pts, if up { perp_hi } else { perp_lo }, if up { hi } else { lo });
         } else {
             // Two points: (perp, prev_end_y) creates the horizontal connector
             // implicitly via the straight-line polyline drawing; (perp, leg_end)
             // is this leg's far end.
             let prev_up = ((i - 1) & 1 == 0) ^ reverse;
-            let connector = if prev_up { hi } else { lo };
-            let leg_end  = if up        { hi } else { lo };
-            push(&mut pts, perp, connector);
-            push(&mut pts, perp, leg_end);
+            let connector_along = if prev_up { hi } else { lo };
+            let connector_perp  = if prev_up { perp_hi } else { perp_lo };
+
+            let leg_end_along  = if up        { hi } else { lo };
+            let leg_end_perp   = if up        { perp_hi } else { perp_lo };
+
+            push(&mut pts, connector_perp, connector_along);
+            push(&mut pts, leg_end_perp, leg_end_along);
         }
     }
     pts
@@ -551,6 +635,12 @@ fn build_serpentine(
 /// satisfies `(N - 1) · pitch ≤ usable - diameter`.
 fn legs_that_fit(usable: f32, diameter: f32, pitch: f32) -> u32 {
     let span = (usable - diameter).max(0.0);
+    if pitch <= 1e-6 { return 1; }
+    (span / pitch).floor() as u32 + 1
+}
+
+fn legs_that_fit_diamond(usable: f32, leg_len: f32, diameter: f32, pitch: f32) -> u32 {
+    let span = (usable - diameter - leg_len).max(0.0);
     if pitch <= 1e-6 { return 1; }
     (span / pitch).floor() as u32 + 1
 }
@@ -850,6 +940,7 @@ mod tests {
         PShapeScaffoldParams {
             structure_length: 20.0,
             structure_width:  20.0,
+            pattern:          ScaffoldPattern::Orthogonal,
             filament_diameter: 0.4,
             filament_spacing:  1.0,
             layer_spacing:     0.3,
@@ -1121,6 +1212,50 @@ mod tests {
             assert_eq!(s.layer, 0);
             assert!(s.is_extrusion);
         }
+    }
+
+    #[test]
+    fn diamond_grid_alternates_45_degrees() {
+        let mut params = p();
+        params.pattern = ScaffoldPattern::Diamond;
+        params.structure_length = 20.0;
+        params.structure_width = 20.0;
+        params.filament_diameter = 0.4;
+        params.filament_spacing = 2.0;
+        params.u_shape_length = 5.0;
+        params.fit_to_structure = false;
+        params.layer_count = 2;
+
+        let paths = build_p_shape_toolpaths(&params);
+        assert_eq!(paths.len(), 2);
+
+        // Layer 0 (legs along Y, snaked along X):
+        // Each leg should have dx / dy = 1.0 (or -1.0 depending on up/down)
+        let l0 = &paths[0];
+        let pts0 = &l0.points;
+        assert!(pts0.len() >= 4);
+
+        // First leg segment is from index 0 to index 1.
+        let leg0_dx = pts0[1][0] - pts0[0][0];
+        let leg0_dy = pts0[1][1] - pts0[0][1];
+        // Slope dy/dx or dx/dy should be exactly 1.0 (45 degrees) since h_len is added.
+        assert!((leg0_dx.abs() - leg0_dy.abs()).abs() < 1e-4);
+
+        // Layer 1 (legs along X, snaked along Y, rotated):
+        let l1 = &paths[1];
+        let pts1 = &l1.points;
+        assert!(pts1.len() >= 4);
+
+        let leg1_dx = pts1[1][0] - pts1[0][0];
+        let leg1_dy = pts1[1][1] - pts1[0][1];
+        assert!((leg1_dx.abs() - leg1_dy.abs()).abs() < 1e-4);
+
+        // And they should cross at approximately orthogonal angles (90 degrees).
+        // For a leg in l0, slope vector is (leg0_dx, leg0_dy)
+        // For a leg in l1, slope vector is (leg1_dx, leg1_dy)
+        // The dot product should be 0.
+        let dot = leg0_dx * leg1_dx + leg0_dy * leg1_dy;
+        assert!(dot.abs() < 1e-4);
     }
 
 }

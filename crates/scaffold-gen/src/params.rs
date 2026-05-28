@@ -3,6 +3,19 @@
 use std::fmt;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScaffoldPattern {
+    Orthogonal,
+    Diamond,
+}
+
+impl Default for ScaffoldPattern {
+    fn default() -> Self {
+        Self::Orthogonal
+    }
+}
+
 /// Geometric and topology parameters for a P-shape scaffold.
 ///
 /// All distances are in millimetres; rotation toggles are dimensionless.
@@ -12,6 +25,10 @@ pub struct PShapeScaffoldParams {
     pub structure_length: f32,
     /// Overall scaffold width (Y extent), mm.
     pub structure_width: f32,
+
+    /// Infill pattern topology: orthogonal grid vs diamond grid.
+    #[serde(default)]
+    pub pattern: ScaffoldPattern,
 
     /// Filament diameter (sweep cross-section), mm.
     pub filament_diameter: f32,
@@ -103,6 +120,7 @@ impl Default for PShapeScaffoldParams {
         Self {
             structure_length: 20.0,
             structure_width:  20.0,
+            pattern:          ScaffoldPattern::Orthogonal,
             filament_diameter: 0.40,
             filament_spacing:  1.20,
             layer_spacing:     0.30,
@@ -217,21 +235,38 @@ impl PShapeScaffoldParams {
         // orientation and is guaranteed to fit; only u_shape_width must
         // still fit perpendicular to the legs of *both* orientations
         // (when alternation is on).
-        let needed_fit = if self.fit_to_structure {
-            if self.alternate_layer_rotation {
-                self.u_shape_width <= usable_l + 1e-4
-                    && self.u_shape_width <= usable_w + 1e-4
-            } else {
-                self.u_shape_width <= usable_l + 1e-4
+        let needed_fit = match self.pattern {
+            ScaffoldPattern::Orthogonal => {
+                if self.fit_to_structure {
+                    if self.alternate_layer_rotation {
+                        self.u_shape_width <= usable_l + 1e-4
+                            && self.u_shape_width <= usable_w + 1e-4
+                    } else {
+                        self.u_shape_width <= usable_l + 1e-4
+                    }
+                } else if self.alternate_layer_rotation {
+                    self.u_shape_length <= usable_l + 1e-4
+                        && self.u_shape_length <= usable_w + 1e-4
+                        && self.u_shape_width  <= usable_l + 1e-4
+                        && self.u_shape_width  <= usable_w + 1e-4
+                } else {
+                    self.u_shape_length <= usable_w + 1e-4
+                        && self.u_shape_width  <= usable_l + 1e-4
+                }
             }
-        } else if self.alternate_layer_rotation {
-            self.u_shape_length <= usable_l + 1e-4
-                && self.u_shape_length <= usable_w + 1e-4
-                && self.u_shape_width  <= usable_l + 1e-4
-                && self.u_shape_width  <= usable_w + 1e-4
-        } else {
-            self.u_shape_length <= usable_w + 1e-4
-                && self.u_shape_width  <= usable_l + 1e-4
+            ScaffoldPattern::Diamond => {
+                let u_length_y = if self.fit_to_structure { usable_w } else { self.u_shape_length };
+                let y_fits = u_length_y <= usable_l + 1e-4 && u_length_y <= usable_w + 1e-4;
+
+                let x_fits = if self.alternate_layer_rotation {
+                    let u_length_x = if self.fit_to_structure { usable_l } else { self.u_shape_length };
+                    u_length_x <= usable_l + 1e-4 && u_length_x <= usable_w + 1e-4
+                } else {
+                    true
+                };
+
+                y_fits && x_fits
+            }
         };
         if !needed_fit {
             return Err(ScaffoldError::UOutOfBounds {

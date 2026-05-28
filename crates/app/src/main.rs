@@ -1293,6 +1293,18 @@ impl App {
         Self::card(ui, t, Some("STRUCTURE"), |ui| {
             egui::Grid::new("scaffold_structure_grid")
                 .num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Pattern").small().color(p.fg_muted));
+                egui::ComboBox::from_id_source("scaffold_pattern")
+                    .selected_text(match sp.pattern {
+                        scaffold_gen::ScaffoldPattern::Orthogonal => "Orthogonal Grid",
+                        scaffold_gen::ScaffoldPattern::Diamond => "Diamond Grid",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut sp.pattern, scaffold_gen::ScaffoldPattern::Orthogonal, "Orthogonal Grid");
+                        ui.selectable_value(&mut sp.pattern, scaffold_gen::ScaffoldPattern::Diamond, "Diamond Grid");
+                    });
+                ui.end_row();
+
                 ui.label(RichText::new("Length, mm").small().color(p.fg_muted));
                 ui.add(egui::DragValue::new(&mut sp.structure_length)
                     .speed(0.5).range(0.5_f32..=500.0));

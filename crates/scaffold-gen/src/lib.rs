@@ -17,7 +17,7 @@ pub mod params;
 pub mod toolpaths;
 
 pub use gcode::generate_scaffold_gcode;
-pub use params::{PShapeScaffoldParams, ScaffoldError};
+pub use params::{PShapeScaffoldParams, ScaffoldError, ScaffoldPattern};
 pub use toolpaths::{
     build_p_shape_toolpaths,
     compute_layout,
