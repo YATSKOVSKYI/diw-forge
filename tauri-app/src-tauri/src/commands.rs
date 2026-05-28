@@ -156,10 +156,11 @@ pub fn build_mesh(
     section_visible: Vec<bool>,
     layer_min:       u32,
     layer_max:       u32,
+    corner_radius:   f64,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let (verts, idxs) = build_tube_mesh(
-        &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
+        &parsed.segments, &params, show_travel, &mask, layer_min, layer_max, corner_radius as f32,
     );
     pack(verts, idxs)
 }
@@ -174,10 +175,11 @@ pub fn build_brep_preview(
     section_visible: Vec<bool>,
     layer_min:       u32,
     layer_max:       u32,
+    corner_radius:   f64,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let (verts, idxs) = build_brep_preview_mesh(
-        &parsed.segments, &params, show_travel, &mask, layer_min, layer_max,
+        &parsed.segments, &params, show_travel, &mask, layer_min, layer_max, corner_radius as f32,
     );
     pack(verts, idxs)
 }
@@ -199,12 +201,13 @@ fn build_mesh_for_export(
     layer_min:       u32,
     layer_max:       u32,
     brep_preview:    bool,
+    corner_radius:   f64,
 ) -> (Vec<mesh_gen::Vertex>, Vec<u32>) {
     let mask = make_section_mask(&section_visible);
     if brep_preview {
-        build_brep_preview_mesh(&parsed.segments, params, show_travel, &mask, layer_min, layer_max)
+        build_brep_preview_mesh(&parsed.segments, params, show_travel, &mask, layer_min, layer_max, corner_radius as f32)
     } else {
-        build_tube_mesh(&parsed.segments, params, show_travel, &mask, layer_min, layer_max)
+        build_tube_mesh(&parsed.segments, params, show_travel, &mask, layer_min, layer_max, corner_radius as f32)
     }
 }
 
@@ -219,10 +222,11 @@ pub fn export_stl(
     layer_max:       u32,
     brep_preview:    bool,
     path:            String,
+    corner_radius:   f64,
 ) -> Result<ExportResult, String> {
     let (verts, idxs) = build_mesh_for_export(
         &parsed, &params, show_travel, section_visible,
-        layer_min, layer_max, brep_preview,
+        layer_min, layer_max, brep_preview, corner_radius,
     );
     let file = fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut w = BufWriter::new(file);
@@ -245,10 +249,11 @@ pub fn export_obj(
     layer_max:       u32,
     brep_preview:    bool,
     path:            String,
+    corner_radius:   f64,
 ) -> Result<ExportResult, String> {
     let (verts, idxs) = build_mesh_for_export(
         &parsed, &params, show_travel, section_visible,
-        layer_min, layer_max, brep_preview,
+        layer_min, layer_max, brep_preview, corner_radius,
     );
     let file = fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut w = BufWriter::new(file);
@@ -271,10 +276,11 @@ pub fn export_step(
     layer_max:       u32,
     brep_preview:    bool,
     path:            String,
+    corner_radius:   f64,
 ) -> Result<ExportResult, String> {
     let (verts, idxs) = build_mesh_for_export(
         &parsed, &params, show_travel, section_visible,
-        layer_min, layer_max, brep_preview,
+        layer_min, layer_max, brep_preview, corner_radius,
     );
     let file = fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut w = BufWriter::new(file);

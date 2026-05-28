@@ -67,6 +67,7 @@ export function ExportTab() {
         layerMax,
         brepPreview,
         path,
+        corner_radius: safeCornerFilletRadius,
       });
       setStatus({
         ok: true,

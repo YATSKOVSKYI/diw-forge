@@ -493,6 +493,7 @@ impl App {
 
     fn rebuild_mesh(&mut self) {
         if let Some(ref p) = self.parsed {
+            let fillet_r = if self.brep_fillet_enabled { self.brep_fillet_radius as f32 } else { 0.0 };
             let (verts, idxs) = if self.brep_preview {
                 build_brep_preview_mesh(
                     &p.segments,
@@ -501,6 +502,7 @@ impl App {
                     &self.section_visible,
                     self.layer_min,
                     self.layer_max,
+                    fillet_r,
                 )
             } else {
                 build_tube_mesh(
@@ -510,6 +512,7 @@ impl App {
                     &self.section_visible,
                     self.layer_min,
                     self.layer_max,
+                    fillet_r,
                 )
             };
             self.mesh = Arc::new((verts, idxs));
@@ -1233,17 +1236,19 @@ impl App {
         });
 
         Self::card(ui, t, Some("B-REP STEP (CAD)"), |ui| {
-            ui.checkbox(&mut self.brep_fillet_enabled, "Fillet per-path corners")
+            let c1 = ui.checkbox(&mut self.brep_fillet_enabled, "Fillet per-path corners")
                 .on_hover_text(
                     "Round the path centre-line before sweeping the filament profile."
                 );
+            if c1.changed() { self.dirty = true; }
             if self.brep_fillet_enabled {
-                ui.add(
+                let s1 = ui.add(
                     egui::Slider::new(&mut self.brep_fillet_radius, 0.05..=2.0)
                         .text("Radius, mm")
                         .step_by(0.05)
                         .clamp_to_range(true),
                 );
+                if s1.changed() { self.dirty = true; }
             }
 
             ui.add_space(4.0);
