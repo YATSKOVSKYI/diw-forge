@@ -266,19 +266,7 @@ impl PShapeScaffoldParams {
                         && self.u_shape_width  <= usable_l + 1e-4
                 }
             }
-            ScaffoldPattern::Diamond => {
-                let u_length_y = if self.fit_to_structure { usable_w } else { self.u_shape_length };
-                let y_fits = u_length_y <= usable_l + 1e-4 && u_length_y <= usable_w + 1e-4;
-
-                let x_fits = if self.alternate_layer_rotation {
-                    let u_length_x = if self.fit_to_structure { usable_l } else { self.u_shape_length };
-                    u_length_x <= usable_l + 1e-4 && u_length_x <= usable_w + 1e-4
-                } else {
-                    true
-                };
-
-                y_fits && x_fits
-            }
+            ScaffoldPattern::Diamond => true,
         };
         if !needed_fit {
             return Err(ScaffoldError::UOutOfBounds {
