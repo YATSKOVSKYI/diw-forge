@@ -16,6 +16,9 @@ impl Default for ScaffoldPattern {
     }
 }
 
+fn default_diamond_angle_1() -> f32 { 45.0 }
+fn default_diamond_angle_2() -> f32 { 135.0 }
+
 /// Geometric and topology parameters for a P-shape scaffold.
 ///
 /// All distances are in millimetres; rotation toggles are dimensionless.
@@ -29,6 +32,13 @@ pub struct PShapeScaffoldParams {
     /// Infill pattern topology: orthogonal grid vs diamond grid.
     #[serde(default)]
     pub pattern: ScaffoldPattern,
+
+    /// Angle of the first layer filaments in the diamond pattern, in degrees.
+    #[serde(default = "default_diamond_angle_1")]
+    pub diamond_angle_1: f32,
+    /// Angle of the second (alternate) layer filaments in the diamond pattern, in degrees.
+    #[serde(default = "default_diamond_angle_2")]
+    pub diamond_angle_2: f32,
 
     /// Filament diameter (sweep cross-section), mm.
     pub filament_diameter: f32,
@@ -121,6 +131,8 @@ impl Default for PShapeScaffoldParams {
             structure_length: 20.0,
             structure_width:  20.0,
             pattern:          ScaffoldPattern::Orthogonal,
+            diamond_angle_1:  45.0,
+            diamond_angle_2:  135.0,
             filament_diameter: 0.40,
             filament_spacing:  1.20,
             layer_spacing:     0.30,

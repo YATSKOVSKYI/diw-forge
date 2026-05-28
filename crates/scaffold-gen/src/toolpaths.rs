@@ -614,15 +614,34 @@ fn build_diamond_layer_toolpath(p: &PShapeScaffoldParams, z: f32, rotated: bool)
 
     if x_max <= x_min || y_max <= y_min { return Vec::new(); }
 
-    let (val_min, val_max) = if !rotated {
-        (x_min - y_max, x_max - y_min)
+    // Use custom angles for the layers
+    let angle_deg = if !rotated {
+        p.diamond_angle_1
     } else {
-        (x_min + y_min, x_max + y_max)
+        p.diamond_angle_2
     };
+    let angle_rad = angle_deg.to_radians();
+    let sin_theta = angle_rad.sin();
+    let cos_theta = angle_rad.cos();
+
+    // Project the 4 corners of the bounding box onto the normal vector (-sin_theta, cos_theta)
+    let corners = [
+        [x_min, y_min],
+        [x_max, y_min],
+        [x_min, y_max],
+        [x_max, y_max],
+    ];
+    let vals: Vec<f32> = corners.iter().map(|&[cx, cy]| {
+        -cx * sin_theta + cy * cos_theta
+    }).collect();
+    let val_min = vals.iter().copied().fold(f32::INFINITY, f32::min);
+    let val_max = vals.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let val_span = val_max - val_min;
 
-    let pitch_val = p.filament_spacing * 2.0f32.sqrt();
-    let min_corner_dist = p.filament_diameter * 2.0f32.sqrt();
+    // Pitch along the normal vector is exactly filament_spacing (since normal is normalized)
+    let pitch_val = p.filament_spacing;
+    // Discard tiny lines near extreme corners
+    let min_corner_dist = p.filament_diameter * 0.5;
     let span = (val_span - 2.0 * min_corner_dist).max(0.0);
 
     if pitch_val <= 1e-6 { return Vec::new(); }
@@ -636,33 +655,60 @@ fn build_diamond_layer_toolpath(p: &PShapeScaffoldParams, z: f32, rotated: bool)
     let mut segments = Vec::with_capacity(n as usize);
     for i in 0..n {
         let val_i = val_start + i as f32 * pitch_val;
-        let (x_s, x_e) = if !rotated {
-            (x_min.max(y_min + val_i), x_max.min(y_max + val_i))
-        } else {
-            (x_min.max(val_i - y_max), x_max.min(val_i - y_min))
+        let mut pts_on_line = Vec::new();
+
+        // 1. Intersect with x = x_min boundary
+        if cos_theta.abs() > 1e-5 {
+            let y = (val_i + x_min * sin_theta) / cos_theta;
+            if y >= y_min - 1e-4 && y <= y_max + 1e-4 {
+                pts_on_line.push([x_min, y.clamp(y_min, y_max), z]);
+            }
+        }
+        // 2. Intersect with x = x_max boundary
+        if cos_theta.abs() > 1e-5 {
+            let y = (val_i + x_max * sin_theta) / cos_theta;
+            if y >= y_min - 1e-4 && y <= y_max + 1e-4 {
+                pts_on_line.push([x_max, y.clamp(y_min, y_max), z]);
+            }
+        }
+        // 3. Intersect with y = y_min boundary
+        if sin_theta.abs() > 1e-5 {
+            let x = -(val_i - y_min * cos_theta) / sin_theta;
+            if x >= x_min - 1e-4 && x <= x_max + 1e-4 {
+                pts_on_line.push([x.clamp(x_min, x_max), y_min, z]);
+            }
+        }
+        // 4. Intersect with y = y_max boundary
+        if sin_theta.abs() > 1e-5 {
+            let x = -(val_i - y_max * cos_theta) / sin_theta;
+            if x >= x_min - 1e-4 && x <= x_max + 1e-4 {
+                pts_on_line.push([x.clamp(x_min, x_max), y_max, z]);
+            }
+        }
+
+        // Sort and deduplicate intersections
+        let proj = |pt: [f32; 3]| -> f32 {
+            pt[0] * cos_theta + pt[1] * sin_theta
         };
-        if x_e > x_s + 1e-3 {
-            segments.push((x_s, x_e, val_i));
+        pts_on_line.sort_by(|a, b| proj(*a).partial_cmp(&proj(*b)).unwrap_or(std::cmp::Ordering::Equal));
+        pts_on_line.dedup_by(|a, b| dist3(*a, *b) < 1e-4);
+
+        if pts_on_line.len() >= 2 {
+            let p_start = pts_on_line[0];
+            let p_end = pts_on_line[pts_on_line.len() - 1];
+            // Only keep if the segment is long enough
+            if dist3(p_start, p_end) >= p.filament_diameter * 0.99 {
+                segments.push((p_start, p_end));
+            }
         }
     }
 
     let mut pts = Vec::with_capacity(segments.len() * 4); // routing can add corner points
-    for (idx, &(x_s, x_e, val_i)) in segments.iter().enumerate() {
-        let p1 = if !rotated {
-            [x_s, x_s - val_i, z]
-        } else {
-            [x_s, val_i - x_s, z]
-        };
-        let p2 = if !rotated {
-            [x_e, x_e - val_i, z]
-        } else {
-            [x_e, val_i - x_e, z]
-        };
-
+    for (idx, &(p_start, p_end)) in segments.iter().enumerate() {
         let (seg_start, seg_end) = if idx % 2 == 0 {
-            (p1, p2)
+            (p_start, p_end)
         } else {
-            (p2, p1)
+            (p_end, p_start)
         };
 
         if pts.is_empty() {
@@ -1133,6 +1179,8 @@ mod tests {
             structure_length: 20.0,
             structure_width:  20.0,
             pattern:          ScaffoldPattern::Orthogonal,
+            diamond_angle_1:  45.0,
+            diamond_angle_2:  135.0,
             filament_diameter: 0.4,
             filament_spacing:  1.0,
             layer_spacing:     0.3,

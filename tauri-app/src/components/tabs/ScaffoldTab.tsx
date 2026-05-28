@@ -154,6 +154,8 @@ export function ScaffoldTab() {
       ...next,
       filament_diameter: filamentDiameter,
       filament_spacing: spacing,
+      diamond_angle_1: next.diamond_angle_1 ?? 45.0,
+      diamond_angle_2: next.diamond_angle_2 ?? 135.0,
       u_shape_width: uShapeWidth,
       line_path_radius: parseFloat(linePathRadius.toFixed(4)),
       layer_count: Math.max(1, Math.round(next.layer_count)),
@@ -606,6 +608,22 @@ export function ScaffoldTab() {
             </div>
           )}
         </div>
+        {params.pattern === "diamond" && (
+          <div className="mt-4 pt-3.5 border-t border-border/30 flex flex-col gap-3.5">
+            <Slider
+              label="Layer 1 angle" unit="°"
+              value={params.diamond_angle_1}
+              min={-180} max={180} step={5} digits={0}
+              onChange={(v) => commitScaffold({ diamond_angle_1: v })}
+            />
+            <Slider
+              label="Layer 2 angle" unit="°"
+              value={params.diamond_angle_2}
+              min={-180} max={180} step={5} digits={0}
+              onChange={(v) => commitScaffold({ diamond_angle_2: v })}
+            />
+          </div>
+        )}
       </Section>
 
       {/* ── Structure ───────────────────────────────────────────────────────── */}

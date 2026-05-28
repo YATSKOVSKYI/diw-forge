@@ -27,6 +27,8 @@ export interface PShapeScaffoldParams {
   structure_length: number;
   structure_width:  number;
   pattern:          "orthogonal" | "diamond";
+  diamond_angle_1:  number;
+  diamond_angle_2:  number;
   filament_diameter: number;
   filament_spacing:  number;
   layer_spacing:     number;
@@ -56,6 +58,8 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   structure_length: 20.0,
   structure_width:  20.0,
   pattern:          "orthogonal",
+  diamond_angle_1:  45.0,
+  diamond_angle_2:  135.0,
   filament_diameter: 0.40,
   filament_spacing:  1.20,
   layer_spacing:     0.30,
