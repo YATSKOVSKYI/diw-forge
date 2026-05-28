@@ -1225,6 +1225,7 @@ mod tests {
             feed_diameter:        1.75,
             trim_enabled:         false,
             trim_offset:          0.2,
+            trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
             electrode_thickness:  0.5,
             fuse_layers:          false,
@@ -1572,6 +1573,35 @@ mod tests {
             assert!(pt[0] <= x_max + 1e-3, "x too large: {}", pt[0]);
             assert!(pt[1] >= y_min - 1e-3, "y too small: {}", pt[1]);
             assert!(pt[1] <= y_max + 1e-3, "y too large: {}", pt[1]);
+        }
+    }
+
+    #[test]
+    fn test_trim_side_options() {
+        // Test Left trimming
+        let mut params = p();
+        params.trim_enabled = true;
+        params.trim_offset = 1.0;
+        params.trim_side = TrimSide::Left;
+        let paths_left = build_p_shape_toolpaths(&params);
+        for path in &paths_left {
+            for pt in &path.points {
+                // Should keep Y >= trim_offset (1.0)
+                assert!(pt[1] >= 1.0 - 1e-3, "Left trim failed: Y coordinate {} is less than 1.0", pt[1]);
+            }
+        }
+
+        // Test Right trimming
+        let mut params = p();
+        params.trim_enabled = true;
+        params.trim_offset = 1.0;
+        params.trim_side = TrimSide::Right;
+        let paths_right = build_p_shape_toolpaths(&params);
+        for path in &paths_right {
+            for pt in &path.points {
+                // Should keep Y <= structure_width - trim_offset (19.0)
+                assert!(pt[1] <= 19.0 + 1e-3, "Right trim failed: Y coordinate {} is greater than 19.0", pt[1]);
+            }
         }
     }
 

@@ -173,6 +173,8 @@ pub fn build_mesh(
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let mut segments = parsed.segments;
+    println!("[build_mesh] trim_enabled={:?} trim_offset={:?} trim_side={:?} structure_width={:?}",
+             trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
         let width = structure_width.unwrap_or(20.0);
@@ -181,6 +183,7 @@ pub fn build_mesh(
             "right" => (-100000.0, width - offset),
             _ => (offset, width - offset),
         };
+        println!("[build_mesh] clipping by y_min={} y_max={}", y_min, y_max);
         segments = clip_segments_by_y(&segments, y_min, y_max);
     }
     let (verts, idxs, progress) = build_tube_mesh_with_progress(
@@ -206,6 +209,8 @@ pub fn build_brep_preview(
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let mut segments = parsed.segments;
+    println!("[build_brep_preview] trim_enabled={:?} trim_offset={:?} trim_side={:?} structure_width={:?}",
+             trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
         let width = structure_width.unwrap_or(20.0);
@@ -214,6 +219,7 @@ pub fn build_brep_preview(
             "right" => (-100000.0, width - offset),
             _ => (offset, width - offset),
         };
+        println!("[build_brep_preview] clipping by y_min={} y_max={}", y_min, y_max);
         segments = clip_segments_by_y(&segments, y_min, y_max);
     }
     let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
