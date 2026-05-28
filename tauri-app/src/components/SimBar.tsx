@@ -25,12 +25,12 @@ const PANEL_W = 60 + 320; // 380 px
 // Speed presets in mm/s — from ultra-slow detail review to fast overview.
 // Ceramic extrusion is typically 1–15 mm/s; go slower to trace each bead.
 const SPEED_PRESETS = [
-  { label: "0.1",  value: 0.1   },  //  ultra slow — trace every bead
-  { label: "0.5",  value: 0.5   },  //  slow detail
-  { label: "1",    value: 1.0   },  //  real-time ceramic (default)
-  { label: "5",    value: 5.0   },  //  fast
-  { label: "20",   value: 20.0  },  //  very fast
-  { label: "100",  value: 100.0 },  //  overview sweep
+  { label: "0.25x", value: 0.25 },
+  { label: "0.5x",  value: 0.5  },
+  { label: "1x",    value: 1.0  },
+  { label: "2x",    value: 2.0  },
+  { label: "5x",    value: 5.0  },
+  { label: "10x",   value: 10.0 },
 ];
 
 /** Float-safe equality for speed preset highlight. */
@@ -189,7 +189,7 @@ export function SimBar({ totalSegments, onSeek }: Props) {
               <div className="flex-shrink-0 flex items-center gap-1">
                 <div className="flex flex-col items-center gap-0.5 mr-0.5">
                   <Gauge className="w-3 h-3 text-muted-foreground" />
-                  <span className="text-[8px] text-muted-foreground leading-none">mm/s</span>
+                  <span className="text-[8px] text-muted-foreground leading-none">Speed</span>
                 </div>
                 <div className="flex gap-px rounded-lg border border-border/60 overflow-hidden bg-secondary/40">
                   {SPEED_PRESETS.map((p) => (

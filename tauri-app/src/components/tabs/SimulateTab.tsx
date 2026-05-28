@@ -122,17 +122,17 @@ export function SimulateTab() {
       {/* ── Speed ──────────────────────────────────────────────────────────── */}
       <Section title="Playback speed">
         <Slider
-          label="Speed"
-          unit="mm/s"
+          label="Speed multiplier"
+          unit="x"
           value={sim.speed}
           min={0.1}
-          max={100}
+          max={20}
           step={0.1}
           digits={1}
           onChange={(v) => setSim({ speed: v })}
         />
         <p className="text-[11px] text-muted-foreground -mt-1">
-          1 mm/s = real-time ceramic extrusion.  Use the preset buttons on the playback bar for quick switching.
+          1.0x = real-time printing (based on print speeds set in the Build tab). Use the preset buttons on the playback bar for quick switching.
         </p>
       </Section>
 
