@@ -23,6 +23,8 @@ export interface ParseResult {
 
 // ── Scaffold generator types ────────────────────────────────────────────────
 
+export type TrimSide = "both" | "left" | "right";
+
 export interface PShapeScaffoldParams {
   structure_length: number;
   structure_width:  number;
@@ -55,6 +57,7 @@ export interface PShapeScaffoldParams {
   // ── Trimming & Electrodes ────────────────────────────────────────────────
   trim_enabled:         boolean;
   trim_offset:          number;
+  trim_side:            TrimSide;
   electrodes_enabled:   boolean;
   electrode_thickness:  number;
   fuse_layers:          boolean;
@@ -90,6 +93,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   feed_diameter:        1.75,
   trim_enabled:         false,
   trim_offset:          0.2,
+  trim_side:            "both",
   electrodes_enabled:   false,
   electrode_thickness:  0.5,
   fuse_layers:          false,

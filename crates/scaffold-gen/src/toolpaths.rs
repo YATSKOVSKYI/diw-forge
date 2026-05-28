@@ -18,7 +18,7 @@
 use gcode_parser::{ParseResult, Segment, SectionType};
 use serde::{Deserialize, Serialize};
 
-use crate::params::{PShapeScaffoldParams, ScaffoldError, ScaffoldPattern};
+use crate::params::{PShapeScaffoldParams, ScaffoldError, ScaffoldPattern, TrimSide};
 
 /// A single generated centre-line: ordered 3-D points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -372,8 +372,11 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         }
 
         if p.trim_enabled {
-            let y_min = p.trim_offset;
-            let y_max = p.structure_width - p.trim_offset;
+            let (y_min, y_max) = match p.trim_side {
+                TrimSide::Both => (p.trim_offset, p.structure_width - p.trim_offset),
+                TrimSide::Left => (p.trim_offset, p.structure_width + 10.0),
+                TrimSide::Right => (-10.0, p.structure_width - p.trim_offset),
+            };
             let clipped = clip_points_by_y_planes(&pts, y_min, y_max);
             for (sub_idx, sub_pts) in clipped.into_iter().enumerate() {
                 if sub_pts.len() < 2 { continue; }

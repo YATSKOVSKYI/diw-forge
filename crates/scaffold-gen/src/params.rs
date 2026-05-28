@@ -16,6 +16,20 @@ impl Default for ScaffoldPattern {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimSide {
+    Both,
+    Left,
+    Right,
+}
+
+impl Default for TrimSide {
+    fn default() -> Self {
+        Self::Both
+    }
+}
+
 fn default_diamond_angle_1() -> f32 { 45.0 }
 fn default_diamond_angle_2() -> f32 { 135.0 }
 
@@ -130,6 +144,9 @@ pub struct PShapeScaffoldParams {
     /// Distance to trim from opposing ends, in mm (usually a fraction of filament diameter).
     #[serde(default)]
     pub trim_offset: f32,
+    /// Which side(s) to trim.
+    #[serde(default)]
+    pub trim_side: TrimSide,
     /// Whether silver electrode plates are enabled.
     #[serde(default)]
     pub electrodes_enabled: bool,
@@ -173,6 +190,7 @@ impl Default for PShapeScaffoldParams {
             feed_diameter:        1.75,
             trim_enabled:         false,
             trim_offset:          0.2, // default to half of default filament radius (0.4 / 2)
+            trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
             electrode_thickness:  0.5, // 0.5 mm silver plates
             fuse_layers:          false,

@@ -3,6 +3,8 @@ import { Slider }   from "@/components/ui/Slider";
 import { Switch }   from "@/components/ui/Toggle";
 import { useApp }   from "@/store";
 import { ShieldCheck, Info } from "lucide-react";
+import { type TrimSide } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export function FemTab() {
   const scaffold    = useApp((s) => s.scaffold);
@@ -18,12 +20,38 @@ export function FemTab() {
           onChange={(v) => setScaffold({ trim_enabled: v })}
         />
         {scaffold.trim_enabled && (
-          <Slider
-            label="Trimming offset" unit="mm"
-            value={scaffold.trim_offset}
-            min={0.01} max={5.0} step={0.01} digits={2}
-            onChange={(v) => setScaffold({ trim_offset: v })}
-          />
+          <>
+            <Slider
+              label="Trimming offset" unit="mm"
+              value={scaffold.trim_offset}
+              min={0.01} max={5.0} step={0.01} digits={2}
+              onChange={(v) => setScaffold({ trim_offset: v })}
+            />
+            <div className="space-y-1.5 pt-0.5">
+              <span className="text-[11px] text-muted-foreground leading-none">Trimming side</span>
+              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                {(["both", "left", "right"] as TrimSide[]).map((side) => {
+                  const label = side === "both" ? "Both" : side === "left" ? "Left only" : "Right only";
+                  const active = scaffold.trim_side === side;
+                  return (
+                    <button
+                      key={side}
+                      type="button"
+                      onClick={() => setScaffold({ trim_side: side })}
+                      className={cn(
+                        "py-1 px-1.5 text-[10px] font-medium rounded-md transition-all text-center focus:outline-none",
+                        active
+                          ? "bg-primary text-primary-foreground shadow-sm font-semibold"
+                          : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                      )}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
         )}
         <Switch
           label="Add silver electrodes"

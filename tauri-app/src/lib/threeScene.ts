@@ -1611,8 +1611,16 @@ export class ThreeScene {
     const yRight = width - s.trim_offset + thickness / 2;
     rightPlate.position.set(length / 2, yRight, height / 2);
 
-    this.electrodesGroup.add(leftPlate);
-    this.electrodesGroup.add(rightPlate);
+    const trimSide = s.trim_side ?? "both";
+    const hasLeft = trimSide === "both" || trimSide === "left";
+    const hasRight = trimSide === "both" || trimSide === "right";
+
+    if (hasLeft) {
+      this.electrodesGroup.add(leftPlate);
+    }
+    if (hasRight) {
+      this.electrodesGroup.add(rightPlate);
+    }
 
     // Add electrodesGroup to modelGroup so they follow its transformations (rotate/pan/scale)
     this.modelGroup.add(this.electrodesGroup);
