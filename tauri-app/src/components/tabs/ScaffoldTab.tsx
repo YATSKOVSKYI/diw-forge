@@ -132,14 +132,6 @@ export function ScaffoldTab() {
     let maxSpacing = next.alternate_layer_rotation ? Math.min(usableL, usableW) : usableL;
     const minSpacing = filamentDiameter + 0.01;
 
-    if (next.pattern === "diamond") {
-      const legLen = next.fit_to_structure
-        ? (next.alternate_layer_rotation ? Math.min(usableL, usableW) : usableW) - filamentDiameter
-        : (next.u_shape_length - filamentDiameter);
-      const maxSp = Math.max(0.01, (next.alternate_layer_rotation ? Math.min(usableL, usableW) : usableL) - legLen - filamentDiameter);
-      maxSpacing = Math.min(maxSpacing, maxSp);
-    }
-
     // Determine if we can have a line path radius
     const canHaveLinePath = next.filament_spacing >= minPath * 2;
     const wantsLinePath = next.line_path_radius > 0 && canHaveLinePath;

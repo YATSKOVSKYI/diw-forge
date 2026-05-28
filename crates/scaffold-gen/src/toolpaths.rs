@@ -125,11 +125,10 @@ fn orientation_layout(
     along: f32,  // axis along which the legs run
 ) -> OrientationLayout {
     let u_length = if p.fit_to_structure { along } else { p.u_shape_length };
-    let leg_len = (u_length - p.filament_diameter).max(0.0);
 
     let count = match p.pattern {
         ScaffoldPattern::Orthogonal => legs_that_fit(perp, p.filament_diameter, p.filament_spacing),
-        ScaffoldPattern::Diamond => legs_that_fit_diamond(perp, leg_len, p.filament_diameter, p.filament_spacing),
+        ScaffoldPattern::Diamond => legs_that_fit_diamond(perp, u_length, p.filament_diameter, p.filament_spacing),
     };
 
     // Used extent = filament edge-to-edge span of the snake along `perp`.
@@ -139,7 +138,7 @@ fn orientation_layout(
     } else {
         match p.pattern {
             ScaffoldPattern::Orthogonal => (count as f32 - 1.0) * p.filament_spacing + p.filament_diameter,
-            ScaffoldPattern::Diamond => (count as f32 - 1.0) * p.filament_spacing + p.filament_diameter + leg_len,
+            ScaffoldPattern::Diamond => perp,
         }
     };
 
@@ -184,41 +183,50 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
     // residual_for_pitch: how far the used extent is from the usable extent
     // when using this pitch on a given axis.
     let residual = |extent: f32, along: f32, pitch: f32| -> f32 {
-        let leg_len = if p.fit_to_structure {
-            (along - p.filament_diameter).max(0.0)
-        } else {
-            (p.u_shape_length - p.filament_diameter).max(0.0)
-        };
         let count = match p.pattern {
             ScaffoldPattern::Orthogonal => legs_that_fit(extent, p.filament_diameter, pitch),
-            ScaffoldPattern::Diamond => legs_that_fit_diamond(extent, leg_len, p.filament_diameter, pitch),
+            ScaffoldPattern::Diamond => legs_that_fit_diamond(extent, along, p.filament_diameter, pitch),
         };
         if count == 0 { return extent; }
         let used = match p.pattern {
             ScaffoldPattern::Orthogonal => (count as f32 - 1.0) * pitch + p.filament_diameter,
-            ScaffoldPattern::Diamond => (count as f32 - 1.0) * pitch + p.filament_diameter + leg_len,
+            ScaffoldPattern::Diamond => {
+                let pitch_u = pitch * 2.0f32.sqrt();
+                let min_corner_dist = p.filament_diameter * 2.0f32.sqrt();
+                let u_used = (count as f32 - 1.0) * pitch_u + 2.0 * min_corner_dist;
+                u_used / 2.0f32.sqrt()
+            }
         };
-        (extent - used).abs()
+        let target_extent = match p.pattern {
+            ScaffoldPattern::Orthogonal => extent,
+            ScaffoldPattern::Diamond => (extent + along) / 2.0f32.sqrt(),
+        };
+        (target_extent - used).abs()
     };
 
     // Candidate pitches: integer fractions of both axes.
     // For each N legs fitting in each axis, pitch = span / (N - 1).
     let mut candidates: Vec<f32> = Vec::new();
     for (extent, along) in [(usable_x, usable_y), (usable_y, usable_x)] {
-        let leg_len = if p.fit_to_structure {
-            (along - p.filament_diameter).max(0.0)
-        } else {
-            (p.u_shape_length - p.filament_diameter).max(0.0)
-        };
-        let span = match p.pattern {
-            ScaffoldPattern::Orthogonal => (extent - p.filament_diameter).max(0.0),
-            ScaffoldPattern::Diamond => (extent - p.filament_diameter - leg_len).max(0.0),
+        let (span, is_diamond) = match p.pattern {
+            ScaffoldPattern::Orthogonal => ((extent - p.filament_diameter).max(0.0), false),
+            ScaffoldPattern::Diamond => {
+                let u_span = extent + along;
+                let min_corner_dist = p.filament_diameter * 2.0f32.sqrt();
+                ((u_span - 2.0 * min_corner_dist).max(0.0), true)
+            }
         };
         let target = p.filament_spacing.max(p.filament_diameter);
         // Try N legs from 2 to span/diameter.
-        let n_max = ((span / p.filament_diameter).floor() as u32).max(2);
+        let step = if is_diamond { p.filament_diameter * 2.0f32.sqrt() } else { p.filament_diameter };
+        let n_max = ((span / step).floor() as u32).max(2);
         for n in 2..=n_max {
-            let pitch = span / (n as f32 - 1.0);
+            let pitch = if is_diamond {
+                let pitch_u = span / (n as f32 - 1.0);
+                pitch_u / 2.0f32.sqrt()
+            } else {
+                span / (n as f32 - 1.0)
+            };
             if pitch >= p.filament_diameter - 1e-6 && (pitch - target).abs() < target * 2.0 {
                 candidates.push(pitch);
             }
@@ -506,12 +514,189 @@ fn normalize_3(v: [f32; 3]) -> [f32; 3] {
 //
 // Each layer is ONE continuous polyline of 2·N points.
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Boundary { Left, Right, Top, Bottom }
+
+fn get_boundary(pt: [f32; 3], x_min: f32, x_max: f32, y_min: f32, y_max: f32) -> Boundary {
+    let dl = (pt[0] - x_min).abs();
+    let dr = (pt[0] - x_max).abs();
+    let dt = (pt[1] - y_max).abs();
+    let db = (pt[1] - y_min).abs();
+    let min_d = dl.min(dr).min(dt).min(db);
+    if min_d == dl { Boundary::Left }
+    else if min_d == dr { Boundary::Right }
+    else if min_d == dt { Boundary::Top }
+    else { Boundary::Bottom }
+}
+
+fn is_adjacent(b1: Boundary, b2: Boundary) -> bool {
+    match (b1, b2) {
+        (Boundary::Left, Boundary::Right) | (Boundary::Right, Boundary::Left) => false,
+        (Boundary::Top, Boundary::Bottom) | (Boundary::Bottom, Boundary::Top) => false,
+        _ => true,
+    }
+}
+
+fn get_shared_corner(
+    b1: Boundary,
+    b2: Boundary,
+    x_min: f32,
+    x_max: f32,
+    y_min: f32,
+    y_max: f32,
+    z: f32,
+) -> [f32; 3] {
+    let x = if b1 == Boundary::Left || b2 == Boundary::Left { x_min } else { x_max };
+    let y = if b1 == Boundary::Bottom || b2 == Boundary::Bottom { y_min } else { y_max };
+    [x, y, z]
+}
+
+fn get_opposite_corners(
+    b1: Boundary,
+    b2: Boundary,
+    p1: [f32; 3],
+    p2: [f32; 3],
+    x_min: f32,
+    x_max: f32,
+    y_min: f32,
+    y_max: f32,
+    z: f32,
+) -> Vec<[f32; 3]> {
+    match (b1, b2) {
+        (Boundary::Left, Boundary::Right) | (Boundary::Right, Boundary::Left) => {
+            let y = if p1[1] + p2[1] > y_min + y_max { y_max } else { y_min };
+            let x_first = if b1 == Boundary::Left { x_min } else { x_max };
+            let x_second = if b2 == Boundary::Left { x_min } else { x_max };
+            vec![[x_first, y, z], [x_second, y, z]]
+        }
+        (Boundary::Top, Boundary::Bottom) | (Boundary::Bottom, Boundary::Top) => {
+            let x = if p1[0] + p2[0] > x_min + x_max { x_max } else { x_min };
+            let y_first = if b1 == Boundary::Top { y_max } else { y_min };
+            let y_second = if b2 == Boundary::Top { y_max } else { y_min };
+            vec![[x, y_first, z], [x, y_second, z]]
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn route_along_boundary(
+    p1: [f32; 3],
+    p2: [f32; 3],
+    x_min: f32,
+    x_max: f32,
+    y_min: f32,
+    y_max: f32,
+) -> Vec<[f32; 3]> {
+    let b1 = get_boundary(p1, x_min, x_max, y_min, y_max);
+    let b2 = get_boundary(p2, x_min, x_max, y_min, y_max);
+    let z = p1[2];
+
+    if b1 == b2 {
+        vec![p2]
+    } else if is_adjacent(b1, b2) {
+        let corner = get_shared_corner(b1, b2, x_min, x_max, y_min, y_max, z);
+        vec![corner, p2]
+    } else {
+        let corners = get_opposite_corners(b1, b2, p1, p2, x_min, x_max, y_min, y_max, z);
+        let mut pts = corners;
+        pts.push(p2);
+        pts
+    }
+}
+
+fn build_diamond_layer_toolpath(p: &PShapeScaffoldParams, z: f32, rotated: bool) -> Vec<[f32; 3]> {
+    let inset = p.edge_offset;
+    let half_d = p.filament_diameter * 0.5;
+    let x_min = inset + half_d;
+    let x_max = p.structure_length - inset - half_d;
+    let y_min = inset + half_d;
+    let y_max = p.structure_width - inset - half_d;
+
+    if x_max <= x_min || y_max <= y_min { return Vec::new(); }
+
+    let (val_min, val_max) = if !rotated {
+        (x_min - y_max, x_max - y_min)
+    } else {
+        (x_min + y_min, x_max + y_max)
+    };
+    let val_span = val_max - val_min;
+
+    let pitch_val = p.filament_spacing * 2.0f32.sqrt();
+    let min_corner_dist = p.filament_diameter * 2.0f32.sqrt();
+    let span = (val_span - 2.0 * min_corner_dist).max(0.0);
+
+    if pitch_val <= 1e-6 { return Vec::new(); }
+    let n = (span / pitch_val).floor() as i32 + 1;
+    if n <= 0 { return Vec::new(); }
+
+    let val_used = (n - 1) as f32 * pitch_val;
+    let offset = (val_span - val_used) / 2.0;
+    let val_start = val_min + offset;
+
+    let mut segments = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let val_i = val_start + i as f32 * pitch_val;
+        let (x_s, x_e) = if !rotated {
+            (x_min.max(y_min + val_i), x_max.min(y_max + val_i))
+        } else {
+            (x_min.max(val_i - y_max), x_max.min(val_i - y_min))
+        };
+        if x_e > x_s + 1e-3 {
+            segments.push((x_s, x_e, val_i));
+        }
+    }
+
+    let mut pts = Vec::with_capacity(segments.len() * 4); // routing can add corner points
+    for (idx, &(x_s, x_e, val_i)) in segments.iter().enumerate() {
+        let p1 = if !rotated {
+            [x_s, x_s - val_i, z]
+        } else {
+            [x_s, val_i - x_s, z]
+        };
+        let p2 = if !rotated {
+            [x_e, x_e - val_i, z]
+        } else {
+            [x_e, val_i - x_e, z]
+        };
+
+        let (seg_start, seg_end) = if idx % 2 == 0 {
+            (p1, p2)
+        } else {
+            (p2, p1)
+        };
+
+        if pts.is_empty() {
+            pts.push(seg_start);
+        } else {
+            let last_pt = pts[pts.len() - 1];
+            let routed = route_along_boundary(last_pt, seg_start, x_min, x_max, y_min, y_max);
+            for r_pt in routed {
+                if dist3(pts[pts.len() - 1], r_pt) > 1e-4 {
+                    pts.push(r_pt);
+                }
+            }
+        }
+        if dist3(pts[pts.len() - 1], seg_end) > 1e-4 {
+            pts.push(seg_end);
+        }
+    }
+    pts
+}
+
 fn build_layer_serpentine(
     p:       &PShapeScaffoldParams,
     rotated: bool,
     z:       f32,
     reverse: bool,
 ) -> Vec<[f32; 3]> {
+    if p.pattern == ScaffoldPattern::Diamond {
+        let mut pts = build_diamond_layer_toolpath(p, z, rotated);
+        if reverse {
+            pts.reverse();
+        }
+        return pts;
+    }
+
     let pitch = p.filament_spacing;
     if pitch <= 0.0 { return Vec::new(); }
 
@@ -539,10 +724,7 @@ fn build_layer_serpentine(
 
         // First filament centre at inset + half_d (edge flush with boundary).
         let x_start = inset + half_d;
-        let n = match p.pattern {
-            ScaffoldPattern::Orthogonal => legs_that_fit(max_x - inset, p.filament_diameter, pitch),
-            ScaffoldPattern::Diamond => legs_that_fit_diamond(max_x - inset, leg_len, p.filament_diameter, pitch),
-        };
+        let n = legs_that_fit(max_x - inset, p.filament_diameter, pitch);
         build_serpentine_generic(n, |i| x_start + i as f32 * pitch, y_min, y_max, z, reverse, false, p.pattern)
     } else {
         // Legs along X, snake along Y.
@@ -558,10 +740,7 @@ fn build_layer_serpentine(
         let x_max = leg_x0 + leg_len;
 
         let y_start = inset + half_d;
-        let n = match p.pattern {
-            ScaffoldPattern::Orthogonal => legs_that_fit(max_y - inset, p.filament_diameter, pitch),
-            ScaffoldPattern::Diamond => legs_that_fit_diamond(max_y - inset, leg_len, p.filament_diameter, pitch),
-        };
+        let n = legs_that_fit(max_y - inset, p.filament_diameter, pitch);
         build_serpentine_generic(n, |i| y_start + i as f32 * pitch, x_min, x_max, z, reverse, true, p.pattern)
     }
 }
@@ -639,10 +818,13 @@ fn legs_that_fit(usable: f32, diameter: f32, pitch: f32) -> u32 {
     (span / pitch).floor() as u32 + 1
 }
 
-fn legs_that_fit_diamond(usable: f32, leg_len: f32, diameter: f32, pitch: f32) -> u32 {
-    let span = (usable - diameter - leg_len).max(0.0);
-    if pitch <= 1e-6 { return 1; }
-    (span / pitch).floor() as u32 + 1
+fn legs_that_fit_diamond(perp: f32, along: f32, diameter: f32, pitch: f32) -> u32 {
+    let u_span = perp + along;
+    let pitch_u = pitch * 2.0f32.sqrt();
+    let min_corner_dist = diameter * 2.0f32.sqrt();
+    let span = (u_span - 2.0 * min_corner_dist).max(0.0);
+    if pitch_u <= 1e-6 { return 1; }
+    (span / pitch_u).floor() as u32 + 1
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -701,22 +883,32 @@ fn round_corners(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
         let no = [out_dx / out_len, out_dy / out_len];
 
         // dot > 0.999 ≈ straight (< ~2.5°) — no rounding needed.
+        // dot < -0.999 ≈ turning back on itself — no rounding.
         let dot = ni[0] * no[0] + ni[1] * no[1];
-        if dot > 0.999 {
+        if dot > 0.999 || dot < -0.999 {
             out.push(c);
             continue;
         }
 
-        // Clamp radius so the arc fits within the shorter adjacent segment.
-        let rr = r.min(in_len.min(out_len) * 0.45);
-        if rr < 1e-6 {
+        // For a corner with angle change alpha (dot = cos(alpha)),
+        // the tangent distance from the corner to the arc contact point is:
+        // T = r * tan(alpha / 2) = r * sqrt((1 - cos(alpha)) / (1 + cos(alpha))).
+        let tan_half = ((1.0 - dot) / (1.0 + dot)).sqrt();
+        let target_t = r * tan_half;
+
+        // Clamp tangent distance T so the arc fits within the adjacent segments.
+        let t = target_t.min(in_len * 0.45).min(out_len * 0.45);
+        if t < 1e-6 {
             out.push(c);
             continue;
         }
+
+        // The actual radius corresponding to the clamped tangent distance
+        let rr = t / tan_half;
 
         // Tangent points — where the arc touches the adjacent straight segments.
-        let entry = [c[0] - rr * ni[0], c[1] - rr * ni[1], c[2]];
-        let exit  = [c[0] + rr * no[0], c[1] + rr * no[1], c[2]];
+        let entry = [c[0] - t * ni[0], c[1] - t * ni[1], c[2]];
+        let exit  = [c[0] + t * no[0], c[1] + t * no[1], c[2]];
 
         // Arc centre — perpendicular to ni, directed toward the inside of the turn.
         //   cross_z > 0  →  CCW (left turn)   →  centre is LEFT  of ni  → (−ni[1],  ni[0])
@@ -1256,6 +1448,58 @@ mod tests {
         // The dot product should be 0.
         let dot = leg0_dx * leg1_dx + leg0_dy * leg1_dy;
         assert!(dot.abs() < 1e-4);
+    }
+
+    #[test]
+    fn diamond_grid_fit_to_structure_fills_square() {
+        let mut params = p();
+        params.pattern = ScaffoldPattern::Diamond;
+        params.structure_length = 20.0;
+        params.structure_width = 20.0;
+        params.filament_diameter = 0.4;
+        params.filament_spacing = 2.0;
+        params.fit_to_structure = true;
+        params.layer_count = 2;
+
+        let paths = build_p_shape_toolpaths(&params);
+        assert_eq!(paths.len(), 2);
+
+        // Under our new clipped meander code, it should return multiple legs (around 13 legs, i.e. 26 points).
+        let pts0 = &paths[0].points;
+        assert!(pts0.len() >= 10, "expected multiple legs, got {}", pts0.len());
+        
+        let pts1 = &paths[1].points;
+        assert!(pts1.len() >= 10, "expected multiple legs, got {}", pts1.len());
+    }
+
+    #[test]
+    fn test_diamond_boundary_routing() {
+        let mut params = p();
+        params.pattern = ScaffoldPattern::Diamond;
+        params.structure_length = 20.0;
+        params.structure_width = 20.0;
+        params.filament_diameter = 0.55;
+        params.filament_spacing = 2.0;
+        params.fit_to_structure = true;
+        params.layer_count = 1;
+
+        let paths = build_p_shape_toolpaths(&params);
+        let pts = &paths[0].points;
+        assert!(pts.len() >= 10);
+
+        let half_d = params.filament_diameter * 0.5;
+        let x_min = half_d;
+        let x_max = params.structure_length - half_d;
+        let y_min = half_d;
+        let y_max = params.structure_width - half_d;
+
+        for pt in pts {
+            // Assert all points lie within bounding box boundaries
+            assert!(pt[0] >= x_min - 1e-3, "x too small: {}", pt[0]);
+            assert!(pt[0] <= x_max + 1e-3, "x too large: {}", pt[0]);
+            assert!(pt[1] >= y_min - 1e-3, "y too small: {}", pt[1]);
+            assert!(pt[1] <= y_max + 1e-3, "y too large: {}", pt[1]);
+        }
     }
 
 }
