@@ -103,8 +103,6 @@ export function Viewport() {
     }
 
     let cancelled = false;
-
-    const safeCornerFilletRadius = Math.max(0, Math.min(scaffold.corner_radius, tube.diameter / 2));
     const timer = setTimeout(async () => {
       if (cancelled) return;
 
@@ -120,7 +118,6 @@ export function Viewport() {
           sectionVisible: sectionVisibilityMask(secVis),
           layerMin,
           layerMax,
-          cornerRadius: safeCornerFilletRadius,
         });
         if (!cancelled) {
           setBuildMsg(null);
@@ -141,7 +138,7 @@ export function Viewport() {
       clearTimeout(timer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, sim.mode, fileName, scaffold.corner_radius]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, sim.mode, fileName]);
 
   // ── Enter / exit simulation mode ──────────────────────────────────────────
   useEffect(() => {

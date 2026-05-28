@@ -33,7 +33,6 @@ export interface PShapeScaffoldParams {
   u_shape_width:     number;
   u_shape_length:    number;
   edge_offset:       number;
-  corner_radius:     number;
   line_path_radius:  number;
   alternate_layer_rotation: boolean;
   alternate_path_direction: boolean;
@@ -61,7 +60,6 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   u_shape_width:     4.0,
   u_shape_length:    18.0,
   edge_offset:       0.0,
-  corner_radius:     0.05,
   line_path_radius:  0.50,
   alternate_layer_rotation: true,
   alternate_path_direction: false,

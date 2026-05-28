@@ -163,20 +163,10 @@ pub fn write_brep_step(
 
     for (idx, tp) in capped_tps.iter().enumerate() {
         let points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
-        let corner_fillet_radius = params.corner_fillet_radius.max(params.solid_fillet_radius);
-        let sweep_path_radius = if corner_fillet_radius > 0.0 {
-            params.radius + corner_fillet_radius
+        let sweep_path_radius = if params.line_path_radius > 0.0 {
+            params.line_path_radius
         } else {
-            let requested_line_path_radius = if params.line_path_radius > 0.0 {
-                params.line_path_radius
-            } else {
-                params.fillet_radius
-            };
-            if requested_line_path_radius > 0.0 {
-                requested_line_path_radius
-            } else {
-                0.0
-            }
+            params.fillet_radius
         };
         let path_segments = cadcore_path_segments(&points, sweep_path_radius, params.radius);
 
@@ -437,32 +427,7 @@ mod tests {
         assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
     }
 
-    #[test]
-    fn corner_fillet_radius_adds_kernel_corner_blend() {
-        let toolpaths = vec![Toolpath {
-            layer: 0,
-            feature: SectionType::Infill,
-            points: vec![[-5.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
-        }];
-        let params = BrepParams {
-            radius: 0.2,
-            corner_fillet_radius: 0.1,
-            ..BrepParams::default()
-        };
-        let progress = AtomicUsize::new(0);
-        let mut out = Vec::new();
 
-        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
-        let step = String::from_utf8(out).unwrap();
-
-        assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
-        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
-        assert!(
-            !step.contains("ELLIPSE"),
-            "corner radius should replace miter cuts with a rounded path"
-        );
-        assert!(!step.contains("SPHERICAL_SURFACE"));
-    }
 
     #[test]
     fn tight_sampled_radius_does_not_export_invalid_spindle_torus() {
@@ -582,15 +547,14 @@ mod tests {
     fn rounded_scaffold_pipeline_exports() {
         let mut scaffold = PShapeScaffoldParams::default();
         scaffold.layer_count = 1;
-        scaffold.corner_radius = 0.15;
+        scaffold.line_path_radius = 0.35;
         scaffold.skirt_loops = 0;
 
         let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
         let toolpaths = crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
         let params = BrepParams {
             radius: scaffold.filament_diameter as f64 * 0.5,
-            corner_fillet_radius: scaffold.corner_radius as f64,
-            fillet_radius: 0.0,
+            line_path_radius: scaffold.line_path_radius as f64,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);
