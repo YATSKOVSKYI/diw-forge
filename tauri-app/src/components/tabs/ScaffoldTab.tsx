@@ -23,7 +23,7 @@ export function ScaffoldTab() {
   const [layout, setLayout] = useState<LayoutSummary | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const minLinePathRadius = params.filament_diameter / 2 + 0.01;
-  const maxCornerRadius = Math.max(0, params.filament_diameter / 2);
+  const isRadiusInvalid = params.line_path_radius > 0 && params.line_path_radius < minLinePathRadius;
 
   // Live layout preview — debounced to avoid IPC spam while dragging
   useEffect(() => {
@@ -128,12 +128,6 @@ export function ScaffoldTab() {
           min={0.05} max={20} step={0.05} digits={2}
           onChange={(v) => setScaffold({ filament_spacing: v })}
         />
-        <Slider
-          label="Corner radius" unit="mm"
-          value={params.corner_radius}
-          min={0} max={maxCornerRadius} step={0.01} digits={2}
-          onChange={(v) => setScaffold({ corner_radius: Math.max(0, Math.min(v, maxCornerRadius)) })}
-        />
         <Switch
           label="Line path radius"
           hint="Rounds the centre line before the filament is swept"
@@ -147,6 +141,14 @@ export function ScaffoldTab() {
             min={minLinePathRadius} max={50} step={0.05} digits={2}
             onChange={(v) => setScaffold({ line_path_radius: Math.max(v, minLinePathRadius) })}
           />
+        )}
+        {params.line_path_radius > 0 && params.line_path_radius < minLinePathRadius && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-3 text-[12px] flex items-start gap-2 mt-2">
+            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>
+              Path radius (<strong>{params.line_path_radius.toFixed(2)} mm</strong>) is less than the physical minimum (<strong>{minLinePathRadius.toFixed(2)} mm</strong>) for a <strong>{params.filament_diameter} mm</strong> filament. Please adjust the Path radius slider to update it.
+            </span>
+          </div>
         )}
       </Section>
 
@@ -297,7 +299,7 @@ export function ScaffoldTab() {
       {/* ── Actions ─────────────────────────────────────────────────────────── */}
       <Section>
         <div className="grid grid-cols-3 gap-1.5">
-          <Button variant="primary" size="md" icon={<Play className="w-3.5 h-3.5" />} onClick={generate}>
+          <Button variant="primary" size="md" icon={<Play className="w-3.5 h-3.5" />} onClick={generate} disabled={isRadiusInvalid}>
             Generate
           </Button>
           <Button
@@ -317,6 +319,7 @@ export function ScaffoldTab() {
           icon={<FileCode2 className="w-3.5 h-3.5" />}
           className="w-full mt-1.5"
           onClick={exportGcode}
+          disabled={isRadiusInvalid}
           title="Generate G-code and save to file"
         >
           Export G-code

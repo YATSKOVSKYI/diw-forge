@@ -34,7 +34,6 @@ export function ExportTab() {
   const safeLinePathRadius = scaffold.line_path_radius > 0
     ? Math.max(scaffold.line_path_radius, tube.diameter / 2 + 0.01)
     : 0.0;
-  const safeCornerFilletRadius = Math.max(0, Math.min(scaffold.corner_radius, tube.diameter / 2));
 
   const disabled = !parsed || busy !== null;
 
@@ -67,7 +66,6 @@ export function ExportTab() {
         layerMax,
         brepPreview,
         path,
-        cornerRadius: safeCornerFilletRadius,
       });
       setStatus({
         ok: true,
@@ -100,7 +98,7 @@ export function ExportTab() {
         fuzzy_tolerance:     0.002,
         use_pipe_shell:      false,
         line_path_radius:    safeLinePathRadius,
-        corner_fillet_radius: safeCornerFilletRadius,
+        corner_fillet_radius: 0.0,
         corner_mode:         "auto" as const,
         fillet_radius:       0.0,
         solid_fillet_radius: 0.0,

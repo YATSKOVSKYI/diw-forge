@@ -104,7 +104,6 @@ pub fn build_tube_mesh(
     section_visible: &[bool; SectionType::COUNT],
     layer_min:       u32,
     layer_max:       u32,
-    corner_radius:   f32,
 ) -> (Vec<Vertex>, Vec<u32>) {
     // Collect filtered segment refs in order
     let filtered: Vec<&Segment> = segments.iter()
@@ -121,12 +120,7 @@ pub fn build_tube_mesh(
     let mut verts: Vec<Vertex> = Vec::new();
     let mut idxs:  Vec<u32>   = Vec::new();
 
-    // Group into polylines and build each one
-    for (mut pts, section) in group_polylines(&filtered) {
-        if corner_radius > 0.0 {
-            let r_round = params.radius() + corner_radius;
-            pts = round_corners_mesh(&pts, r_round);
-        }
+    for (pts, section) in group_polylines(&filtered) {
         let color = section_color(section);
         let (pv, pi) = build_polyline_tube(&pts, color, params);
         let base = verts.len() as u32;
@@ -365,7 +359,6 @@ pub fn build_brep_preview_mesh(
     section_visible: &[bool; SectionType::COUNT],
     layer_min:       u32,
     layer_max:       u32,
-    corner_radius:   f32,
 ) -> (Vec<Vertex>, Vec<u32>) {
     build_tube_mesh(
         segments,
@@ -374,7 +367,6 @@ pub fn build_brep_preview_mesh(
         section_visible,
         layer_min,
         layer_max,
-        corner_radius,
     )
 }
 
@@ -662,84 +654,5 @@ fn perp_frame(d: Vec3) -> (Vec3, Vec3) {
     (right, up)
 }
 
-fn round_corners_mesh(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
-    const ARC_SEGS: usize = 24;
 
-    let n = pts.len();
-    if n < 3 || r <= 1e-6 {
-        return pts.to_vec();
-    }
-
-    let mut out = Vec::with_capacity(n + n * ARC_SEGS);
-    out.push(pts[0]);
-
-    for i in 1..n - 1 {
-        let a = pts[i - 1];
-        let c = pts[i];       // corner point
-        let b = pts[i + 1];
-
-        let in_dx = c[0] - a[0];
-        let in_dy = c[1] - a[1];
-        let in_len = (in_dx * in_dx + in_dy * in_dy).sqrt();
-
-        let out_dx = b[0] - c[0];
-        let out_dy = b[1] - c[1];
-        let out_len = (out_dx * out_dx + out_dy * out_dy).sqrt();
-
-        if in_len < 1e-6 || out_len < 1e-6 {
-            out.push(c);
-            continue;
-        }
-
-        let ni = [in_dx / in_len, in_dy / in_len];
-        let no = [out_dx / out_len, out_dy / out_len];
-
-        let dot = ni[0] * no[0] + ni[1] * no[1];
-        if dot > 0.999 {
-            out.push(c);
-            continue;
-        }
-
-        let rr = r.min(in_len.min(out_len) * 0.45);
-        if rr < 1e-6 {
-            out.push(c);
-            continue;
-        }
-
-        let entry = [c[0] - rr * ni[0], c[1] - rr * ni[1], c[2]];
-        let exit  = [c[0] + rr * no[0], c[1] + rr * no[1], c[2]];
-
-        let cross_z = ni[0] * no[1] - ni[1] * no[0];
-        let (cx, cy) = if cross_z > 0.0 {
-            (entry[0] - ni[1] * rr, entry[1] + ni[0] * rr)
-        } else {
-            (entry[0] + ni[1] * rr, entry[1] - ni[0] * rr)
-        };
-
-        let a_start = (entry[1] - cy).atan2(entry[0] - cx);
-        let a_end   = (exit[1]  - cy).atan2(exit[0]  - cx);
-
-        let mut da = a_end - a_start;
-        if cross_z > 0.0 {
-            if da <= 0.0 { da += 2.0 * std::f32::consts::PI; }
-        } else {
-            if da >= 0.0 { da -= 2.0 * std::f32::consts::PI; }
-        }
-
-        out.push(entry);
-
-        for k in 1..=ARC_SEGS {
-            let t     = k as f32 / ARC_SEGS as f32;
-            let angle = a_start + da * t;
-            out.push([
-                cx + rr * angle.cos(),
-                cy + rr * angle.sin(),
-                c[2],
-            ]);
-        }
-    }
-
-    out.push(*pts.last().unwrap());
-    out
-}
 

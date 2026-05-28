@@ -493,7 +493,6 @@ impl App {
 
     fn rebuild_mesh(&mut self) {
         if let Some(ref p) = self.parsed {
-            let fillet_r = if self.brep_fillet_enabled { self.brep_fillet_radius as f32 } else { 0.0 };
             let (verts, idxs) = if self.brep_preview {
                 build_brep_preview_mesh(
                     &p.segments,
@@ -502,7 +501,6 @@ impl App {
                     &self.section_visible,
                     self.layer_min,
                     self.layer_max,
-                    fillet_r,
                 )
             } else {
                 build_tube_mesh(
@@ -512,7 +510,6 @@ impl App {
                     &self.section_visible,
                     self.layer_min,
                     self.layer_max,
-                    fillet_r,
                 )
             };
             self.mesh = Arc::new((verts, idxs));

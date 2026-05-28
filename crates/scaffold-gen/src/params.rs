@@ -32,9 +32,6 @@ pub struct PShapeScaffoldParams {
     /// Defaults to 0 — toolpaths start flush with the structure boundary.
     pub edge_offset: f32,
 
-    /// Kernel edge/corner fillet radius for exported CAD solids, mm.
-    /// This rounds the swept solid corner without changing the generated path.
-    pub corner_radius: f32,
     /// Centre-line path radius for the two top corners of each U-shape, mm.
     /// 0 = sharp 90° path. Must be ≤ `u_shape_width / 2`.
     #[serde(default)]
@@ -70,6 +67,8 @@ pub struct PShapeScaffoldParams {
 
     /// XY speed for infill extrusion moves, mm/min.  Default: 360.
     pub print_speed: f32,
+
+
     /// XY speed for skirt extrusion lines, mm/min.  Default: 180.
     pub skirt_speed: f32,
     /// Rapid XY speed for non-extrusion travel moves, mm/min.  Default: 720.
@@ -101,14 +100,13 @@ impl Default for PShapeScaffoldParams {
             u_shape_width:     4.0,
             u_shape_length:    18.0,
             edge_offset:       0.0,
-            corner_radius:     0.05,
             line_path_radius:  0.50,  // 0.5 mm — smooth path turns by default
             alternate_layer_rotation: true,
             alternate_path_direction: false,
             fit_to_structure: true,
             extend_leg_ends:  false,
-            skirt_loops: 0,
-            skirt_gap:   2.0,
+            skirt_loops:      0,
+            skirt_gap:        2.0,
             print_speed:          360.0,
             skirt_speed:          180.0,
             travel_speed:         720.0,
@@ -133,7 +131,6 @@ pub enum ScaffoldError {
         u_width: f32, u_length: f32,
         usable_w: f32, usable_l: f32,
     },
-    CornerRadiusTooLarge { radius: f32, max_radius: f32 },
     LinePathRadiusTooLarge { radius: f32, max_radius: f32 },
 }
 
@@ -150,8 +147,6 @@ impl fmt::Display for ScaffoldError {
                 write!(f, "filament_diameter ({diameter} mm) must be ≤ filament_spacing ({spacing} mm)"),
             Self::UOutOfBounds { u_width, u_length, usable_w, usable_l } =>
                 write!(f, "U-shape ({u_width}×{u_length} mm) does not fit usable area ({usable_w}×{usable_l} mm)"),
-            Self::CornerRadiusTooLarge { radius, max_radius } =>
-                write!(f, "corner_radius ({radius} mm) must be ≤ filament_diameter/2 ({max_radius} mm)"),
             Self::LinePathRadiusTooLarge { radius, max_radius } =>
                 write!(f, "line_path_radius ({radius} mm) must be ≤ u_shape_width/2 ({max_radius} mm)"),
         }
@@ -182,13 +177,7 @@ impl PShapeScaffoldParams {
         pos("u_shape_width",     self.u_shape_width)?;
         pos("u_shape_length",    self.u_shape_length)?;
         nonneg("edge_offset",    self.edge_offset)?;
-        nonneg("corner_radius",  self.corner_radius)?;
         nonneg("line_path_radius", self.line_path_radius)?;
-        nonneg("skirt_gap",      self.skirt_gap)?;
-        pos("print_speed",        self.print_speed)?;
-        pos("skirt_speed",        self.skirt_speed)?;
-        pos("travel_speed",       self.travel_speed)?;
-        pos("z_speed",            self.z_speed)?;
         pos("feed_diameter",      self.feed_diameter)?;
         nonneg("extrusion_multiplier", self.extrusion_multiplier)?;
         if self.first_layer_speed <= 0.0 || self.first_layer_speed > 1.0 {
@@ -244,14 +233,6 @@ impl PShapeScaffoldParams {
             return Err(ScaffoldError::LinePathRadiusTooLarge {
                 radius:     self.line_path_radius,
                 max_radius: max_r,
-            });
-        }
-
-        let max_corner_r = self.filament_diameter * 0.5;
-        if self.corner_radius > max_corner_r + 1e-4 {
-            return Err(ScaffoldError::CornerRadiusTooLarge {
-                radius:     self.corner_radius,
-                max_radius: max_corner_r,
             });
         }
 

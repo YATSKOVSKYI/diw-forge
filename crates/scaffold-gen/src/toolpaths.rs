@@ -231,10 +231,7 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         let mut pts = optimal_serpentine_start(p, rotated, z, prev_end);
         if pts.len() < 2 { continue; }
 
-        // Round the centre-line path with circular arcs when requested.  This
-        // is separate from the CAD corner fillet radius, which is applied by
-        // cadcore during B-Rep export.
-        if p.corner_radius <= 1e-6 && p.line_path_radius > 1e-6 {
+        if p.line_path_radius > 1e-6 {
             pts = round_corners(&pts, p.line_path_radius);
         }
 
@@ -763,7 +760,6 @@ mod tests {
             u_shape_width:     2.0,
             u_shape_length:    18.0,
             edge_offset:       0.0,
-            corner_radius:     0.0,
             line_path_radius:  0.0,
             alternate_layer_rotation: true,
             alternate_path_direction: false,
@@ -927,13 +923,6 @@ mod tests {
         let s = compute_layout(&p);
         assert!(s.y_oriented.clean_tile, "y not clean: {:?}", s.y_oriented);
         assert!(s.x_oriented.clean_tile, "x not clean: {:?}", s.x_oriented);
-    }
-
-    #[test]
-    fn corner_radius_too_large_fails() {
-        let mut p = p();
-        p.corner_radius = 5.0;       // > u_shape_width / 2 = 1.0
-        assert!(p.validate().is_err());
     }
 
     #[test]
