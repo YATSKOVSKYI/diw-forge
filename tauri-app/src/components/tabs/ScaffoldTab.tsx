@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle, FileCode2, Scale, Ruler, Activity, Check } from "lucide-react";
+import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle, FileCode2, Scale, Ruler, Activity, Check, ChevronDown } from "lucide-react";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Button }   from "@/components/ui/Button";
@@ -28,6 +28,42 @@ function floorToStep(v: number, step: number) {
 function ceilToStep(v: number, step: number) {
   return Math.ceil((v - 1e-9) / step) * step;
 }
+
+const OrthogonalIcon = ({ className }: { className?: string }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+  >
+    <rect x="2" y="2" width="20" height="20" rx="3.5" strokeWidth="1.5" className="opacity-25" />
+    <line x1="8" y1="2" x2="8" y2="22" strokeWidth="2.2" />
+    <line x1="16" y1="2" x2="16" y2="22" strokeWidth="2.2" />
+    <line x1="2" y1="8" x2="22" y2="8" strokeWidth="2.2" />
+    <line x1="2" y1="16" x2="22" y2="16" strokeWidth="2.2" />
+  </svg>
+);
+
+const DiamondIcon = ({ className }: { className?: string }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+  >
+    <rect x="2" y="2" width="20" height="20" rx="3.5" strokeWidth="1.5" className="opacity-25" />
+    <line x1="2" y1="10" x2="14" y2="22" strokeWidth="2.2" />
+    <line x1="10" y1="2" x2="22" y2="14" strokeWidth="2.2" />
+    <line x1="2" y1="14" x2="14" y2="2" strokeWidth="2.2" />
+    <line x1="10" y1="22" x2="22" y2="10" strokeWidth="2.2" />
+  </svg>
+);
 
 export function ScaffoldTab() {
   const tauriReady  = isTauri();
@@ -60,6 +96,19 @@ export function ScaffoldTab() {
   const [solveResult, setSolveResult] = useState<SolveResult | null>(null);
   const [solveError, setSolveError] = useState<string | null>(null);
 
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setDropdownOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
   const [lockedParams, setLockedParams] = useState<Record<string, boolean>>({
     length: true,
     width: true,
@@ -80,8 +129,16 @@ export function ScaffoldTab() {
     const usableW = Math.max(0.01, next.structure_width - 2 * edgeOffset);
 
     // Restrict spacing so it fits perpendicular to both orientations
-    const maxSpacing = next.alternate_layer_rotation ? Math.min(usableL, usableW) : usableL;
+    let maxSpacing = next.alternate_layer_rotation ? Math.min(usableL, usableW) : usableL;
     const minSpacing = filamentDiameter + 0.01;
+
+    if (next.pattern === "diamond") {
+      const legLen = next.fit_to_structure
+        ? (next.alternate_layer_rotation ? Math.min(usableL, usableW) : usableW) - filamentDiameter
+        : (next.u_shape_length - filamentDiameter);
+      const maxSp = Math.max(0.01, (next.alternate_layer_rotation ? Math.min(usableL, usableW) : usableL) - legLen - filamentDiameter);
+      maxSpacing = Math.min(maxSpacing, maxSp);
+    }
 
     // Determine if we can have a line path radius
     const canHaveLinePath = next.filament_spacing >= minPath * 2;
@@ -467,6 +524,98 @@ export function ScaffoldTab() {
 
   return (
     <>
+      {/* ── Topology ────────────────────────────────────────────────────────── */}
+      <Section title="Topology">
+        <div className="relative" ref={dropdownRef}>
+          <button
+            type="button"
+            onClick={() => setDropdownOpen(!dropdownOpen)}
+            className="flex items-center justify-between w-full px-2.5 py-1.5 text-xs font-medium rounded-lg border border-border/50 bg-secondary/35 hover:bg-secondary/50 hover:border-border transition-all duration-200 shadow-sm"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="p-1 rounded bg-background/50 border border-border/30 text-primary flex items-center justify-center shrink-0">
+                {params.pattern === "orthogonal" ? (
+                  <OrthogonalIcon className="w-3.5 h-3.5" />
+                ) : (
+                  <DiamondIcon className="w-3.5 h-3.5" />
+                )}
+              </span>
+              <span className="text-foreground font-medium text-[11px]">
+                {params.pattern === "orthogonal" ? "Orthogonal Grid" : "Diamond Grid"}
+              </span>
+            </div>
+            <ChevronDown
+              className={cn(
+                "w-3.5 h-3.5 text-muted-foreground transition-transform duration-200 mr-0.5",
+                dropdownOpen && "rotate-180"
+              )}
+            />
+          </button>
+
+          {dropdownOpen && (
+            <div className="absolute left-0 right-0 z-50 mt-1.5 p-1 bg-background/95 backdrop-blur-md border border-border rounded-lg shadow-xl animate-in fade-in slide-in-from-top-1 duration-100 flex flex-col gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  commitScaffold({ pattern: "orthogonal" });
+                  setDropdownOpen(false);
+                }}
+                className={cn(
+                  "flex items-center justify-between w-full p-2 rounded-md transition-colors text-left",
+                  params.pattern === "orthogonal"
+                    ? "bg-primary/10 text-primary"
+                    : "hover:bg-secondary/40 text-foreground"
+                )}
+              >
+                <div className="flex items-center gap-3">
+                  <span className="p-1.5 rounded-md bg-secondary/50 border border-border/40 text-primary shrink-0 flex items-center justify-center">
+                    <OrthogonalIcon className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <div className="text-[11px] font-semibold">Orthogonal Grid</div>
+                    <div className="text-[9px] text-muted-foreground leading-normal mt-0.5">
+                      Standard perpendicular grid crossing at 90°
+                    </div>
+                  </div>
+                </div>
+                {params.pattern === "orthogonal" && (
+                  <Check className="w-3.5 h-3.5 text-primary shrink-0 mr-1" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  commitScaffold({ pattern: "diamond" });
+                  setDropdownOpen(false);
+                }}
+                className={cn(
+                  "flex items-center justify-between w-full p-2 rounded-md transition-colors text-left",
+                  params.pattern === "diamond"
+                    ? "bg-primary/10 text-primary"
+                    : "hover:bg-secondary/40 text-foreground"
+                )}
+              >
+                <div className="flex items-center gap-3">
+                  <span className="p-1.5 rounded-md bg-secondary/50 border border-border/40 text-primary shrink-0 flex items-center justify-center">
+                    <DiamondIcon className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <div className="text-[11px] font-semibold">Diamond Grid</div>
+                    <div className="text-[9px] text-muted-foreground leading-normal mt-0.5">
+                      Inclined meanders crossing at 90° (Paper Model)
+                    </div>
+                  </div>
+                </div>
+                {params.pattern === "diamond" && (
+                  <Check className="w-3.5 h-3.5 text-primary shrink-0 mr-1" />
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+      </Section>
+
       {/* ── Structure ───────────────────────────────────────────────────────── */}
       <Section title="Structure">
         <Slider
