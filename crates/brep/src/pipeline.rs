@@ -163,18 +163,20 @@ pub fn write_brep_step(
 
     for (idx, tp) in capped_tps.iter().enumerate() {
         let points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
-        let requested_line_path_radius = if params.line_path_radius > 0.0 {
-            params.line_path_radius
-        } else {
-            params.fillet_radius
-        };
         let corner_fillet_radius = params.corner_fillet_radius.max(params.solid_fillet_radius);
-        let sweep_path_radius = if requested_line_path_radius > 0.0 {
-            requested_line_path_radius
-        } else if corner_fillet_radius > 0.0 {
+        let sweep_path_radius = if corner_fillet_radius > 0.0 {
             params.radius + corner_fillet_radius
         } else {
-            0.0
+            let requested_line_path_radius = if params.line_path_radius > 0.0 {
+                params.line_path_radius
+            } else {
+                params.fillet_radius
+            };
+            if requested_line_path_radius > 0.0 {
+                requested_line_path_radius
+            } else {
+                0.0
+            }
         };
         let path_segments = cadcore_path_segments(&points, sweep_path_radius, params.radius);
 
@@ -587,6 +589,7 @@ mod tests {
         let toolpaths = crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
         let params = BrepParams {
             radius: scaffold.filament_diameter as f64 * 0.5,
+            corner_fillet_radius: scaffold.corner_radius as f64,
             fillet_radius: 0.0,
             ..BrepParams::default()
         };

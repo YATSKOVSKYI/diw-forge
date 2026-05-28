@@ -9,3 +9,7 @@ members = [
     "tauri-app/src-tauri",
 ]
 resolver = "2"
+
+[patch.crates-io]
+cadcore = { path = "../../../cadcore/crates/cadcore" }
+

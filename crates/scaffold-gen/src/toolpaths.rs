@@ -234,7 +234,7 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         // Round the centre-line path with circular arcs when requested.  This
         // is separate from the CAD corner fillet radius, which is applied by
         // cadcore during B-Rep export.
-        if p.line_path_radius > 1e-6 {
+        if p.corner_radius <= 1e-6 && p.line_path_radius > 1e-6 {
             pts = round_corners(&pts, p.line_path_radius);
         }
 
