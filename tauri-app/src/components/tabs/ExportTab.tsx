@@ -229,7 +229,7 @@ export function ExportTab() {
             unit="mm"
             value={safeCenterlineRadius}
             min={minPathRadius}
-            max={2.0}
+            max={50.0}
             step={0.05}
             digits={2}
             onChange={(v) => setBrep({ centerline_radius: v })}
