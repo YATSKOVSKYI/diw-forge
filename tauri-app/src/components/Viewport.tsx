@@ -102,6 +102,7 @@ export function Viewport() {
   useEffect(() => { localScene.current?.setShowGrid(showGrid);  }, [showGrid]);
   useEffect(() => { localScene.current?.setSubstrate(substrate);}, [substrate]);
   useEffect(() => { localScene.current?.setTheme(theme);        }, [theme]);
+  useEffect(() => { localScene.current?.setScaffold(scaffold);  }, [scaffold]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
   useEffect(() => {
