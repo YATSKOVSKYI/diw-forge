@@ -6,11 +6,9 @@ import {
 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
-import { Slider } from "@/components/ui/Slider";
 import { useApp } from "@/store";
 import {
   sectionVisibilityMask,
-  type BrepCornerMode,
   type BrepExportResult,
   type ExportResult,
   type GcodeExportResult,
@@ -20,40 +18,23 @@ import { cn } from "@/lib/utils";
 
 type MeshFormat = "stl" | "obj" | "step";
 
-const CORNER_MODES: Array<{ mode: BrepCornerMode; label: string; hint: string }> = [
-  {
-    mode: "auto",
-    label: "Auto",
-    hint: "Uses analytic arcs when safe, restores tight bends to a sharp CAD corner",
-  },
-  {
-    mode: "centerline_radius",
-    label: "Path radius",
-    hint: "Rounds the centre line first, then sweeps one continuous tube",
-  },
-  {
-    mode: "edge_chamfer",
-    label: "90deg edge",
-    hint: "Keeps the path corner at 90 degrees and exports a miter-safe solid",
-  },
-];
-
 export function ExportTab() {
   const parsed      = useApp((s) => s.parsed);
   const tube        = useApp((s) => s.tube);
+  const scaffold    = useApp((s) => s.scaffold);
   const showTravel  = useApp((s) => s.showTravel);
   const brepPreview = useApp((s) => s.brepPreview);
   const sectionVis  = useApp((s) => s.sectionVisible);
   const layerMin    = useApp((s) => s.layerMin);
   const layerMax    = useApp((s) => s.layerMax);
   const transform   = useApp((s) => s.transform);
-  const brep        = useApp((s) => s.brepFillet);
-  const setBrep     = useApp((s) => s.setBrepFillet);
 
   const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
-  const minPathRadius = tube.diameter / 2 + 0.01;
-  const safeCenterlineRadius = Math.max(brep.centerline_radius, minPathRadius);
+  const safeLinePathRadius = scaffold.line_path_radius > 0
+    ? Math.max(scaffold.line_path_radius, tube.diameter / 2 + 0.01)
+    : 0.0;
+  const safeCornerFilletRadius = Math.max(0, Math.min(scaffold.corner_radius, tube.diameter / 2));
 
   const disabled = !parsed || busy !== null;
 
@@ -117,10 +98,10 @@ export function ExportTab() {
         fuse_mode:           "per_path" as const,
         fuzzy_tolerance:     0.002,
         use_pipe_shell:      false,
-        corner_mode:         brep.mode,
-        // In centerline mode the radius must be larger than the tube radius,
-        // otherwise the swept torus self-intersects and CAD importers reject it.
-        fillet_radius:       brep.mode === "centerline_radius" ? safeCenterlineRadius : 0.0,
+        line_path_radius:    safeLinePathRadius,
+        corner_fillet_radius: safeCornerFilletRadius,
+        corner_mode:         "auto" as const,
+        fillet_radius:       0.0,
         solid_fillet_radius: 0.0,
       };
       const transformedParsed = applyTransformToParseResult(parsed, transform);
@@ -200,48 +181,6 @@ export function ExportTab() {
 
       {/* ── CAD B-Rep STEP ──────────────────────────────────────────────── */}
       <Section title="CAD B-Rep · STEP">
-        <div className="space-y-2">
-          <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
-            Corner handling
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {CORNER_MODES.map((item) => (
-              <Button
-                key={item.mode}
-                size="sm"
-                variant={brep.mode === item.mode ? "primary" : "outline"}
-                disabled={disabled}
-                onClick={() => setBrep({ mode: item.mode })}
-                title={item.hint}
-              >
-                {item.label}
-              </Button>
-            ))}
-          </div>
-          <p className="text-[11px] text-muted-foreground">
-            {CORNER_MODES.find((item) => item.mode === brep.mode)?.hint}
-          </p>
-        </div>
-
-        {brep.mode === "centerline_radius" && (
-          <Slider
-            label="Centre-line radius"
-            unit="mm"
-            value={safeCenterlineRadius}
-            min={minPathRadius}
-            max={50.0}
-            step={0.05}
-            digits={2}
-            onChange={(v) => setBrep({ centerline_radius: v })}
-          />
-        )}
-
-        {brep.mode === "centerline_radius" && brep.centerline_radius < minPathRadius && (
-          <p className="text-[11px] text-warning">
-            Radius is clamped to {minPathRadius.toFixed(2)} mm so the swept tube cannot self-intersect.
-          </p>
-        )}
-
         <Button
           size="lg"
           variant="primary"

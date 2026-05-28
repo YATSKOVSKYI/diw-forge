@@ -34,6 +34,7 @@ export interface PShapeScaffoldParams {
   u_shape_length:    number;
   edge_offset:       number;
   corner_radius:     number;
+  line_path_radius:  number;
   alternate_layer_rotation: boolean;
   alternate_path_direction: boolean;
   fit_to_structure: boolean;
@@ -60,7 +61,8 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   u_shape_width:     4.0,
   u_shape_length:    18.0,
   edge_offset:       0.0,
-  corner_radius:     0.50,
+  corner_radius:     0.05,
+  line_path_radius:  0.50,
   alternate_layer_rotation: true,
   alternate_path_direction: false,
   fit_to_structure: true,
@@ -217,6 +219,8 @@ export interface BrepParams {
   fuse_mode:           "per_path" | "per_layer" | "whole_model";
   fuzzy_tolerance:     number;
   use_pipe_shell:      boolean;
+  line_path_radius:    number;
+  corner_fillet_radius: number;
   fillet_radius:       number;
   solid_fillet_radius: number;
   corner_mode:         BrepCornerMode;
@@ -234,18 +238,6 @@ export interface BrepExportResult {
 }
 
 export type BrepCornerMode = "auto" | "centerline_radius" | "edge_chamfer";
-
-export const DEFAULT_BREP_FILLET: BrepFilletState = {
-  mode: "auto",
-  centerline_radius: 1.0,
-};
-
-export interface BrepFilletState {
-  /** How cadcore should handle 90-degree path corners in STEP export. */
-  mode: BrepCornerMode;
-  /** Centre-line bend radius. Must be larger than the swept tube radius. */
-  centerline_radius: number;
-}
 
 // Surface texture types for the procedural normal-map generator.
 export type MaterialTexture =

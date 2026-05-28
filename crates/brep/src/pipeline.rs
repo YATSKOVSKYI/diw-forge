@@ -88,6 +88,12 @@ pub struct BrepParams {
     /// [legacy] OCCT MakePipeShell mode — ignored.
     pub use_pipe_shell: bool,
     /// When > 0.0, round sharp centre-line corners before sweeping.
+    #[serde(default)]
+    pub line_path_radius: f64,
+    /// Kernel corner/edge fillet radius for sharp sweep corners.
+    #[serde(default)]
+    pub corner_fillet_radius: f64,
+    /// [legacy] When > 0.0, round sharp centre-line corners before sweeping.
     pub fillet_radius: f64,
     /// [legacy] Post-fuse solid fillet — ignored (no fuse step in cadcore).
     pub solid_fillet_radius: f64,
@@ -106,6 +112,8 @@ impl Default for BrepParams {
             fuse_mode: BrepFuseMode::PerPath,
             fuzzy_tolerance: 0.002,
             use_pipe_shell: false,
+            line_path_radius: 0.0,
+            corner_fillet_radius: 0.0,
             fillet_radius: 0.0,
             solid_fillet_radius: 0.0,
             corner_mode: BrepCornerMode::Auto,
@@ -155,15 +163,17 @@ pub fn write_brep_step(
 
     for (idx, tp) in capped_tps.iter().enumerate() {
         let points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
-        let path_segments = cadcore_path_segments(
-            &points,
-            params.fillet_radius,
-            params.radius,
-            params.corner_mode,
-        );
+        let line_path_radius = if params.line_path_radius > 0.0 {
+            params.line_path_radius
+        } else {
+            params.fillet_radius
+        };
+        let corner_fillet_radius = params.corner_fillet_radius.max(params.solid_fillet_radius);
+        let path_segments = cadcore_path_segments(&points, line_path_radius, params.radius);
 
         let opts = SweepOptions {
-            fillet_corners: false,
+            fillet_corners: line_path_radius <= 1.0e-9 && corner_fillet_radius > 1.0e-9,
+            corner_fillet_radius,
             name: Some(format!("path_{idx}")),
         };
 
@@ -228,9 +238,8 @@ fn cap_toolpaths<'a>(tps: &'a [Toolpath], max: usize) -> Vec<&'a Toolpath> {
 
 fn cadcore_path_segments(
     points: &[Point3],
-    corner_radius: f64,
+    line_path_radius: f64,
     profile_radius: f64,
-    corner_mode: BrepCornerMode,
 ) -> Vec<SweepPathSegment> {
     let sampled = analytic_path_from_polyline_samples(points, PathApproxOptions::default());
     let sampled_has_arcs = sampled
@@ -240,38 +249,20 @@ fn cadcore_path_segments(
         .iter()
         .all(|segment| arc_radius(segment).map_or(true, |r| r > profile_radius));
 
-    match corner_mode {
-        BrepCornerMode::CenterlineRadius => {
-            if corner_radius > 0.0 {
-                return safe_centerline_radius_path(points, corner_radius, profile_radius)
-                    .unwrap_or_else(|| {
-                        sharp_path_from_polyline_samples(points, PathApproxOptions::default())
-                    });
-            }
-        }
-        BrepCornerMode::EdgeChamfer => {
-            return sharp_path_from_polyline_samples(points, PathApproxOptions::default());
-        }
-        BrepCornerMode::Auto => {
-            if sampled_has_arcs && sampled_arcs_are_valid {
-                return sampled;
-            }
-            if corner_radius > 0.0 {
-                return safe_centerline_radius_path(points, corner_radius, profile_radius)
-                    .unwrap_or_else(|| {
-                        sharp_path_from_polyline_samples(points, PathApproxOptions::default())
-                    });
-            }
-            if sampled_has_arcs {
-                eprintln!(
-                    "[brep] sampled arc radius is <= profile radius; rebuilding a safe centre-line radius to avoid invalid self-intersecting torus"
-                );
-                return safe_centerline_radius_path(points, profile_radius * 1.01, profile_radius)
-                    .unwrap_or_else(|| {
-                        sharp_path_from_polyline_samples(points, PathApproxOptions::default())
-                    });
-            }
-        }
+    if line_path_radius > 0.0 {
+        return safe_centerline_radius_path(points, line_path_radius, profile_radius)
+            .unwrap_or_else(|| {
+                sharp_path_from_polyline_samples(points, PathApproxOptions::default())
+            });
+    }
+    if sampled_has_arcs && sampled_arcs_are_valid {
+        return sampled;
+    }
+    if sampled_has_arcs {
+        eprintln!(
+            "[brep] sampled arc radius is <= profile radius; restoring sharp corner so kernel corner fillet can be applied safely"
+        );
+        return sharp_path_from_polyline_samples(points, PathApproxOptions::default());
     }
 
     line_path_segments(points)
@@ -438,23 +429,15 @@ mod tests {
     }
 
     #[test]
-    fn edge_chamfer_mode_keeps_sampled_corner_sharp() {
-        let mut points = vec![[1.0, -2.0, 0.0], [1.0, 0.0, 0.0]];
-        for k in 1..=24 {
-            let a = std::f64::consts::FRAC_PI_2 * k as f64 / 24.0;
-            points.push([a.cos(), a.sin(), 0.0]);
-        }
-        points.push([-2.0, 1.0, 0.0]);
-
+    fn corner_fillet_radius_adds_kernel_corner_blend() {
         let toolpaths = vec![Toolpath {
             layer: 0,
             feature: SectionType::Infill,
-            points,
+            points: vec![[-5.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
         }];
         let params = BrepParams {
             radius: 0.2,
-            fillet_radius: 0.0,
-            corner_mode: BrepCornerMode::EdgeChamfer,
+            corner_fillet_radius: 0.1,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);
@@ -464,11 +447,7 @@ mod tests {
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
-        assert!(
-            step.contains("ELLIPSE"),
-            "edge mode should use a miter boundary"
-        );
-        assert!(!step.contains("TOROIDAL_SURFACE"));
+        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
         assert!(!step.contains("SPHERICAL_SURFACE"));
     }
 
@@ -497,7 +476,7 @@ mod tests {
         write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
+        assert!(!step.contains("TOROIDAL_SURFACE"));
         assert!(!step.contains("SPHERICAL_SURFACE"));
     }
 
@@ -539,8 +518,7 @@ mod tests {
         }];
         let params = BrepParams {
             radius: 0.2,
-            fillet_radius: 1.0,
-            corner_mode: BrepCornerMode::CenterlineRadius,
+            line_path_radius: 1.0,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);
@@ -558,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn centerline_radius_mode_rebuilds_sampled_corner_from_sharp_path() {
+    fn line_path_radius_rebuilds_sampled_corner_from_sharp_path() {
         let mut points = vec![[0.15, -1.0, 0.0], [0.15, 0.0, 0.0]];
         for k in 1..=24 {
             let a = std::f64::consts::FRAC_PI_2 * k as f64 / 24.0;
@@ -573,8 +551,7 @@ mod tests {
         }];
         let params = BrepParams {
             radius: 0.2,
-            fillet_radius: 0.8,
-            corner_mode: BrepCornerMode::CenterlineRadius,
+            line_path_radius: 0.8,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);

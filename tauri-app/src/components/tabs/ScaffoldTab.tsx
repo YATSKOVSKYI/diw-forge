@@ -22,6 +22,8 @@ export function ScaffoldTab() {
 
   const [layout, setLayout] = useState<LayoutSummary | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const minLinePathRadius = params.filament_diameter / 2 + 0.01;
+  const maxCornerRadius = Math.max(0, params.filament_diameter / 2);
 
   // Live layout preview — debounced to avoid IPC spam while dragging
   useEffect(() => {
@@ -129,9 +131,23 @@ export function ScaffoldTab() {
         <Slider
           label="Corner radius" unit="mm"
           value={params.corner_radius}
-          min={0} max={5} step={0.05} digits={2}
-          onChange={(v) => setScaffold({ corner_radius: Math.max(0, v) })}
+          min={0} max={maxCornerRadius} step={0.01} digits={2}
+          onChange={(v) => setScaffold({ corner_radius: Math.max(0, Math.min(v, maxCornerRadius)) })}
         />
+        <Switch
+          label="Line path radius"
+          hint="Rounds the centre line before the filament is swept"
+          checked={params.line_path_radius > 0}
+          onChange={(v) => setScaffold({ line_path_radius: v ? Math.max(params.line_path_radius, minLinePathRadius) : 0 })}
+        />
+        {params.line_path_radius > 0 && (
+          <Slider
+            label="Path radius" unit="mm"
+            value={Math.max(params.line_path_radius, minLinePathRadius)}
+            min={minLinePathRadius} max={50} step={0.05} digits={2}
+            onChange={(v) => setScaffold({ line_path_radius: Math.max(v, minLinePathRadius) })}
+          />
+        )}
       </Section>
 
       {/* ── Leg length ──────────────────────────────────────────────────────── */}
