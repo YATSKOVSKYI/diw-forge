@@ -1120,6 +1120,44 @@ export function ScaffoldTab() {
         />
       </Section>
 
+      {/* ── Simulation preparation ───────────────────────────────────────────── */}
+      <Section title="Simulation preparation">
+        <Switch
+          label="Trim terminals"
+          hint="Cut sacrificial outer serpentine segments"
+          checked={params.trim_enabled}
+          onChange={(v) => commitScaffold({ trim_enabled: v })}
+        />
+        {params.trim_enabled && (
+          <Slider
+            label="Trimming offset" unit="mm"
+            value={params.trim_offset}
+            min={0.01} max={5.0} step={0.01} digits={2}
+            onChange={(v) => commitScaffold({ trim_offset: v })}
+          />
+        )}
+        <Switch
+          label="Add silver electrodes"
+          hint="Attach silver plate contact boundaries"
+          checked={params.electrodes_enabled}
+          onChange={(v) => commitScaffold({ electrodes_enabled: v })}
+        />
+        {params.electrodes_enabled && (
+          <Slider
+            label="Electrode thickness" unit="mm"
+            value={params.electrode_thickness}
+            min={0.05} max={5.0} step={0.05} digits={2}
+            onChange={(v) => commitScaffold({ electrode_thickness: v })}
+          />
+        )}
+        <Switch
+          label="Fuse layers"
+          hint="Fuse overlapping filaments into a single continuous solid body"
+          checked={params.fuse_layers}
+          onChange={(v) => commitScaffold({ fuse_layers: v })}
+        />
+      </Section>
+
       {/* ── Print settings ──────────────────────────────────────────────────── */}
       <Section title="Print settings">
         <Slider

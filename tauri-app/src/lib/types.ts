@@ -52,6 +52,12 @@ export interface PShapeScaffoldParams {
   first_layer_speed:    number;   // 0.1–1.0 multiplier
   extrusion_multiplier: number;
   feed_diameter:        number;   // mm (syringe inner ø or filament ø)
+  // ── Trimming & Electrodes ────────────────────────────────────────────────
+  trim_enabled:         boolean;
+  trim_offset:          number;
+  electrodes_enabled:   boolean;
+  electrode_thickness:  number;
+  fuse_layers:          boolean;
 }
 
 export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
@@ -82,6 +88,11 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   first_layer_speed:    0.5,
   extrusion_multiplier: 1.0,
   feed_diameter:        1.75,
+  trim_enabled:         false,
+  trim_offset:          0.2,
+  electrodes_enabled:   false,
+  electrode_thickness:  0.5,
+  fuse_layers:          false,
 };
 
 export interface OrientationLayout {
