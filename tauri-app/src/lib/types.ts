@@ -173,7 +173,7 @@ export const SECTION_COLOR: Record<SectionType, string> = {
 
 export type Tab =
   | "file" | "material" | "render" | "model" | "layers"
-  | "export" | "scaffold" | "substrate" | "simulate";
+  | "export" | "scaffold" | "substrate" | "simulate" | "fem";
 
 /** A saved material configuration — either a built-in preset or a user creation. */
 export interface MaterialPreset {

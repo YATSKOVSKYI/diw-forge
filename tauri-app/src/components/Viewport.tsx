@@ -36,6 +36,7 @@ export function Viewport() {
   // ── Local state: mesh build progress (two transitions per build, no RAF cost)
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
 
+  const tab        = useApp((s) => s.tab);
   const parsed     = useApp((s) => s.parsed);
   const tube       = useApp((s) => s.tube);
   const scaffold   = useApp((s) => s.scaffold);
@@ -102,7 +103,14 @@ export function Viewport() {
   useEffect(() => { localScene.current?.setShowGrid(showGrid);  }, [showGrid]);
   useEffect(() => { localScene.current?.setSubstrate(substrate);}, [substrate]);
   useEffect(() => { localScene.current?.setTheme(theme);        }, [theme]);
-  useEffect(() => { localScene.current?.setScaffold(scaffold);  }, [scaffold]);
+  useEffect(() => {
+    if (!localScene.current) return;
+    const modifiedScaffold = {
+      ...scaffold,
+      electrodes_enabled: tab === "fem" && scaffold.electrodes_enabled,
+    };
+    localScene.current.setScaffold(modifiedScaffold);
+  }, [scaffold, tab]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
   useEffect(() => {
@@ -129,7 +137,7 @@ export function Viewport() {
           sectionVisible: sectionVisibilityMask(secVis),
           layerMin,
           layerMax,
-          trimEnabled: scaffold.trim_enabled,
+          trimEnabled: tab === "fem" && scaffold.trim_enabled,
           trimOffset: scaffold.trim_offset,
           structureWidth: scaffold.structure_width,
         });
@@ -152,7 +160,7 @@ export function Viewport() {
       clearTimeout(timer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, scaffold.trim_enabled, scaffold.trim_offset, scaffold.structure_width]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, scaffold.trim_enabled, scaffold.trim_offset, scaffold.structure_width, tab]);
 
   const getTimeToDistance = useCallback((t: number): number => {
     const segments = simSegmentsRef.current;

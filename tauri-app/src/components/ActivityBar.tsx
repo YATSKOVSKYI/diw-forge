@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import {
   FileText, Palette, SunMedium, Boxes, Layers3, Upload,
-  Wrench, GlassWater, PlayCircle, Sun, Moon,
+  Wrench, GlassWater, PlayCircle, Sun, Moon, Cpu,
 } from "lucide-react";
 import { type Tab } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -23,7 +23,8 @@ const TABS: TabDef[] = [
   { key: "export",    label: "Export",    Icon: Upload,      tip: "STL · OBJ · STEP · B-Rep" },
   { key: "scaffold",  label: "Build",     Icon: Wrench,      tip: "Scaffold generator" },
   { key: "substrate", label: "Substrate", Icon: GlassWater,  tip: "Glass print plate" },
-  { key: "simulate",  label: "Simulate",  Icon: PlayCircle,  tip: "Print simulation" },
+  { key: "simulate",  label: "Simulate",  Icon: PlayCircle,  tip: "DIW print simulation" },
+  { key: "fem",       label: "FEM",       Icon: Cpu,         tip: "FEM simulation preparation" },
 ];
 
 export function ActivityBar() {

@@ -10,11 +10,12 @@ import { LayersTab }   from "@/components/tabs/LayersTab";
 import { ExportTab }   from "@/components/tabs/ExportTab";
 import { ScaffoldTab } from "@/components/tabs/ScaffoldTab";
 import { SimulateTab } from "@/components/tabs/SimulateTab";
+import { FemTab }      from "@/components/tabs/FemTab";
 import { MaterialBall } from "@/components/ui/MaterialBall";
 import { PRESET_COLORS } from "@/lib/materialBallRenderer";
 
 const TITLES: Record<Tab, { title: string; sub: string }> = {
-  file:      { title: "File",      sub: "Open and inspect files" },
+  file:      { title: "File",      sub: "Open and inspect G-code" },
   material:  { title: "Material",  sub: "Presets · fine-tune · save" },
   render:    { title: "Render",    sub: "Environment · shadows · tube mesh · display" },
   model:     { title: "Model",     sub: "Transform · orient · place" },
@@ -22,7 +23,8 @@ const TITLES: Record<Tab, { title: string; sub: string }> = {
   export:    { title: "Export",    sub: "Triangle mesh · CAD B-Rep · G-code" },
   scaffold:  { title: "Scaffold",  sub: "Parametric U-shape lattice" },
   substrate: { title: "Substrate", sub: "Glass print plate" },
-  simulate:  { title: "Simulate",  sub: "Animated print path replay" },
+  simulate:  { title: "Simulate",  sub: "DIW print simulation" },
+  fem:       { title: "FEM prep",  sub: "Simulation-ready B-Rep cap sweep" },
 };
 
 // ── Spring presets ──────────────────────────────────────────────────────────
@@ -108,6 +110,7 @@ function TabContent({ tab }: { tab: Tab }) {
     case "scaffold":  return <ScaffoldTab />;
     case "substrate": return <SubstrateTab />;
     case "simulate":  return <SimulateTab />;
+    case "fem":       return <FemTab />;
   }
 }
 
