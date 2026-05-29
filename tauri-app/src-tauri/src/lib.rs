@@ -4,6 +4,7 @@
 //! via `#[tauri::command]` thin wrappers in `commands.rs`.
 
 mod commands;
+mod fem_prep;
 
 #[cfg(target_os = "windows")]
 fn prefer_high_performance_gpu() {

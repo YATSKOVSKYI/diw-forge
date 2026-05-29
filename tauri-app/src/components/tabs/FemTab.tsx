@@ -31,7 +31,17 @@ export function FemTab() {
               label="Trim filaments"
               hint="Apply plane clipping to the printed filaments"
               checked={scaffold.trim_applied}
-              onChange={(v) => setScaffold({ trim_applied: v })}
+              onChange={(v) => {
+                // When the user first turns the cut on with a zero offset,
+                // auto-bump to ~1.5 × filament diameter so the visible mesh
+                // (and the export) actually shows a flat terminal — the
+                // alternative is a silent no-op that looks like a bug.
+                const patch: Partial<typeof scaffold> = { trim_applied: v };
+                if (v && scaffold.trim_offset <= 1e-4) {
+                  patch.trim_offset = Math.max(0.5, scaffold.filament_diameter * 1.5);
+                }
+                setScaffold(patch);
+              }}
             />
             <div className="space-y-2.5 pt-0.5">
               <span className="text-[11px] text-muted-foreground leading-none">Trimming side</span>
