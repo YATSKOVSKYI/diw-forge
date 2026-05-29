@@ -244,7 +244,7 @@ fn apply_trim(
         structure_width, structure_length, arc_radius,
     );
     let before = segments.len();
-    let report = trim_segments(&segments, planes);
+    let report = trim_segments(&segments, planes, filament_radius);
 
     println!(
         "[{tag}] trim ON  offset={trim_offset:.3} side={side:?} fuse_layers={fuse_layers} \
