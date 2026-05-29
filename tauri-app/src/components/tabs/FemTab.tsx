@@ -32,13 +32,15 @@ export function FemTab() {
               hint="Apply plane clipping to the printed filaments"
               checked={scaffold.trim_applied}
               onChange={(v) => {
-                // When the user first turns the cut on with a zero offset,
-                // auto-bump to ~1.5 × filament diameter so the visible mesh
-                // (and the export) actually shows a flat terminal — the
-                // alternative is a silent no-op that looks like a bug.
+                // When the user turns the cut on with a zero offset, auto-bump
+                // to line_path_radius (≈ 0.5 mm default) which removes the
+                // entire U-turn arc and produces a clean flat face.
+                // The trim is now anchored to structure dimensions so offset 0
+                // already cuts at the structural face; a small positive value
+                // trims slightly inward (removes the arc).
                 const patch: Partial<typeof scaffold> = { trim_applied: v };
                 if (v && scaffold.trim_offset <= 1e-4) {
-                  patch.trim_offset = Math.max(0.5, scaffold.filament_diameter * 1.5);
+                  patch.trim_offset = Math.max(0.5, scaffold.line_path_radius ?? 0.5);
                 }
                 setScaffold(patch);
               }}

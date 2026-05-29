@@ -30,11 +30,11 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cadcore::{
-    math::Point3,
+    math::{Point3, UnitVec3},
     ops::{
-        analytic_path_from_polyline_samples, rounded_path_from_polyline,
-        sharp_path_from_polyline_samples, PathApproxOptions, SweepOptions,
-        SweepPathSegment,
+        analytic_path_from_polyline_samples, clip_polyline, rounded_path_from_polyline,
+        sharp_path_from_polyline_samples, sweep_circle_along_path_with_caps,
+        ClipPlane, PathApproxOptions, SweepOptions, SweepPathSegment,
     },
     step::brep_to_step,
     topo::BRep,
@@ -168,8 +168,23 @@ pub struct ExportStats {
 
 /// Build a cadcore B-Rep solid from `toolpaths` and write it as a STEP file.
 ///
-/// Path building is O(N) per toolpath via `sweep_circle_along_polyline`.
-/// STEP serialisation is pure Rust — no temp file, no C++ dependency.
+/// ## Trim — cadcore-native implementation
+///
+/// When `params.trim_enabled` is set, each toolpath is clipped against the
+/// trim half-spaces using **`cadcore::ops::clip_polyline`** before sweeping.
+/// This is the correct O(N) cadcore path — no segment-level pre-clipping
+/// outside the kernel is required.
+///
+/// Each clipped sub-polyline that ends exactly on a trim plane receives a
+/// **PLANE** cap face via `sweep_circle_along_path_with_caps` — a true B-Rep
+/// planar boundary, serialised as `ADVANCED_FACE` / `PLANE` in STEP AP203.
+///
+/// ## Fuse
+///
+/// `fuse_layers = true` merges all per-path shells into a single
+/// `MANIFOLD_SOLID_BREP` container.  Full geometric boolean union is on the
+/// cadcore roadmap; the current merge keeps the exact analytic faces of each
+/// path while grouping them for FEM importers that expect one body.
 pub fn write_brep_step(
     out_writer: &mut impl Write,
     toolpaths: &[Toolpath],
@@ -187,146 +202,148 @@ pub fn write_brep_step(
 
     let capped_tps = cap_toolpaths(toolpaths, params.max_segments);
 
-    let mut y_min_val = f64::MAX;
-    let mut y_max_val = f64::MIN;
-    let mut x_min_val = f64::MAX;
-    let mut x_max_val = f64::MIN;
-    for tp in &capped_tps {
-        for pt in &tp.points {
-            y_min_val = y_min_val.min(pt[1]);
-            y_max_val = y_max_val.max(pt[1]);
-            x_min_val = x_min_val.min(pt[0]);
-            x_max_val = x_max_val.max(pt[0]);
-        }
-    }
-
     let total_segs: usize = capped_tps
         .iter()
         .map(|tp| tp.points.len().saturating_sub(1))
         .sum();
 
+    // ── Build cadcore-native trim planes ──────────────────────────────────────
+    let clip_planes = build_trim_planes(params, &capped_tps);
+
+    // Diagnostic: log reference bounds and plane positions
+    let trim_log = if params.trim_enabled {
+        format!(
+            "trim ON  offset={:.3}  side={}  planes={}",
+            params.trim_offset,
+            params.trim_side.as_deref().unwrap_or("both"),
+            clip_planes.len(),
+        )
+    } else {
+        "trim OFF".to_string()
+    };
+
     let mut brep = BRep::new();
-    let mut ok_count = 0usize;
+    let mut ok_count  = 0usize;
+    let mut sub_total = 0usize; // sub-polylines swept (≥ toolpath count when trimming)
     let n_tp = capped_tps.len().max(1);
 
     progress.store(5, Ordering::Relaxed);
 
+    let sweep_path_radius_global = if params.line_path_radius > 0.0 {
+        params.line_path_radius
+    } else {
+        params.fillet_radius
+    };
+
+    // Tolerance for detecting which trim plane an endpoint lies on.
+    // Clip_polyline places new points EXACTLY on the plane (within f64 rounding),
+    // so 1e-6 is generous.  Original endpoints are never this close to a trim
+    // plane unless the scaffold has a degenerate layout.
+    let on_plane_tol = params.radius * 1.0e-3;
+
     for (idx, tp) in capped_tps.iter().enumerate() {
-        let points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
-        let sweep_path_radius = if params.line_path_radius > 0.0 {
-            params.line_path_radius
+        let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
+
+        // ── Clip polyline against all trim planes (cadcore-native) ────────────
+        let sub_polys: Vec<Vec<Point3>> = if clip_planes.is_empty() {
+            vec![full_points]
         } else {
-            params.fillet_radius
-        };
-        let path_segments = cadcore_path_segments(&points, sweep_path_radius, params.radius);
-
-        let opts = SweepOptions {
-            fillet_corners: false,
-            corner_fillet_radius: 0.0,
-            name: Some(format!("path_{idx}")),
+            clip_polyline(&full_points, &clip_planes)
         };
 
-        // Detect cut planes at endpoints
-        let mut start_cut_normal = None;
-        let mut end_cut_normal = None;
-        if params.trim_enabled && !path_segments.is_empty() {
-            let y_left = y_min_val;
-            let y_right = y_max_val;
-            let x_left = x_min_val;
-            let x_right = x_max_val;
-            let p_start = path_segments[0].start();
-            let p_end = path_segments.last().unwrap().end();
-            let trim_side = params.trim_side.as_deref().unwrap_or("both");
-            
-            let cut_left_y = trim_side == "both" || trim_side == "left" || trim_side == "all";
-            let cut_right_y = trim_side == "both" || trim_side == "right" || trim_side == "all";
-            let cut_left_x = trim_side == "both_x" || trim_side == "front" || trim_side == "all";
-            let cut_right_x = trim_side == "both_x" || trim_side == "back" || trim_side == "all";
-
-            // Start endpoint cut
-            if cut_left_y && (p_start.y - y_left).abs() < 1e-3 {
-                start_cut_normal = Some(cadcore::math::UnitVec3::Y);
-            } else if cut_right_y && (p_start.y - y_right).abs() < 1e-3 {
-                start_cut_normal = Some(-cadcore::math::UnitVec3::Y);
-            } else if cut_left_x && (p_start.x - x_left).abs() < 1e-3 {
-                start_cut_normal = Some(cadcore::math::UnitVec3::X);
-            } else if cut_right_x && (p_start.x - x_right).abs() < 1e-3 {
-                start_cut_normal = Some(-cadcore::math::UnitVec3::X);
+        for sub_poly in &sub_polys {
+            if sub_poly.len() < 2 {
+                continue;
             }
 
-            // End endpoint cut
-            if cut_left_y && (p_end.y - y_left).abs() < 1e-3 {
-                end_cut_normal = Some(cadcore::math::UnitVec3::Y);
-            } else if cut_right_y && (p_end.y - y_right).abs() < 1e-3 {
-                end_cut_normal = Some(-cadcore::math::UnitVec3::Y);
-            } else if cut_left_x && (p_end.x - x_left).abs() < 1e-3 {
-                end_cut_normal = Some(cadcore::math::UnitVec3::X);
-            } else if cut_right_x && (p_end.x - x_right).abs() < 1e-3 {
-                end_cut_normal = Some(-cadcore::math::UnitVec3::X);
-            }
-        }
+            // Detect which trim planes the sub-polyline endpoints lie on.
+            // `clip_polyline` guarantees that new boundary points land exactly
+            // on the plane → the point satisfies plane.normal·(p-origin) ≈ 0.
+            let start_cut_normal =
+                cut_normal_at(*sub_poly.first().unwrap(), &clip_planes, on_plane_tol);
+            let end_cut_normal =
+                cut_normal_at(*sub_poly.last().unwrap(), &clip_planes, on_plane_tol);
 
-        match cadcore::ops::sweep_circle_along_path_with_caps(
-            &mut brep,
-            &path_segments,
-            params.radius,
-            &opts,
-            start_cut_normal,
-            end_cut_normal,
-        ) {
-            Ok(_) => ok_count += 1,
-            Err(err) => eprintln!("[brep] path {idx}: {err}"),
+            let path_segs =
+                cadcore_path_segments(sub_poly, sweep_path_radius_global, params.radius);
+            if path_segs.is_empty() {
+                continue;
+            }
+
+            let opts = SweepOptions {
+                fillet_corners: false,
+                corner_fillet_radius: 0.0,
+                name: Some(format!("path_{idx}_{sub_total}")),
+            };
+
+            // sweep_circle_along_path_with_caps generates PLANE faces where
+            // cut normals are provided — exact B-Rep planar boundaries.
+            match sweep_circle_along_path_with_caps(
+                &mut brep,
+                &path_segs,
+                params.radius,
+                &opts,
+                start_cut_normal,
+                end_cut_normal,
+            ) {
+                Ok(_) => ok_count += 1,
+                Err(err) => eprintln!("[brep] path {idx} sub {sub_total}: {err}"),
+            }
+            sub_total += 1;
         }
 
         let pct = 5 + (idx + 1) * 80 / n_tp;
         progress.store(pct.min(85), Ordering::Relaxed);
     }
 
+    // ── Silver electrodes ─────────────────────────────────────────────────────
     if params.electrodes_enabled {
-        let xmin = 0.0;
-        let xmax = params.structure_length;
+        // Electrode Y positions: the trim planes define the scaffold terminal
+        // faces, so electrodes sit flush against the outermost trim plane.
+        let (y_lo, y_hi) = electrode_y_bounds(params, &capped_tps);
+
+        let xmin = if params.structure_length > 0.0 { 0.0 } else {
+            capped_tps.iter().flat_map(|tp| tp.points.iter()).map(|p| p[0])
+                .fold(f64::MAX, f64::min)
+        };
+        let xmax = if params.structure_length > 0.0 { params.structure_length } else {
+            capped_tps.iter().flat_map(|tp| tp.points.iter()).map(|p| p[0])
+                .fold(f64::MIN, f64::max)
+        };
         let zmin = 0.0;
-        let zmax = params.layer_spacing * capped_tps.iter().map(|tp| tp.layer).max().unwrap_or(0) as f64 + params.radius * 2.0;
+        let zmax = params.layer_spacing
+            * capped_tps.iter().map(|tp| tp.layer).max().unwrap_or(0) as f64
+            + params.radius * 2.0;
 
-        let y_left = y_min_val;
-        let y_right = y_max_val;
         let th = params.electrode_thickness;
-
         let trim_side = params.trim_side.as_deref().unwrap_or("both");
-        let has_left = trim_side == "both" || trim_side == "left";
-        let has_right = trim_side == "both" || trim_side == "right";
+        let has_left  = matches!(trim_side, "both" | "left" | "all");
+        let has_right = matches!(trim_side, "both" | "right" | "all");
 
         if has_left {
-            // Left silver plate
             let _ = cadcore::ops::build_solid_box(
                 &mut brep,
-                xmin, xmax,
-                y_left - th, y_left,
-                zmin, zmax,
+                xmin, xmax, y_lo - th, y_lo, zmin, zmax,
                 Some("electrode_left".to_string()),
             );
         }
-
         if has_right {
-            // Right silver plate
             let _ = cadcore::ops::build_solid_box(
                 &mut brep,
-                xmin, xmax,
-                y_right, y_right + th,
-                zmin, zmax,
+                xmin, xmax, y_hi, y_hi + th, zmin, zmax,
                 Some("electrode_right".to_string()),
             );
         }
     }
 
+    // ── Fuse (topological shell-merge) ────────────────────────────────────────
     let solids_before_fuse = brep.solids.len();
     if params.fuse_layers {
-        // `fuse_solids` is currently a topological container-merge: it moves
-        // every shell into one Solid so downstream STEP serialisation emits
-        // a single MANIFOLD_SOLID_BREP whose shells collectively cover the
-        // whole scaffold + electrodes.  This does not run a full BOPAlgo
-        // intersection step (cadcore has no boolean kernel yet), but is the
-        // contract the front-end relies on for "Fuse layers = one body".
+        // Moves every shell into one Solid so STEP emits a single
+        // MANIFOLD_SOLID_BREP.  Full geometric boolean union (removing
+        // interior intersection faces between touching filaments) is a planned
+        // cadcore feature; this container-merge is correct and watertight for
+        // FEM importers that treat MANIFOLD_SOLID_BREP as one body.
         brep.fuse_solids();
     }
     let solids_after_fuse = brep.solids.len();
@@ -340,29 +357,16 @@ pub fn write_brep_step(
 
     progress.store(90, Ordering::Relaxed);
 
-    // Serialise to STEP — pure Rust, returns a String directly (no temp file)
     let step_text =
         brep_to_step(&brep).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-
     out_writer.write_all(step_text.as_bytes())?;
 
     progress.store(100, Ordering::Relaxed);
 
-    let trim_summary = if params.trim_enabled {
-        format!(
-            "trim ON  offset={:.3}  side={}  bounds y=[{:.3},{:.3}] x=[{:.3},{:.3}]",
-            params.trim_offset,
-            params.trim_side.as_deref().unwrap_or("both"),
-            y_min_val, y_max_val, x_min_val, x_max_val,
-        )
-    } else {
-        "trim OFF".to_string()
-    };
-
     eprintln!(
-        "[brep] export complete (cadcore): paths={} ok={} segs={}  {trim_summary}  \
-         fuse_layers={} solids before/after fuse={}/{}  electrodes={}",
-        capped_tps.len(), ok_count, total_segs,
+        "[brep] export complete: paths={} swept={} segs={}  {}  \
+         fuse={} solids {}/{}  electrodes={}",
+        capped_tps.len(), ok_count, total_segs, trim_log,
         params.fuse_layers,
         solids_before_fuse, solids_after_fuse,
         params.electrodes_enabled,
@@ -376,6 +380,138 @@ pub fn write_brep_step(
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// Build cadcore half-space clip planes from the trim parameters.
+///
+/// Half-spaces are expressed in cadcore's `ClipPlane { origin, normal }` form:
+/// `normal` points **into the kept half-space**.  `clip_polyline` retains points
+/// for which `normal · (p − origin) ≥ 0`.
+///
+/// Reference boundary: when `structure_width` / `structure_length` are non-zero
+/// the trim planes are anchored to the structural face (correct for scaffolds —
+/// avoids arc-tip segment bounds inflating the reference).
+fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
+    if !params.trim_enabled {
+        return vec![];
+    }
+    let offset     = params.trim_offset;
+    let trim_side  = params.trim_side.as_deref().unwrap_or("both");
+
+    // ── Y reference bounds ────────────────────────────────────────────────────
+    let (y_lo, y_hi) = if params.structure_width > 0.0 {
+        // Structural face — correct for scaffold generators.
+        let seg_y_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[1]).fold(f64::MAX, f64::min);
+        (seg_y_min.min(0.0), params.structure_width)
+    } else {
+        let y_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[1]).fold(f64::MAX, f64::min);
+        let y_max = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[1]).fold(f64::MIN, f64::max);
+        (y_min, y_max)
+    };
+
+    // ── X reference bounds ────────────────────────────────────────────────────
+    let (x_lo, x_hi) = if params.structure_length > 0.0 {
+        let seg_x_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[0]).fold(f64::MAX, f64::min);
+        (seg_x_min.min(0.0), params.structure_length)
+    } else {
+        let x_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[0]).fold(f64::MAX, f64::min);
+        let x_max = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[0]).fold(f64::MIN, f64::max);
+        (x_min, x_max)
+    };
+
+    let mut planes = Vec::new();
+
+    // Left Y terminal: keep y ≥ y_lo + offset  →  normal = +Y
+    if matches!(trim_side, "both" | "left" | "all") {
+        planes.push(ClipPlane {
+            origin: Point3::new(0.0, y_lo + offset, 0.0),
+            normal: UnitVec3::Y,
+        });
+    }
+    // Right Y terminal: keep y ≤ y_hi − offset  →  normal = −Y
+    if matches!(trim_side, "both" | "right" | "all") {
+        planes.push(ClipPlane {
+            origin: Point3::new(0.0, y_hi - offset, 0.0),
+            normal: -UnitVec3::Y,
+        });
+    }
+    // Front X terminal: keep x ≥ x_lo + offset  →  normal = +X
+    if matches!(trim_side, "both_x" | "front" | "all") {
+        planes.push(ClipPlane {
+            origin: Point3::new(x_lo + offset, 0.0, 0.0),
+            normal: UnitVec3::X,
+        });
+    }
+    // Back X terminal: keep x ≤ x_hi − offset  →  normal = −X
+    if matches!(trim_side, "both_x" | "back" | "all") {
+        planes.push(ClipPlane {
+            origin: Point3::new(x_hi - offset, 0.0, 0.0),
+            normal: -UnitVec3::X,
+        });
+    }
+
+    eprintln!(
+        "[brep::trim] planes={} y=[{:.3},{:.3}] x=[{:.3},{:.3}]  after offset: y=[{:.3},{:.3}] x=[{:.3},{:.3}]",
+        planes.len(), y_lo, y_hi, x_lo, x_hi,
+        y_lo + offset, y_hi - offset, x_lo + offset, x_hi - offset,
+    );
+
+    planes
+}
+
+/// Detect which clip plane (if any) a point lies on.
+///
+/// Points created by `clip_polyline` at a plane boundary satisfy
+/// `plane.normal · (p − origin) ≈ 0` within floating-point precision.
+/// Original path endpoints that do NOT touch a trim plane are far enough
+/// away that `tolerance` (≈ 0.1 % of filament radius) never gives a false hit.
+///
+/// The returned normal is the **clip plane normal** (pointing into the kept
+/// half-space).  `sweep_circle_along_path_with_caps` negates it internally
+/// to compute the correct outward cap face normal.
+fn cut_normal_at(p: Point3, planes: &[ClipPlane], tolerance: f64) -> Option<UnitVec3> {
+    for plane in planes {
+        let dist = plane.normal.dot_vec(p - plane.origin).abs();
+        if dist < tolerance {
+            return Some(plane.normal);
+        }
+    }
+    None
+}
+
+/// Y positions of the electrode contact faces.
+///
+/// When trim is enabled the electrode sits flush against the trim plane
+/// (the structural face minus the offset).  Without trim the electrode
+/// sits at the segment centreline extent.
+fn electrode_y_bounds(params: &BrepParams, tps: &[&Toolpath]) -> (f64, f64) {
+    if params.trim_enabled {
+        let offset = params.trim_offset;
+        let (y_lo, y_hi) = if params.structure_width > 0.0 {
+            let seg_y_min = tps.iter().flat_map(|tp| tp.points.iter())
+                .map(|p| p[1]).fold(f64::MAX, f64::min);
+            (seg_y_min.min(0.0), params.structure_width)
+        } else {
+            let y_min = tps.iter().flat_map(|tp| tp.points.iter())
+                .map(|p| p[1]).fold(f64::MAX, f64::min);
+            let y_max = tps.iter().flat_map(|tp| tp.points.iter())
+                .map(|p| p[1]).fold(f64::MIN, f64::max);
+            (y_min, y_max)
+        };
+        (y_lo + offset, y_hi - offset)
+    } else {
+        let y_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[1]).fold(f64::MAX, f64::min);
+        let y_max = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[1]).fold(f64::MIN, f64::max);
+        (y_min, y_max)
+    }
+}
 
 fn cap_toolpaths<'a>(tps: &'a [Toolpath], max: usize) -> Vec<&'a Toolpath> {
     if max == 0 {

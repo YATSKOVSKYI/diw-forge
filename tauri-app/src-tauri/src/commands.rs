@@ -178,52 +178,78 @@ struct TrimOutcome {
 /// Compute centreline bounds, derive trim planes, run the kernel trim and
 /// emit diagnostic logging.  Shared by `build_mesh`, `build_brep_preview`
 /// and the B-Rep STEP export so all three observe the *same* boundary.
+///
+/// `structure_width` / `structure_length`: scaffold Y and X extents from
+/// the generator params.  When supplied the trim planes are anchored to the
+/// structural face (`[0, structure_width]`), NOT to the segment arc tips.
+/// This is required because U-turn arcs extend slightly past the straight-leg
+/// terminal, so anchoring to segment bounds places the cut plane INSIDE the
+/// arc — the flat cap is then created mid-arc and the scaffold still looks
+/// rounded from outside.
 fn apply_trim(
-    segments:     Vec<gcode_parser::Segment>,
-    params:       &TubeParams,
-    trim_enabled: bool,
-    trim_offset:  f32,
-    trim_side:    Option<&str>,
-    fuse_layers:  bool,
-    tag:          &str,
+    segments:         Vec<gcode_parser::Segment>,
+    params:           &TubeParams,
+    trim_enabled:     bool,
+    trim_offset:      f32,
+    trim_side:        Option<&str>,
+    fuse_layers:      bool,
+    structure_width:  Option<f32>,
+    structure_length: Option<f32>,
+    tag:              &str,
 ) -> TrimOutcome {
     let bounds          = ScaffoldBounds::from_segments(&segments);
     let filament_radius = params.diameter / 2.0;
-    let physical_y_start = bounds.y_start - filament_radius;
-    let physical_y_end   = bounds.y_end   + filament_radius;
-    let physical_x_start = bounds.x_start - filament_radius;
-    let physical_x_end   = bounds.x_end   + filament_radius;
+
+    // The `clean_*_bounds` returned to the frontend must match the reference
+    // used for the trim planes so the red overlay planes in the 3D viewport
+    // land exactly on the cut faces.
+    let ref_y_lo = structure_width.map_or(bounds.y_start - filament_radius,
+                                          |_| bounds.y_start.min(0.0));
+    let ref_y_hi = structure_width.unwrap_or(bounds.y_end + filament_radius)
+                       .max(bounds.y_end);
+    let ref_x_lo = structure_length.map_or(bounds.x_start - filament_radius,
+                                            |_| bounds.x_start.min(0.0));
+    let ref_x_hi = structure_length.unwrap_or(bounds.x_end + filament_radius)
+                       .max(bounds.x_end);
 
     if !trim_enabled {
         println!(
-            "[{tag}] trim disabled; bounds y=[{:.3},{:.3}] x=[{:.3},{:.3}] segs={} fuse_layers={fuse_layers}",
-            physical_y_start, physical_y_end, physical_x_start, physical_x_end, segments.len(),
+            "[{tag}] trim disabled  ref y=[{:.3},{:.3}] x=[{:.3},{:.3}]  segs={}  fuse_layers={fuse_layers}",
+            ref_y_lo, ref_y_hi, ref_x_lo, ref_x_hi, segments.len(),
         );
         return TrimOutcome {
             segments,
-            physical_y_start, physical_y_end,
-            physical_x_start, physical_x_end,
+            physical_y_start: ref_y_lo,
+            physical_y_end:   ref_y_hi,
+            physical_x_start: ref_x_lo,
+            physical_x_end:   ref_x_hi,
         };
     }
 
     let side   = TrimSide::parse(trim_side);
-    let planes = TrimPlanes::from_bounds(bounds, filament_radius, trim_offset, side);
+    let planes = TrimPlanes::from_params(
+        bounds, filament_radius, trim_offset, side,
+        structure_width, structure_length,
+    );
     let before = segments.len();
     let report = trim_segments(&segments, planes);
 
     println!(
         "[{tag}] trim ON  offset={trim_offset:.3} side={side:?} fuse_layers={fuse_layers} \
-         bounds y=[{:.3},{:.3}] x=[{:.3},{:.3}] planes y=[{:.3},{:.3}] x=[{:.3},{:.3}] \
+         ref y=[{:.3},{:.3}] x=[{:.3},{:.3}] \
+         planes y=[{:.3},{:.3}] x=[{:.3},{:.3}] \
          segs before={before} kept={} dropped={} clipped={}",
-        physical_y_start, physical_y_end, physical_x_start, physical_x_end,
+        ref_y_lo, ref_y_hi, ref_x_lo, ref_x_hi,
         planes.y_min, planes.y_max, planes.x_min, planes.x_max,
         report.kept.len(), report.dropped, report.clipped,
     );
 
     TrimOutcome {
-        segments: report.kept,
-        physical_y_start, physical_y_end,
-        physical_x_start, physical_x_end,
+        segments:         report.kept,
+        physical_y_start: ref_y_lo,
+        physical_y_end:   ref_y_hi,
+        physical_x_start: ref_x_lo,
+        physical_x_end:   ref_x_hi,
     }
 }
 
@@ -232,19 +258,19 @@ fn apply_trim(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn build_mesh(
-    parsed:          ParseResult,
-    params:          TubeParams,
-    show_travel:     bool,
-    section_visible: Vec<bool>,
-    layer_min:       u32,
-    layer_max:       u32,
-    trim_enabled:    Option<bool>,
-    trim_offset:     Option<f32>,
-    trim_side:       Option<String>,
-    structure_width: Option<f32>,
-    fuse_layers:     Option<bool>,
+    parsed:           ParseResult,
+    params:           TubeParams,
+    show_travel:      bool,
+    section_visible:  Vec<bool>,
+    layer_min:        u32,
+    layer_max:        u32,
+    trim_enabled:     Option<bool>,
+    trim_offset:      Option<f32>,
+    trim_side:        Option<String>,
+    structure_width:  Option<f32>,   // scaffold Y extent (leg direction)
+    structure_length: Option<f32>,   // scaffold X extent
+    fuse_layers:      Option<bool>,
 ) -> MeshData {
-    let _ = structure_width; // retained in IPC for backwards-compatibility
     let mask = make_section_mask(&section_visible);
     let trim_outcome = apply_trim(
         parsed.segments,
@@ -253,6 +279,8 @@ pub fn build_mesh(
         trim_offset.unwrap_or(0.0),
         trim_side.as_deref(),
         fuse_layers.unwrap_or(false),
+        structure_width,
+        structure_length,
         "build_mesh",
     );
 
@@ -271,19 +299,19 @@ pub fn build_mesh(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn build_brep_preview(
-    parsed:          ParseResult,
-    params:          TubeParams,
-    show_travel:     bool,
-    section_visible: Vec<bool>,
-    layer_min:       u32,
-    layer_max:       u32,
-    trim_enabled:    Option<bool>,
-    trim_offset:     Option<f32>,
-    trim_side:       Option<String>,
-    structure_width: Option<f32>,
-    fuse_layers:     Option<bool>,
+    parsed:           ParseResult,
+    params:           TubeParams,
+    show_travel:      bool,
+    section_visible:  Vec<bool>,
+    layer_min:        u32,
+    layer_max:        u32,
+    trim_enabled:     Option<bool>,
+    trim_offset:      Option<f32>,
+    trim_side:        Option<String>,
+    structure_width:  Option<f32>,
+    structure_length: Option<f32>,
+    fuse_layers:      Option<bool>,
 ) -> MeshData {
-    let _ = structure_width;
     let mask = make_section_mask(&section_visible);
     let trim_outcome = apply_trim(
         parsed.segments,
@@ -292,6 +320,8 @@ pub fn build_brep_preview(
         trim_offset.unwrap_or(0.0),
         trim_side.as_deref(),
         fuse_layers.unwrap_or(false),
+        structure_width,
+        structure_length,
         "build_brep_preview",
     );
 
@@ -435,6 +465,9 @@ impl From<ExportStats> for BrepStats {
 }
 
 /// Real CAD B-Rep STEP export via cadcore analytic surfaces.
+///
+/// Trim is handled natively inside `write_brep_step` using
+/// `cadcore::ops::clip_polyline` — no segment-level pre-clipping needed here.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn export_brep_step(
@@ -445,33 +478,19 @@ pub fn export_brep_step(
     layer_max:       u32,
     path:            String,
 ) -> Result<BrepExportResult, String> {
-    let tube_like = TubeParams {
-        diameter:    (brep_params.radius * 2.0) as f32,
-        sides:       16,
-        miter_limit: 2.0,
-    };
-    let trim_outcome = apply_trim(
-        parsed.segments,
-        &tube_like,
-        brep_params.trim_enabled,
-        brep_params.trim_offset as f32,
-        brep_params.trim_side.as_deref(),
-        brep_params.fuse_layers,
-        "export_brep_step",
-    );
+    // Extract full (unclipped) toolpaths — cadcore clips them via clip_polyline.
     let toolpaths = brep::extract_toolpaths(
-        &trim_outcome.segments,
+        &parsed.segments,
         layer_min,
         layer_max,
         brep_params.simplify_eps,
         brep_params.max_segments,
         Some(&section_visible),
     );
-    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
-    let mut w = BufWriter::new(file);
-    // Progress events not wired yet — pass a dummy counter.
+    let file     = fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut w    = BufWriter::new(file);
     let progress = AtomicUsize::new(0);
-    let stats = write_brep_step(&mut w, &toolpaths, &brep_params, &progress)
+    let stats    = write_brep_step(&mut w, &toolpaths, &brep_params, &progress)
         .map_err(|e| e.to_string())?;
     Ok(BrepExportResult { path, stats: stats.into() })
 }
