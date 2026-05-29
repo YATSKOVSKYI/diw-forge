@@ -117,6 +117,10 @@ export function Viewport() {
   const activeOffset = trimActive ? scaffold.trim_offset : 0;
   const activeSide = trimActive ? scaffold.trim_side : "";
   const activeWidth = trimActive ? scaffold.structure_width : 0;
+  // `fuse_layers` is wired through to the kernel even when the viewport
+  // can't yet show the geometric difference — this keeps the IPC contract
+  // honest so a later mesh-side fuse implementation is a one-place change.
+  const activeFuse = tab === "fem" && scaffold.fuse_layers;
 
   useEffect(() => {
     if (!parsed) {
@@ -146,6 +150,7 @@ export function Viewport() {
           trimOffset: activeOffset,
           trimSide: activeSide,
           structureWidth: activeWidth,
+          fuseLayers: activeFuse,
         });
         if (!cancelled) {
           setBuildMsg(null);
@@ -166,7 +171,7 @@ export function Viewport() {
       clearTimeout(timer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, trimActive, activeOffset, activeSide, activeWidth]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, trimActive, activeOffset, activeSide, activeWidth, activeFuse]);
 
   const getTimeToDistance = useCallback((t: number): number => {
     const segments = simSegmentsRef.current;

@@ -94,7 +94,12 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   feed_diameter:        1.75,
   trim_enabled:         false,
   trim_applied:         false,
-  trim_offset:          0.0,
+  // Default inward trim distance from the outermost protrusion.  Chosen so
+  // that toggling "Trim filaments" on a 0.4 mm scaffold immediately cuts the
+  // rounded ends and drops the outermost X-row (= visible flat terminal face).
+  // The exact value is tunable from the FEM tab slider; we just want a sane
+  // non-zero starting point so the toggle is never silently a no-op.
+  trim_offset:          0.6,
   trim_side:            "both",
   electrodes_enabled:   false,
   electrode_thickness:  0.5,

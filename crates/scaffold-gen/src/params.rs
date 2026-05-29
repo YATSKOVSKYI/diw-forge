@@ -197,7 +197,10 @@ impl Default for PShapeScaffoldParams {
             feed_diameter:        1.75,
             trim_enabled:         false,
             trim_applied:         false,
-            trim_offset:          0.0,
+            // Non-zero default — see types.ts SCAFFOLD_DEFAULTS for rationale.
+            // Keeps Rust callers (CLI, examples, tests) in sync with the UI
+            // so the "trim does nothing" failure mode can't recur silently.
+            trim_offset:          0.6,
             trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
             electrode_thickness:  0.5, // 0.5 mm silver plates

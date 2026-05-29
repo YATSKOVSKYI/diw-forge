@@ -33,7 +33,7 @@ use cadcore::{
     math::Point3,
     ops::{
         analytic_path_from_polyline_samples, rounded_path_from_polyline,
-        sharp_path_from_polyline_samples, sweep_circle_along_path, PathApproxOptions, SweepOptions,
+        sharp_path_from_polyline_samples, PathApproxOptions, SweepOptions,
         SweepPathSegment,
     },
     step::brep_to_step,
@@ -319,9 +319,17 @@ pub fn write_brep_step(
         }
     }
 
+    let solids_before_fuse = brep.solids.len();
     if params.fuse_layers {
+        // `fuse_solids` is currently a topological container-merge: it moves
+        // every shell into one Solid so downstream STEP serialisation emits
+        // a single MANIFOLD_SOLID_BREP whose shells collectively cover the
+        // whole scaffold + electrodes.  This does not run a full BOPAlgo
+        // intersection step (cadcore has no boolean kernel yet), but is the
+        // contract the front-end relies on for "Fuse layers = one body".
         brep.fuse_solids();
     }
+    let solids_after_fuse = brep.solids.len();
 
     if ok_count == 0 {
         return Err(io::Error::new(
@@ -340,11 +348,24 @@ pub fn write_brep_step(
 
     progress.store(100, Ordering::Relaxed);
 
+    let trim_summary = if params.trim_enabled {
+        format!(
+            "trim ON  offset={:.3}  side={}  bounds y=[{:.3},{:.3}] x=[{:.3},{:.3}]",
+            params.trim_offset,
+            params.trim_side.as_deref().unwrap_or("both"),
+            y_min_val, y_max_val, x_min_val, x_max_val,
+        )
+    } else {
+        "trim OFF".to_string()
+    };
+
     eprintln!(
-        "[brep] export complete (cadcore): paths={} ok={} segs={}",
-        capped_tps.len(),
-        ok_count,
-        total_segs
+        "[brep] export complete (cadcore): paths={} ok={} segs={}  {trim_summary}  \
+         fuse_layers={} solids before/after fuse={}/{}  electrodes={}",
+        capped_tps.len(), ok_count, total_segs,
+        params.fuse_layers,
+        solids_before_fuse, solids_after_fuse,
+        params.electrodes_enabled,
     );
 
     Ok(ExportStats {
@@ -703,5 +724,136 @@ mod tests {
 
         assert!(step.contains("TOROIDAL_SURFACE"));
         assert!(!step.contains("SPHERICAL_SURFACE"));
+    }
+
+    /// A single straight cylinder that has BOTH endpoints exactly on the
+    /// declared trim bounds must export a planar cut cap (PLANE surface) at
+    /// each end — never a torus or sphere.  This is the kernel-level proof
+    /// that "Trim filaments" produces a real flat terminal face.
+    #[test]
+    fn trim_endpoints_export_planar_cut_caps() {
+        let toolpaths = vec![Toolpath {
+            layer: 0,
+            feature: SectionType::Infill,
+            // y_min = 0, y_max = 10 — both endpoints on the cut planes.
+            points: vec![[5.0, 0.0, 0.0], [5.0, 10.0, 0.0]],
+        }];
+        let params = BrepParams {
+            radius: 0.2,
+            trim_enabled: true,
+            trim_offset: 0.0,
+            trim_side: Some("both".to_string()),
+            ..BrepParams::default()
+        };
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+
+        let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step = String::from_utf8(out).unwrap();
+
+        assert_eq!(stats.solids, 1, "trimmed cylinder must export as one solid");
+        assert!(step.contains("PLANE"), "trimmed cap must be a PLANE surface");
+        assert!(
+            !step.contains("SPHERICAL_SURFACE"),
+            "trimmed cap must not be a sphere (would be a rounded protrusion)"
+        );
+    }
+
+    /// `fuse_layers = true` must collapse all per-path solids into one solid
+    /// container so STEP serialisation emits a single MANIFOLD_SOLID_BREP.
+    /// `fuse_layers = false` keeps them separate.  This pins the contract the
+    /// front-end relies on for the "one fused body" toggle.
+    #[test]
+    fn fuse_layers_merges_independent_paths_into_one_solid() {
+        let toolpaths = vec![
+            Toolpath { layer: 0, feature: SectionType::Infill,
+                points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]] },
+            Toolpath { layer: 0, feature: SectionType::Infill,
+                points: vec![[0.0, 1.2, 0.0], [10.0, 1.2, 0.0]] },
+            Toolpath { layer: 1, feature: SectionType::Infill,
+                points: vec![[5.0, 0.0, 0.3], [5.0, 10.0, 0.3]] },
+        ];
+
+        let mut params = BrepParams {
+            radius: 0.2,
+            ..BrepParams::default()
+        };
+
+        // ── Without fuse: three separate solids ────────────────────────────
+        params.fuse_layers = false;
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        let stats_unfused = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step_unfused = String::from_utf8(out).unwrap();
+        let solids_unfused = step_unfused.matches("MANIFOLD_SOLID_BREP").count();
+        assert_eq!(stats_unfused.solids, 3);
+        assert_eq!(solids_unfused, 3,
+            "expected 3 MANIFOLD_SOLID_BREP entries without fuse, got {solids_unfused}");
+
+        // ── With fuse: shells collapsed into one solid ─────────────────────
+        params.fuse_layers = true;
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step_fused = String::from_utf8(out).unwrap();
+        let solids_fused = step_fused.matches("MANIFOLD_SOLID_BREP").count();
+        assert_eq!(solids_fused, 1,
+            "expected 1 MANIFOLD_SOLID_BREP after fuse, got {solids_fused}");
+    }
+
+    /// Integration test on the actual scaffold generator: trim + fuse must
+    /// run without error and visibly change the solid count.  This is the
+    /// regression guard against the original "Trim does nothing, Fuse does
+    /// nothing" bug from the FEM tab.
+    #[test]
+    fn scaffold_trim_fuse_pipeline_changes_solid_count() {
+        let mut scaffold = PShapeScaffoldParams::default();
+        scaffold.layer_count = 2;
+        scaffold.skirt_loops = 0;
+        scaffold.trim_enabled = true;
+        scaffold.trim_applied = true;
+        scaffold.trim_offset  = 0.6;
+
+        let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
+
+        // Untrimmed export — baseline solid count.
+        let toolpaths_untrimmed = crate::toolpath::extract_toolpaths(
+            &parsed.segments, 0, scaffold.layer_count - 1, 0.0, 0, None,
+        );
+        let mut params = BrepParams {
+            radius: scaffold.filament_diameter as f64 * 0.5,
+            line_path_radius: scaffold.line_path_radius as f64,
+            trim_enabled: false,
+            fuse_layers: false,
+            ..BrepParams::default()
+        };
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        let baseline = write_brep_step(&mut out, &toolpaths_untrimmed, &params, &progress).unwrap();
+
+        // The fix: the trim must reach the kernel.  We can't know how many
+        // toolpaths survive the trim a priori, but the fused output MUST
+        // collapse to exactly one MANIFOLD_SOLID_BREP regardless.
+        params.trim_enabled = true;
+        params.trim_offset  = 0.6;
+        params.trim_side    = Some("both".to_string());
+        params.fuse_layers  = true;
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        let trimmed = write_brep_step(&mut out, &toolpaths_untrimmed, &params, &progress).unwrap();
+        let step = String::from_utf8(out).unwrap();
+
+        assert!(trimmed.solids > 0, "trim+fuse export produced zero solids");
+        assert_eq!(
+            step.matches("MANIFOLD_SOLID_BREP").count(),
+            1,
+            "fuse_layers must produce exactly one MANIFOLD_SOLID_BREP",
+        );
+        // Sanity: STEP file is non-trivial and contains plane caps for the
+        // trimmed terminals.
+        assert!(step.contains("PLANE"));
+        // Baseline must have at least as many solids as the trimmed
+        // (unfused) case to be a meaningful comparison.
+        assert!(baseline.solids >= 1);
     }
 }

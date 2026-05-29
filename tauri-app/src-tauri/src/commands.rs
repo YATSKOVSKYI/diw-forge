@@ -24,6 +24,8 @@ use scaffold_gen::{
 };
 use serde::Serialize;
 
+use crate::fem_prep::{trim_segments, ScaffoldBounds, TrimPlanes, TrimSide};
+
 // ── Health check ────────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -162,9 +164,73 @@ fn make_section_mask(visible: &[bool]) -> [bool; SectionType::COUNT] {
     mask
 }
 
+/// Result of running the trim + bounds pipeline for the FEM preparation stage.
+/// Returned by [`apply_trim`] so every IPC can produce the same numbers and
+/// keep the same `clean_*_bounds` reference for the front-end overlay planes.
+struct TrimOutcome {
+    segments: Vec<gcode_parser::Segment>,
+    physical_y_start: f32,
+    physical_y_end:   f32,
+    physical_x_start: f32,
+    physical_x_end:   f32,
+}
+
+/// Compute centreline bounds, derive trim planes, run the kernel trim and
+/// emit diagnostic logging.  Shared by `build_mesh`, `build_brep_preview`
+/// and the B-Rep STEP export so all three observe the *same* boundary.
+fn apply_trim(
+    segments:     Vec<gcode_parser::Segment>,
+    params:       &TubeParams,
+    trim_enabled: bool,
+    trim_offset:  f32,
+    trim_side:    Option<&str>,
+    fuse_layers:  bool,
+    tag:          &str,
+) -> TrimOutcome {
+    let bounds          = ScaffoldBounds::from_segments(&segments);
+    let filament_radius = params.diameter / 2.0;
+    let physical_y_start = bounds.y_start - filament_radius;
+    let physical_y_end   = bounds.y_end   + filament_radius;
+    let physical_x_start = bounds.x_start - filament_radius;
+    let physical_x_end   = bounds.x_end   + filament_radius;
+
+    if !trim_enabled {
+        println!(
+            "[{tag}] trim disabled; bounds y=[{:.3},{:.3}] x=[{:.3},{:.3}] segs={} fuse_layers={fuse_layers}",
+            physical_y_start, physical_y_end, physical_x_start, physical_x_end, segments.len(),
+        );
+        return TrimOutcome {
+            segments,
+            physical_y_start, physical_y_end,
+            physical_x_start, physical_x_end,
+        };
+    }
+
+    let side   = TrimSide::parse(trim_side);
+    let planes = TrimPlanes::from_bounds(bounds, filament_radius, trim_offset, side);
+    let before = segments.len();
+    let report = trim_segments(&segments, planes);
+
+    println!(
+        "[{tag}] trim ON  offset={trim_offset:.3} side={side:?} fuse_layers={fuse_layers} \
+         bounds y=[{:.3},{:.3}] x=[{:.3},{:.3}] planes y=[{:.3},{:.3}] x=[{:.3},{:.3}] \
+         segs before={before} kept={} dropped={} clipped={}",
+        physical_y_start, physical_y_end, physical_x_start, physical_x_end,
+        planes.y_min, planes.y_max, planes.x_min, planes.x_max,
+        report.kept.len(), report.dropped, report.clipped,
+    );
+
+    TrimOutcome {
+        segments: report.kept,
+        physical_y_start, physical_y_end,
+        physical_x_start, physical_x_end,
+    }
+}
+
 /// Build the tube mesh for the supplied parse-result.  Heavy command — only
 /// call when geometry-affecting params actually changed.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn build_mesh(
     parsed:          ParseResult,
     params:          TubeParams,
@@ -176,50 +242,34 @@ pub fn build_mesh(
     trim_offset:     Option<f32>,
     trim_side:       Option<String>,
     structure_width: Option<f32>,
+    fuse_layers:     Option<bool>,
 ) -> MeshData {
+    let _ = structure_width; // retained in IPC for backwards-compatibility
     let mask = make_section_mask(&section_visible);
-    let mut segments = parsed.segments;
-    let (y_start, y_end) = get_scaffold_y_bounds(&segments);
-    let (x_start, x_end) = get_scaffold_x_bounds(&segments);
-    let filament_radius = params.diameter / 2.0;
-    let physical_y_start = y_start - filament_radius;
-    let physical_y_end = y_end + filament_radius;
-    let physical_x_start = x_start - filament_radius;
-    let physical_x_end = x_end + filament_radius;
-    println!("[build_mesh] trim_enabled={:?} trim_offset={:?} trim_side={:?} structure_width={:?}",
-             trim_enabled, trim_offset, trim_side, structure_width);
-    if trim_enabled.unwrap_or(false) {
-        let offset = trim_offset.unwrap_or(0.0);
-        let side = trim_side.as_deref().unwrap_or("both");
-        
-        // Y-axis clipping
-        if side == "both" || side == "left" || side == "right" || side == "all" {
-            let cut_left = side == "both" || side == "left" || side == "all";
-            let cut_right = side == "both" || side == "right" || side == "all";
-            let y_min = if cut_left { physical_y_start + offset } else { -100000.0 };
-            let y_max = if cut_right { physical_y_end - offset } else { 100000.0 };
-            println!("[build_mesh] clipping by y_min={} y_max={}", y_min, y_max);
-            segments = clip_segments_by_y(&segments, y_min, y_max);
-        }
-        // X-axis clipping
-        if side == "both_x" || side == "front" || side == "back" || side == "all" {
-            let cut_front = side == "both_x" || side == "front" || side == "all";
-            let cut_back = side == "both_x" || side == "back" || side == "all";
-            let x_min = if cut_front { physical_x_start + offset } else { -100000.0 };
-            let x_max = if cut_back { physical_x_end - offset } else { 100000.0 };
-            println!("[build_mesh] clipping by x_min={} x_max={}", x_min, x_max);
-            segments = clip_segments_by_x(&segments, x_min, x_max);
-        }
-    }
-    let (verts, idxs, progress) = build_tube_mesh_with_progress(
-        &segments, &params, show_travel, &mask, layer_min, layer_max,
+    let trim_outcome = apply_trim(
+        parsed.segments,
+        &params,
+        trim_enabled.unwrap_or(false),
+        trim_offset.unwrap_or(0.0),
+        trim_side.as_deref(),
+        fuse_layers.unwrap_or(false),
+        "build_mesh",
     );
-    pack(verts, idxs, progress, [physical_y_start, physical_y_end], [physical_x_start, physical_x_end])
+
+    let (verts, idxs, progress) = build_tube_mesh_with_progress(
+        &trim_outcome.segments, &params, show_travel, &mask, layer_min, layer_max,
+    );
+    pack(
+        verts, idxs, progress,
+        [trim_outcome.physical_y_start, trim_outcome.physical_y_end],
+        [trim_outcome.physical_x_start, trim_outcome.physical_x_end],
+    )
 }
 
 /// Capsule-union "B-Rep preview" mesh — sphere joints + cylinders, identical
 /// to the geometry of the B-Rep STEP export.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn build_brep_preview(
     parsed:          ParseResult,
     params:          TubeParams,
@@ -231,45 +281,28 @@ pub fn build_brep_preview(
     trim_offset:     Option<f32>,
     trim_side:       Option<String>,
     structure_width: Option<f32>,
+    fuse_layers:     Option<bool>,
 ) -> MeshData {
+    let _ = structure_width;
     let mask = make_section_mask(&section_visible);
-    let mut segments = parsed.segments;
-    let (y_start, y_end) = get_scaffold_y_bounds(&segments);
-    let (x_start, x_end) = get_scaffold_x_bounds(&segments);
-    let filament_radius = params.diameter / 2.0;
-    let physical_y_start = y_start - filament_radius;
-    let physical_y_end = y_end + filament_radius;
-    let physical_x_start = x_start - filament_radius;
-    let physical_x_end = x_end + filament_radius;
-    println!("[build_brep_preview] trim_enabled={:?} trim_offset={:?} trim_side={:?} structure_width={:?}",
-             trim_enabled, trim_offset, trim_side, structure_width);
-    if trim_enabled.unwrap_or(false) {
-        let offset = trim_offset.unwrap_or(0.0);
-        let side = trim_side.as_deref().unwrap_or("both");
-        
-        // Y-axis clipping
-        if side == "both" || side == "left" || side == "right" || side == "all" {
-            let cut_left = side == "both" || side == "left" || side == "all";
-            let cut_right = side == "both" || side == "right" || side == "all";
-            let y_min = if cut_left { physical_y_start + offset } else { -100000.0 };
-            let y_max = if cut_right { physical_y_end - offset } else { 100000.0 };
-            println!("[build_brep_preview] clipping by y_min={} y_max={}", y_min, y_max);
-            segments = clip_segments_by_y(&segments, y_min, y_max);
-        }
-        // X-axis clipping
-        if side == "both_x" || side == "front" || side == "back" || side == "all" {
-            let cut_front = side == "both_x" || side == "front" || side == "all";
-            let cut_back = side == "both_x" || side == "back" || side == "all";
-            let x_min = if cut_front { physical_x_start + offset } else { -100000.0 };
-            let x_max = if cut_back { physical_x_end - offset } else { 100000.0 };
-            println!("[build_brep_preview] clipping by x_min={} x_max={}", x_min, x_max);
-            segments = clip_segments_by_x(&segments, x_min, x_max);
-        }
-    }
-    let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
-        &segments, &params, show_travel, &mask, layer_min, layer_max,
+    let trim_outcome = apply_trim(
+        parsed.segments,
+        &params,
+        trim_enabled.unwrap_or(false),
+        trim_offset.unwrap_or(0.0),
+        trim_side.as_deref(),
+        fuse_layers.unwrap_or(false),
+        "build_brep_preview",
     );
-    pack(verts, idxs, progress, [physical_y_start, physical_y_end], [physical_x_start, physical_x_end])
+
+    let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
+        &trim_outcome.segments, &params, show_travel, &mask, layer_min, layer_max,
+    );
+    pack(
+        verts, idxs, progress,
+        [trim_outcome.physical_y_start, trim_outcome.physical_y_end],
+        [trim_outcome.physical_x_start, trim_outcome.physical_x_end],
+    )
 }
 
 // ── Mesh exports (STL / OBJ / faceted STEP) ─────────────────────────────────
@@ -412,38 +445,22 @@ pub fn export_brep_step(
     layer_max:       u32,
     path:            String,
 ) -> Result<BrepExportResult, String> {
-    let mut segments = parsed.segments;
-    if brep_params.trim_enabled {
-        let offset = brep_params.trim_offset as f32;
-        let (y_start, y_end) = get_scaffold_y_bounds(&segments);
-        let (x_start, x_end) = get_scaffold_x_bounds(&segments);
-        let filament_radius = brep_params.radius as f32;
-        let physical_y_start = y_start - filament_radius;
-        let physical_y_end = y_end + filament_radius;
-        let physical_x_start = x_start - filament_radius;
-        let physical_x_end = x_end + filament_radius;
-        
-        let side = brep_params.trim_side.as_deref().unwrap_or("both");
-        
-        // Y-axis clipping
-        if side == "both" || side == "left" || side == "right" || side == "all" {
-            let cut_left = side == "both" || side == "left" || side == "all";
-            let cut_right = side == "both" || side == "right" || side == "all";
-            let y_min = if cut_left { physical_y_start + offset } else { -100000.0 };
-            let y_max = if cut_right { physical_y_end - offset } else { 100000.0 };
-            segments = clip_segments_by_y(&segments, y_min, y_max);
-        }
-        // X-axis clipping
-        if side == "both_x" || side == "front" || side == "back" || side == "all" {
-            let cut_front = side == "both_x" || side == "front" || side == "all";
-            let cut_back = side == "both_x" || side == "back" || side == "all";
-            let x_min = if cut_front { physical_x_start + offset } else { -100000.0 };
-            let x_max = if cut_back { physical_x_end - offset } else { 100000.0 };
-            segments = clip_segments_by_x(&segments, x_min, x_max);
-        }
-    }
+    let tube_like = TubeParams {
+        diameter:    (brep_params.radius * 2.0) as f32,
+        sides:       16,
+        miter_limit: 2.0,
+    };
+    let trim_outcome = apply_trim(
+        parsed.segments,
+        &tube_like,
+        brep_params.trim_enabled,
+        brep_params.trim_offset as f32,
+        brep_params.trim_side.as_deref(),
+        brep_params.fuse_layers,
+        "export_brep_step",
+    );
     let toolpaths = brep::extract_toolpaths(
-        &segments,
+        &trim_outcome.segments,
         layer_min,
         layer_max,
         brep_params.simplify_eps,
@@ -570,179 +587,5 @@ fn write_gcode_impl(
     Ok((extrude_moves, travel_moves))
 }
 
-fn get_scaffold_y_bounds(segments: &[gcode_parser::Segment]) -> (f32, f32) {
-    let mut y_min = f32::MAX;
-    let mut y_max = f32::MIN;
-    for seg in segments {
-        if !seg.is_extrusion { continue; }
-        match seg.section {
-            gcode_parser::SectionType::Skirt |
-            gcode_parser::SectionType::Brim |
-            gcode_parser::SectionType::Raft => continue,
-            _ => {}
-        }
-        for p in [seg.start, seg.end] {
-            y_min = y_min.min(p[1]);
-            y_max = y_max.max(p[1]);
-        }
-    }
-    if y_min == f32::MAX {
-        (0.0, 20.0) // safe fallback
-    } else {
-        (y_min, y_max)
-    }
-}
-
-fn clip_segments_by_y(segments: &[gcode_parser::Segment], y_min: f32, y_max: f32) -> Vec<gcode_parser::Segment> {
-    let mut out = Vec::new();
-    for seg in segments {
-        if !seg.is_extrusion {
-            out.push(seg.clone());
-            continue;
-        }
-
-        let p1 = seg.start;
-        let p2 = seg.end;
-
-        if let Some((c1, c2)) = clip_line_y(p1, p2, y_min, y_max) {
-            let mut new_seg = seg.clone();
-            new_seg.start = c1;
-            new_seg.end = c2;
-            out.push(new_seg);
-        }
-    }
-    out
-}
-
-fn clip_line_y(p1: [f32; 3], p2: [f32; 3], y_min: f32, y_max: f32) -> Option<([f32; 3], [f32; 3])> {
-    let mut t0 = 0.0f32;
-    let mut t1 = 1.0f32;
-    let dy = p2[1] - p1[1];
-
-    if dy.abs() < 1e-5 {
-        if p1[1] >= y_min - 1e-4 && p1[1] <= y_max + 1e-4 {
-            return Some((p1, p2));
-        } else {
-            return None;
-        }
-    }
-
-    if dy > 0.0 {
-        let r0 = (y_min - p1[1]) / dy;
-        if r0 > t0 { t0 = r0; }
-        let r1 = (y_max - p1[1]) / dy;
-        if r1 < t1 { t1 = r1; }
-    } else {
-        let r0 = (y_max - p1[1]) / dy;
-        if r0 > t0 { t0 = r0; }
-        let r1 = (y_min - p1[1]) / dy;
-        if r1 < t1 { t1 = r1; }
-    }
-
-    if t0 <= t1 && t0 <= 1.0 && t1 >= 0.0 {
-        let t0 = t0.clamp(0.0, 1.0);
-        let t1 = t1.clamp(0.0, 1.0);
-        let c1 = [
-            p1[0] + (p2[0] - p1[0]) * t0,
-            p1[1] + (p2[1] - p1[1]) * t0,
-            p1[2] + (p2[2] - p1[2]) * t0,
-        ];
-        let c2 = [
-            p1[0] + (p2[0] - p1[0]) * t1,
-            p1[1] + (p2[1] - p1[1]) * t1,
-            p1[2] + (p2[2] - p1[2]) * t1,
-        ];
-        Some((c1, c2))
-    } else {
-        None
-    }
-}
-
-fn get_scaffold_x_bounds(segments: &[gcode_parser::Segment]) -> (f32, f32) {
-    let mut x_min = f32::MAX;
-    let mut x_max = f32::MIN;
-    for seg in segments {
-        if !seg.is_extrusion { continue; }
-        match seg.section {
-            gcode_parser::SectionType::Skirt |
-            gcode_parser::SectionType::Brim |
-            gcode_parser::SectionType::Raft => continue,
-            _ => {}
-        }
-        for p in [seg.start, seg.end] {
-            x_min = x_min.min(p[0]);
-            x_max = x_max.max(p[0]);
-        }
-    }
-    if x_min == f32::MAX {
-        (0.0, 20.0) // safe fallback
-    } else {
-        (x_min, x_max)
-    }
-}
-
-fn clip_segments_by_x(segments: &[gcode_parser::Segment], x_min: f32, x_max: f32) -> Vec<gcode_parser::Segment> {
-    let mut out = Vec::new();
-    for seg in segments {
-        if !seg.is_extrusion {
-            out.push(seg.clone());
-            continue;
-        }
-
-        let p1 = seg.start;
-        let p2 = seg.end;
-
-        if let Some((c1, c2)) = clip_line_x_coord(p1, p2, x_min, x_max) {
-            let mut new_seg = seg.clone();
-            new_seg.start = c1;
-            new_seg.end = c2;
-            out.push(new_seg);
-        }
-    }
-    out
-}
-
-fn clip_line_x_coord(p1: [f32; 3], p2: [f32; 3], x_min: f32, x_max: f32) -> Option<([f32; 3], [f32; 3])> {
-    let mut t0 = 0.0f32;
-    let mut t1 = 1.0f32;
-    let dx = p2[0] - p1[0];
-
-    if dx.abs() < 1e-5 {
-        if p1[0] >= x_min - 1e-4 && p1[0] <= x_max + 1e-4 {
-            return Some((p1, p2));
-        } else {
-            return None;
-        }
-    }
-
-    if dx > 0.0 {
-        let r0 = (x_min - p1[0]) / dx;
-        if r0 > t0 { t0 = r0; }
-        let r1 = (x_max - p1[0]) / dx;
-        if r1 < t1 { t1 = r1; }
-    } else {
-        let r0 = (x_max - p1[0]) / dx;
-        if r0 > t0 { t0 = r0; }
-        let r1 = (x_min - p1[0]) / dx;
-        if r1 < t1 { t1 = r1; }
-    }
-
-    if t0 <= t1 && t0 <= 1.0 && t1 >= 0.0 {
-        let t0 = t0.clamp(0.0, 1.0);
-        let t1 = t1.clamp(0.0, 1.0);
-        let c1 = [
-            p1[0] + (p2[0] - p1[0]) * t0,
-            p1[1] + (p2[1] - p1[1]) * t0,
-            p1[2] + (p2[2] - p1[2]) * t0,
-        ];
-        let c2 = [
-            p1[0] + (p2[0] - p1[0]) * t1,
-            p1[1] + (p2[1] - p1[1]) * t1,
-            p1[2] + (p2[2] - p1[2]) * t1,
-        ];
-        Some((c1, c2))
-    } else {
-        None
-    }
-}
+// All trim / bounds helpers now live in `fem_prep`.
 
