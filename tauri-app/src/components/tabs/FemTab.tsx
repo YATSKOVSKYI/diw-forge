@@ -595,19 +595,43 @@ export function FemTab() {
                     </p>
                   ) : (
                     <>
-                      <div className="rounded-md bg-sky-500/5 border border-sky-500/15 p-2 text-[10px] text-sky-200/90 leading-relaxed">
-                        <span className="font-semibold text-sky-300 block mb-1">This is correct behavior — not an error.</span>
-                        These are X-direction terminal-row filaments whose centrelines sit exactly on or outside the discard boundary (dist ≈ −radius = −{diagnostics.longitudinal_disappeared[0]?.filament_radius.toFixed(3)} mm). Because the centreline is on the discarded side, the entire filament is removed. The flat terminal face is formed by the Y-direction legs that cross the trim plane (see "flat caps" in Clip Statistics above).
+                      {/* Summary banner */}
+                      <div className="rounded-md bg-sky-500/5 border border-sky-500/15 p-2 text-[10px] text-sky-200/90 leading-relaxed space-y-1.5">
+                        <span className="font-semibold text-sky-300 block">This is correct behavior — not an error.</span>
+                        <p>
+                          These are <span className="font-semibold">{diagnostics.longitudinal_disappeared[0]?.segment_axis}-direction</span> terminal-row filaments parallel to the <span className="font-semibold">{diagnostics.longitudinal_disappeared[0]?.trim_plane_axis}-trim plane</span>.
+                          Their centrelines are exactly one radius outside the slab boundary (dist ≈ −radius = −{diagnostics.longitudinal_disappeared[0]?.filament_radius.toFixed(3)} mm), making them tangent to the plane from outside.
+                        </p>
+                        <p className="text-sky-100/70">
+                          <span className="font-semibold text-sky-300">Why they can't produce a flat cap:</span>{" "}
+                          A cylinder whose axis is PARALLEL to the cut plane only touches that plane at a single tangent line (zero area). Only cylinders that CROSS the plane perpendicularly (the Y-direction legs) produce a circular cross-section and therefore a valid PLANE cap face.
+                        </p>
+                        <p className="text-sky-100/70">
+                          <span className="font-semibold text-sky-300">Clip decision (for each segment):</span>{" "}
+                          centerline at {(diagnostics.longitudinal_disappeared[0]?.lo_minus_margin + diagnostics.longitudinal_disappeared[0]?.gap_from_threshold).toFixed(3)} mm
+                          &lt; threshold {diagnostics.longitudinal_disappeared[0]?.lo_minus_margin.toFixed(3)} mm
+                          (= plane − 99%·r) → REMOVED.
+                          Gap from threshold: {diagnostics.longitudinal_disappeared[0]?.gap_from_threshold.toFixed(4)} mm.
+                        </p>
+                        {(diagnostics.longitudinal_disappeared[0]?.offset_to_keep ?? 0) > 0 && (
+                          <p className="text-amber-300/80">
+                            To KEEP these terminal rows, reduce trim offset to &lt; {diagnostics.longitudinal_disappeared[0]?.offset_to_keep.toFixed(3)} mm — but they still can't produce flat caps (they're parallel to the plane).
+                          </p>
+                        )}
                       </div>
+                      {/* Per-segment list */}
                       {diagnostics.longitudinal_disappeared.map((item, idx) => (
-                        <div key={idx} className="p-2 rounded-lg border border-sky-500/10 bg-sky-500/5 text-[10px] space-y-1 font-mono">
-                          <div className="flex justify-between items-center text-[9px] font-semibold text-sky-400/90">
-                            <span>SEG #{item.toolpath_index}-{item.segment_index}</span>
+                        <div key={idx} className="p-2 rounded-lg border border-sky-500/10 bg-sky-500/5 text-[10px] space-y-1">
+                          <div className="flex justify-between items-center text-[9px] font-semibold text-sky-400/90 font-mono">
+                            <span>SEG #{item.toolpath_index}-{item.segment_index} ({item.segment_axis}-dir)</span>
                             <span>dist={item.distance_to_plane.toFixed(3)}mm</span>
                           </div>
-                          <div className="text-[9px] text-muted-foreground">
+                          <div className="text-[9px] text-muted-foreground font-mono">
                             ({item.start_point[0].toFixed(2)}, {item.start_point[1].toFixed(2)}, {item.start_point[2].toFixed(2)}) →
                             ({item.end_point[0].toFixed(2)}, {item.end_point[1].toFixed(2)}, {item.end_point[2].toFixed(2)})
+                          </div>
+                          <div className="text-[9px] text-muted-foreground/60 font-mono">
+                            centerline={( item.lo_minus_margin + item.gap_from_threshold).toFixed(3)} &lt; threshold={item.lo_minus_margin.toFixed(3)} (gap={item.gap_from_threshold.toFixed(4)})
                           </div>
                         </div>
                       ))}
