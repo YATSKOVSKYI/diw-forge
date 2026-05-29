@@ -24,7 +24,7 @@ export function FemTab() {
             <Slider
               label="Trimming offset" unit="mm"
               value={scaffold.trim_offset}
-              min={0.01} max={5.0} step={0.01} digits={2}
+              min={0.0} max={5.0} step={0.01} digits={2}
               onChange={(v) => setScaffold({ trim_offset: v })}
             />
             <Switch

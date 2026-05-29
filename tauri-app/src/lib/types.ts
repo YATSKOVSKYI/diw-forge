@@ -94,7 +94,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   feed_diameter:        1.75,
   trim_enabled:         false,
   trim_applied:         false,
-  trim_offset:          0.2,
+  trim_offset:          0.0,
   trim_side:            "both",
   electrodes_enabled:   false,
   electrode_thickness:  0.5,

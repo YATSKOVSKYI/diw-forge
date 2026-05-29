@@ -193,7 +193,7 @@ impl Default for PShapeScaffoldParams {
             feed_diameter:        1.75,
             trim_enabled:         false,
             trim_applied:         false,
-            trim_offset:          0.2, // default to half of default filament radius (0.4 / 2)
+            trim_offset:          0.0,
             trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
             electrode_thickness:  0.5, // 0.5 mm silver plates

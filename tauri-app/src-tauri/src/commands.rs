@@ -177,14 +177,17 @@ pub fn build_mesh(
     let mask = make_section_mask(&section_visible);
     let mut segments = parsed.segments;
     let (y_start, y_end) = get_scaffold_y_bounds(&segments);
+    let filament_radius = params.diameter / 2.0;
+    let physical_y_start = y_start - filament_radius;
+    let physical_y_end = y_end + filament_radius;
     println!("[build_mesh] trim_enabled={:?} trim_offset={:?} trim_side={:?} structure_width={:?}",
              trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
         let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
-            "left" => (y_start + offset, 100000.0),
-            "right" => (-100000.0, y_end - offset),
-            _ => (y_start + offset, y_end - offset),
+            "left" => (physical_y_start + offset, 100000.0),
+            "right" => (-100000.0, physical_y_end - offset),
+            _ => (physical_y_start + offset, physical_y_end - offset),
         };
         println!("[build_mesh] clipping by y_min={} y_max={}", y_min, y_max);
         segments = clip_segments_by_y(&segments, y_min, y_max);
@@ -192,7 +195,7 @@ pub fn build_mesh(
     let (verts, idxs, progress) = build_tube_mesh_with_progress(
         &segments, &params, show_travel, &mask, layer_min, layer_max,
     );
-    pack(verts, idxs, progress, [y_start, y_end])
+    pack(verts, idxs, progress, [physical_y_start, physical_y_end])
 }
 
 /// Capsule-union "B-Rep preview" mesh — sphere joints + cylinders, identical
@@ -213,14 +216,17 @@ pub fn build_brep_preview(
     let mask = make_section_mask(&section_visible);
     let mut segments = parsed.segments;
     let (y_start, y_end) = get_scaffold_y_bounds(&segments);
+    let filament_radius = params.diameter / 2.0;
+    let physical_y_start = y_start - filament_radius;
+    let physical_y_end = y_end + filament_radius;
     println!("[build_brep_preview] trim_enabled={:?} trim_offset={:?} trim_side={:?} structure_width={:?}",
              trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
         let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
-            "left" => (y_start + offset, 100000.0),
-            "right" => (-100000.0, y_end - offset),
-            _ => (y_start + offset, y_end - offset),
+            "left" => (physical_y_start + offset, 100000.0),
+            "right" => (-100000.0, physical_y_end - offset),
+            _ => (physical_y_start + offset, physical_y_end - offset),
         };
         println!("[build_brep_preview] clipping by y_min={} y_max={}", y_min, y_max);
         segments = clip_segments_by_y(&segments, y_min, y_max);
@@ -228,7 +234,7 @@ pub fn build_brep_preview(
     let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
         &segments, &params, show_travel, &mask, layer_min, layer_max,
     );
-    pack(verts, idxs, progress, [y_start, y_end])
+    pack(verts, idxs, progress, [physical_y_start, physical_y_end])
 }
 
 // ── Mesh exports (STL / OBJ / faceted STEP) ─────────────────────────────────
@@ -375,10 +381,13 @@ pub fn export_brep_step(
     if brep_params.trim_enabled {
         let offset = brep_params.trim_offset as f32;
         let (y_start, y_end) = get_scaffold_y_bounds(&segments);
+        let filament_radius = brep_params.radius as f32;
+        let physical_y_start = y_start - filament_radius;
+        let physical_y_end = y_end + filament_radius;
         let (y_min, y_max) = match brep_params.trim_side.as_deref().unwrap_or("both") {
-            "left" => (y_start + offset, 100000.0),
-            "right" => (-100000.0, y_end - offset),
-            _ => (y_start + offset, y_end - offset),
+            "left" => (physical_y_start + offset, 100000.0),
+            "right" => (-100000.0, physical_y_end - offset),
+            _ => (physical_y_start + offset, physical_y_end - offset),
         };
         segments = clip_segments_by_y(&segments, y_min, y_max);
     }
