@@ -138,7 +138,7 @@ export function Viewport() {
       setBuildMsg(brepPrev ? "Building B-Rep preview…" : "Building mesh…");
 
       try {
-        const data = await invoke<MeshData>(cmd, {
+        const ipcArgs = {
           parsed,
           params: tube,
           showTravel,
@@ -152,7 +152,17 @@ export function Viewport() {
           structureLength:  activeLength,
           linePathRadius:   activeArcRadius,
           fuseLayers:       activeFuse,
+        };
+        // ── Trim diagnostics — remove after confirming trim works ──────────
+        console.log(`[viewport] ${cmd} →`, {
+          trimEnabled: ipcArgs.trimEnabled,
+          trimOffset:  ipcArgs.trimOffset,
+          trimSide:    ipcArgs.trimSide,
+          structureWidth: ipcArgs.structureWidth,
+          linePathRadius: ipcArgs.linePathRadius,
         });
+        const data = await invoke<MeshData>(cmd, ipcArgs);
+        console.log(`[viewport] ${cmd} ← vertex_count=${data.vertex_count}  index_count=${data.index_count}  clean_y=[${data.clean_y_bounds}]`);
         if (!cancelled) {
           setBuildMsg(null);
           localScene.current?.setMesh(data);

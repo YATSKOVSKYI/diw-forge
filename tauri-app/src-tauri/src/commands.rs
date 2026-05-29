@@ -61,9 +61,20 @@ pub fn parse_gcode_text(text: String) -> ParseResult {
 
 /// Run the parametric scaffold generator.  Returns a `ParseResult` so the
 /// frontend can render it through the same mesh pipeline as imported G-code.
+///
+/// The generator always produces the **full untrimmed scaffold** — trim is a
+/// post-processing operation applied in `build_mesh` / `build_brep_preview`
+/// (mesh preview) or inside `write_brep_step` (cadcore BRep pipeline).
+/// Generating with `trim_applied=false` ensures `parsed` always represents
+/// the complete geometry so the FEM tab can freely enable / disable trim and
+/// change the offset without requiring a scaffold rebuild.
 #[tauri::command]
 pub fn generate_scaffold(params: PShapeScaffoldParams) -> Result<ParseResult, String> {
-    generate_p_shape_scaffold(&params).map_err(|e| e.to_string())
+    // Strip trim so the generator never clips the polylines.
+    // FEM trim happens exclusively in apply_trim / write_brep_step.
+    let mut p = params;
+    p.trim_applied = false;
+    generate_p_shape_scaffold(&p).map_err(|e| e.to_string())
 }
 
 /// Pure inspector — returns layout numbers without running the generator.
