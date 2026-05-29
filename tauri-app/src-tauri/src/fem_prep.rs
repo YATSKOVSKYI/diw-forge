@@ -219,20 +219,23 @@ fn clip_segment_axis(
     p1: [f32; 3], p2: [f32; 3], axis: usize, lo: f32, hi: f32, filament_radius: f32,
 ) -> Option<([f32; 3], [f32; 3])> {
     let d = p2[axis] - p1[axis];
+    let margin = filament_radius * 0.99;
+    let relaxed_lo = lo - margin;
+    let relaxed_hi = hi + margin;
+
     if d.abs() < 1.0e-5 {
         // Axis-aligned filament perpendicular to this trim direction:
         // keep when its physical envelope intersects the kept slab.
-        let margin = filament_radius * 0.99;
-        return if p1[axis] >= lo - margin && p1[axis] <= hi + margin {
+        return if p1[axis] >= relaxed_lo && p1[axis] <= relaxed_hi {
             Some((p1, p2))
         } else {
             None
         };
     }
     let (r0, r1) = if d > 0.0 {
-        ((lo - p1[axis]) / d, (hi - p1[axis]) / d)
+        ((relaxed_lo - p1[axis]) / d, (relaxed_hi - p1[axis]) / d)
     } else {
-        ((hi - p1[axis]) / d, (lo - p1[axis]) / d)
+        ((relaxed_hi - p1[axis]) / d, (relaxed_lo - p1[axis]) / d)
     };
     let t0 = r0.max(0.0);
     let t1 = r1.min(1.0);
@@ -247,6 +250,7 @@ fn clip_segment_axis(
     ];
     Some((lerp(t0), lerp(t1)))
 }
+
 
 /// Apply trim planes to the segment stream.
 ///
@@ -379,8 +383,8 @@ mod tests {
         let report = trim_segments(&segs, planes, 0.2);
         assert_eq!(report.kept.len(), 1);
         let seg = &report.kept[0];
-        assert!((seg.start[1] - 0.0).abs() < 1e-5, "start y not on plane: {:?}", seg.start);
-        assert!((seg.end[1]   - 4.0).abs() < 1e-5, "end y not on plane: {:?}",   seg.end);
+        assert!((seg.start[1] - (-0.198)).abs() < 1e-5, "start y not on relaxed plane: {:?}", seg.start);
+        assert!((seg.end[1]   - 4.198).abs() < 1e-5, "end y not on relaxed plane: {:?}",   seg.end);
         assert_eq!(report.clipped, 1);
         assert_eq!(report.dropped, 0);
     }

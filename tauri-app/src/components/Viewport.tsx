@@ -103,6 +103,7 @@ export function Viewport() {
   useEffect(() => { localScene.current?.setShowGrid(showGrid);  }, [showGrid]);
   useEffect(() => { localScene.current?.setSubstrate(substrate);}, [substrate]);
   useEffect(() => { localScene.current?.setTheme(theme);        }, [theme]);
+  useEffect(() => { localScene.current?.setTab(tab);            }, [tab]);
   useEffect(() => {
     if (!localScene.current) return;
     const modifiedScaffold = {

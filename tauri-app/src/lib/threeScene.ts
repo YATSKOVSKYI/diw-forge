@@ -82,6 +82,9 @@ export class ThreeScene {
   /** Z lift applied to the model when substrate is enabled (= substrate.thickness).
    *  Keeps the model bottom flush with the substrate top surface. */
   private substrateLift = 0;
+  private currentTab = "file";
+  private stencilCapsGroup: THREE.Group | null = null;
+  private activeMaterialColor = "#d7b48c";
   // Substrate surface normal map — cached across setSubstrate calls so the
   // canvas is only regenerated when the texture TYPE changes.
   private substrateNormalMap:     THREE.CanvasTexture | null = null;
@@ -149,6 +152,7 @@ export class ThreeScene {
       alpha:     false,
       premultipliedAlpha: false,
       powerPreference: "high-performance",
+      stencil: true,
     });
     this.renderer.localClippingEnabled = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -281,6 +285,7 @@ export class ThreeScene {
         alpha: false,
         premultipliedAlpha: false,
         powerPreference: "high-performance",
+        stencil: true,
       });
       this.renderer.localClippingEnabled = true;
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -337,6 +342,13 @@ export class ThreeScene {
 
   setStatsCallback(cb: ((stats: RenderStats) => void) | null) {
     this.statsCb = cb;
+  }
+
+  setTab(tab: string) {
+    this.currentTab = tab;
+    if (this.currentScaffold) {
+      this.setScaffold(this.currentScaffold);
+    }
   }
 
   private updateStats(now: number) {
@@ -461,6 +473,7 @@ export class ThreeScene {
   }
 
   setMaterial(m: MaterialState) {
+    this.activeMaterialColor = m.color;
     this.material.metalness        = m.metallic;
     this.material.roughness        = Math.max(m.roughness, 0.045);
     this.material.envMapIntensity  = this.renderState.env_intensity;
@@ -488,6 +501,7 @@ export class ThreeScene {
 
     // Normal map — regenerates only when texture type changes.
     this.applyNormalMap(m);
+    this.updateStencilCaps();
   }
 
   setTransform(t: TransformState) {
@@ -525,6 +539,7 @@ export class ThreeScene {
     this.updateEnvironmentLighting(r.environment);
     this.updateGroundAndShadowCamera();
     if (environmentChanged) this.setEnvironment(r.environment);
+    this.updateStencilCaps();
   }
 
   async loadHdriFile(file: File) {
@@ -728,7 +743,19 @@ export class ThreeScene {
         }
       `
     );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <dithering_fragment>",
+      `
+      #include <dithering_fragment>
+      if (!gl_FrontFacing) {
+        // Darken the back faces to make the inside of sliced tubes look solid!
+        gl_FragColor.rgb = gl_FragColor.rgb * 0.24;
+      }
+      `
+    );
   }
+
 
   // ── Procedural normal-map system ────────────────────────────────────────────
   //
@@ -1385,7 +1412,201 @@ export class ThreeScene {
     this.modelGroup.add(this.edgeLines);
   }
 
+  private updateStencilCaps() {
+    // 1. Clean up old stencil caps group
+    if (this.stencilCapsGroup) {
+      this.modelGroup.remove(this.stencilCapsGroup);
+      this.stencilCapsGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.geometry.dispose();
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => m.dispose());
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+      this.stencilCapsGroup = null;
+    }
+
+    const s = this.currentScaffold;
+    const isFem = this.currentTab === "fem";
+    
+    // Stencil caps are ONLY active when in the FEM tab, trim is enabled, and we have a valid mesh
+    if (!s || !s.trim_enabled || !isFem || !this.mesh || !this.mesh.geometry) {
+      return;
+    }
+
+    this.stencilCapsGroup = new THREE.Group();
+
+    // 2. Resolve bounds & active planes (same as visual planes in setScaffold)
+    const yStart = this.cleanYBounds ? this.cleanYBounds[0] : (this.baseBounds ? this.baseBounds.min.y : 0);
+    const yEnd = this.cleanYBounds ? this.cleanYBounds[1] : (this.baseBounds ? this.baseBounds.max.y : s.structure_width);
+    const xStart = this.cleanXBounds ? this.cleanXBounds[0] : (this.baseBounds ? this.baseBounds.min.x : 0);
+    const xEnd = this.cleanXBounds ? this.cleanXBounds[1] : (this.baseBounds ? this.baseBounds.max.x : s.structure_length);
+
+    const offset = s.trim_offset;
+    const yMin = yStart + offset;
+    const yMax = yEnd - offset;
+    const xMin = xStart + offset;
+    const xMax = xEnd - offset;
+
+    const trimSide = s.trim_side ?? "both";
+    const hasLeftY = trimSide === "both" || trimSide === "left" || trimSide === "all";
+    const hasRightY = trimSide === "both" || trimSide === "right" || trimSide === "all";
+    const hasFrontX = trimSide === "both_x" || trimSide === "front" || trimSide === "all";
+    const hasBackX = trimSide === "both_x" || trimSide === "back" || trimSide === "all";
+
+    // Set up the exact THREE.Plane objects we are using
+    const leftYPlane  = new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMin);
+    const rightYPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), yMax);
+    const frontXPlane = new THREE.Plane(new THREE.Vector3(1, 0, 0), -xMin);
+    const backXPlane  = new THREE.Plane(new THREE.Vector3(-1, 0, 0), xMax);
+
+    const activePlanes: Array<{ plane: THREE.Plane, geomType: 'Y' | 'X', constant: number, capConstant: number }> = [];
+    if (hasLeftY)  activePlanes.push({ plane: leftYPlane,  geomType: 'Y', constant: yMin, capConstant: yMin + 0.02 });
+    if (hasRightY) activePlanes.push({ plane: rightYPlane, geomType: 'Y', constant: yMax, capConstant: yMax - 0.02 });
+    if (hasFrontX) activePlanes.push({ plane: frontXPlane, geomType: 'X', constant: xMin, capConstant: xMin + 0.02 });
+    if (hasBackX)  activePlanes.push({ plane: backXPlane,  geomType: 'X', constant: xMax, capConstant: xMax - 0.02 });
+
+    if (activePlanes.length === 0) return;
+
+    // Full array of all planes clipping the solid geometry itself
+    const allClips = activePlanes.map(ap => ap.plane);
+
+    // Calculate dimensions for the capping plane geometry (matching visual planes in setScaffold)
+    const length = (this.baseBounds
+      ? (this.baseBounds.max.x - this.baseBounds.min.x)
+      : s.structure_length) + 10;
+    const width = (this.baseBounds
+      ? (this.baseBounds.max.y - this.baseBounds.min.y)
+      : s.structure_width) + 10;
+    const height = (this.baseBounds
+      ? (this.baseBounds.max.z - this.baseBounds.min.z)
+      : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter) + 5;
+
+    const centerX = this.baseBounds
+      ? (this.baseBounds.min.x + this.baseBounds.max.x) / 2
+      : length / 2;
+    const centerY = this.baseBounds
+      ? (this.baseBounds.min.y + this.baseBounds.max.y) / 2
+      : width / 2;
+    const centerZ = this.baseBounds
+      ? (this.baseBounds.min.z + this.baseBounds.max.z) / 2
+      : height / 2;
+
+    const planeGeomY = new THREE.PlaneGeometry(length, height);
+    const planeGeomX = new THREE.PlaneGeometry(width, height);
+
+    // Render order tracking: stencil group for plane i must render first, followed by its cap.
+    // Base renderOrder high to make sure it draws on top of substrate and grid.
+    let baseOrder = 100;
+
+    for (let i = 0; i < activePlanes.length; i++) {
+      const ap = activePlanes[i];
+      const plane = ap.plane;
+
+      // ── Stencil Pass Groups ────────────────────────────────────────────────
+      // Mesh 1: Back faces increment stencil
+      const matBack = new THREE.MeshBasicMaterial({
+        depthWrite: false,
+        depthTest: false,
+        colorWrite: false,
+        stencilWrite: true,
+        stencilFunc: THREE.AlwaysStencilFunc,
+        stencilFail: THREE.IncrementWrapStencilOp,
+        stencilZFail: THREE.IncrementWrapStencilOp,
+        stencilZPass: THREE.IncrementWrapStencilOp,
+        clippingPlanes: [plane],
+        side: THREE.BackSide,
+      });
+
+      // Mesh 2: Front faces decrement stencil
+      const matFront = new THREE.MeshBasicMaterial({
+        depthWrite: false,
+        depthTest: false,
+        colorWrite: false,
+        stencilWrite: true,
+        stencilFunc: THREE.AlwaysStencilFunc,
+        stencilFail: THREE.DecrementWrapStencilOp,
+        stencilZFail: THREE.DecrementWrapStencilOp,
+        stencilZPass: THREE.DecrementWrapStencilOp,
+        clippingPlanes: [plane],
+        side: THREE.FrontSide,
+      });
+
+      const stencilMeshBack = new THREE.Mesh(this.mesh.geometry, matBack);
+      stencilMeshBack.renderOrder = baseOrder;
+      
+      const stencilMeshFront = new THREE.Mesh(this.mesh.geometry, matFront);
+      stencilMeshFront.renderOrder = baseOrder;
+
+      this.stencilCapsGroup.add(stencilMeshBack);
+      this.stencilCapsGroup.add(stencilMeshFront);
+
+      // ── Stencil Cap Plane Mesh ─────────────────────────────────────────────
+      // We must clip this cap mesh by all active planes EXCEPT Plane P itself
+      const capClips = allClips.filter(p => p !== plane);
+
+      // Create physical material matching the filament settings
+      const capMat = new THREE.MeshPhysicalMaterial({
+        color:              new THREE.Color(this.activeMaterialColor),
+        roughness:          this.material.roughness,
+        metalness:          this.material.metalness,
+        clearcoat:          this.material.clearcoat,
+        clearcoatRoughness: this.material.clearcoatRoughness,
+        sheen:              this.material.sheen,
+        sheenRoughness:     this.material.sheenRoughness,
+        sheenColor:         this.material.sheenColor ? this.material.sheenColor.clone() : undefined,
+        envMapIntensity:    this.material.envMapIntensity,
+        side:               THREE.DoubleSide,
+        clippingPlanes:     capClips,
+        stencilWrite:       true,
+        stencilFunc:        THREE.NotEqualStencilFunc,
+        stencilRef:         0,
+        stencilFail:        THREE.ReplaceStencilOp,
+        stencilZFail:       THREE.ReplaceStencilOp,
+        stencilZPass:       THREE.ReplaceStencilOp,
+      });
+
+      // Match the correct geometry, position, and rotation of the visual pink planes
+      let capMesh: THREE.Mesh;
+      if (ap.geomType === 'Y') {
+        capMesh = new THREE.Mesh(planeGeomY, capMat);
+        capMesh.rotation.x = Math.PI / 2;
+        capMesh.position.set(centerX, ap.capConstant, centerZ);
+      } else {
+        capMesh = new THREE.Mesh(planeGeomX, capMat);
+        capMesh.rotation.y = Math.PI / 2;
+        capMesh.position.set(ap.capConstant, centerY, centerZ);
+      }
+
+      capMesh.renderOrder = baseOrder + 1;
+
+      this.stencilCapsGroup.add(capMesh);
+
+      // Increment renderOrder so the next plane renders its stencil mask and cap on top of this one
+      baseOrder += 2;
+    }
+
+    this.modelGroup.add(this.stencilCapsGroup);
+  }
+
   private clearMesh() {
+    if (this.stencilCapsGroup) {
+      this.modelGroup.remove(this.stencilCapsGroup);
+      this.stencilCapsGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.geometry.dispose();
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => m.dispose());
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+      this.stencilCapsGroup = null;
+    }
     if (this.edgeLines) {
       this.modelGroup.remove(this.edgeLines);
       this.edgeLines.geometry.dispose();
@@ -1720,11 +1941,32 @@ export class ThreeScene {
       this.modelGroup.add(this.trimPlanesGroup);
     }
 
-    // 4. ── Three.js Local Clipping Planes are not needed because the Rust-side
-    // mesh generation already physically clips the polylines and generates
-    // perfectly flat closed caps at the boundary, ensuring solid tubes.
-    this.material.clippingPlanes = null;
-    this.edgeMaterial.clippingPlanes = null;
+    // 4. ── Three.js Local Clipping Planes ────────────────────────────────────
+    // Dynamic GPU-level clipping planes that slice meshes exactly at the trim boundaries,
+    // ensuring parallel and perpendicular filaments are shaved perfectly flat.
+    const clipPlanes: THREE.Plane[] = [];
+    if (s.trim_enabled) {
+      if (hasLeftY)  clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMin));
+      if (hasRightY) clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, -1, 0), yMax));
+      if (hasFrontX) clipPlanes.push(new THREE.Plane(new THREE.Vector3(1, 0, 0), -xMin));
+      if (hasBackX)  clipPlanes.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), xMax));
+    }
+
+    const targetPlanes = clipPlanes.length > 0 ? clipPlanes : null;
+    this.material.clippingPlanes = targetPlanes;
+    this.edgeMaterial.clippingPlanes = targetPlanes;
+
+    if (this.mesh) {
+      if (this.mesh.customDepthMaterial) {
+        this.mesh.customDepthMaterial.clippingPlanes = targetPlanes;
+      }
+      if (this.mesh.customDistanceMaterial) {
+        this.mesh.customDistanceMaterial.clippingPlanes = targetPlanes;
+      }
+    }
+    this.updateStencilCaps();
+
+
 
     // 5. ── Handle Electrodes ──────────────────────────────────────────────────
     if (this.electrodesGroup) {
