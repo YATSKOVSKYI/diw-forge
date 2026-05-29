@@ -113,13 +113,14 @@ export function Viewport() {
   }, [scaffold, tab]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
-  const trimActive      = tab === "fem" && scaffold.trim_enabled && scaffold.trim_applied;
+  const trimActive      = scaffold.trim_enabled && scaffold.trim_applied;
   const activeOffset    = trimActive ? (scaffold.applied_trim_offset ?? scaffold.trim_offset) : 0;
   const activeSide      = trimActive ? scaffold.trim_side         : "";
-  const activeWidth     = trimActive ? scaffold.structure_width   : 0;
-  const activeLength    = trimActive ? scaffold.structure_length  : 0;
+  const isScaffold      = fileName?.startsWith("Scaffold") ?? false;
+  const activeWidth     = (trimActive && isScaffold) ? scaffold.structure_width   : null;
+  const activeLength    = (trimActive && isScaffold) ? scaffold.structure_length  : null;
   const activeArcRadius = trimActive ? (scaffold.line_path_radius ?? 0) : 0;
-  const activeFuse      = tab === "fem" && scaffold.fuse_layers;
+  const activeFuse      = scaffold.fuse_layers;
 
   useEffect(() => {
     if (!parsed) {

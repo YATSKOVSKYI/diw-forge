@@ -1271,6 +1271,7 @@ mod tests {
             trim_enabled:         false,
             trim_applied:         false,
             trim_offset:          0.0,
+            applied_trim_offset:  None,
             trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
             electrode_thickness:  0.5,
