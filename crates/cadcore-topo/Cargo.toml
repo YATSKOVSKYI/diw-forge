@@ -1,9 +1,0 @@
-[package]
-name    = "cadcore-topo"
-version = "0.1.13"
-edition = "2021"
-
-[dependencies]
-slotmap      = "1"
-cadcore-geom = "0.1"
-cadcore-math = "0.1"
