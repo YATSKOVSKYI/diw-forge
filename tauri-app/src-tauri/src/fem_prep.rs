@@ -159,41 +159,62 @@ impl TrimPlanes {
     /// When structure dims are *not* available (imported G-code) the fallback
     /// uses the segment centreline bounds ± filament_radius.  This replicates
     /// the old behaviour for non-scaffold models.
+    /// `arc_radius`: `line_path_radius` from scaffold params.  When > 0 the
+    /// effective offset is raised to at least this value so the cut never lands
+    /// inside the U-turn arc (which would produce a segment-level approximation
+    /// artefact in the mesh preview, analogous to the angled-cap bug in the BRep
+    /// export).
     pub fn from_params(
         bounds:           ScaffoldBounds,
         filament_radius:  f32,
         offset:           f32,
         side:             TrimSide,
-        structure_width:  Option<f32>,   // scaffold Y extent (leg direction)
-        structure_length: Option<f32>,   // scaffold X extent (leg direction)
+        structure_width:  Option<f32>,
+        structure_length: Option<f32>,
+        arc_radius:       f32,   // line_path_radius; 0 = no arc correction
     ) -> Self {
         if side == TrimSide::None {
             return Self::open();
         }
 
-        // ── Y reference ───────────────────────────────────────────────────────
+        // ── Reference bounds ──────────────────────────────────────────────────
         let (y_lo, y_hi) = match structure_width {
             Some(w) => (bounds.y_start.min(0.0), w.max(bounds.y_end)),
             None    => (bounds.y_start - filament_radius,
                         bounds.y_end   + filament_radius),
         };
-        // ── X reference ───────────────────────────────────────────────────────
         let (x_lo, x_hi) = match structure_length {
             Some(l) => (bounds.x_start.min(0.0), l.max(bounds.x_end)),
             None    => (bounds.x_start - filament_radius,
                         bounds.x_end   + filament_radius),
         };
 
+        // ── Effective offset (mirrors logic in brep::pipeline::build_trim_planes)
+        //
+        // • Raise to arc_radius so the cut is always on the straight leg
+        // • Clamp so planes can't invert (kept slab ≥ 2×filament_radius)
+        let base   = offset.max(arc_radius);
+        let min_sl = filament_radius * 2.0;
+        let eff_y  = base.min(((y_hi - y_lo) - min_sl) * 0.5).max(0.0);
+        let eff_x  = base.min(((x_hi - x_lo) - min_sl) * 0.5).max(0.0);
+
         Self {
-            y_min: if side.cut_y_left()  { y_lo + offset } else { -OPEN },
-            y_max: if side.cut_y_right() { y_hi - offset } else {  OPEN },
-            x_min: if side.cut_x_front() { x_lo + offset } else { -OPEN },
-            x_max: if side.cut_x_back()  { x_hi - offset } else {  OPEN },
+            y_min: if side.cut_y_left()  { y_lo + eff_y } else { -OPEN },
+            y_max: if side.cut_y_right() { y_hi - eff_y } else {  OPEN },
+            x_min: if side.cut_x_front() { x_lo + eff_x } else { -OPEN },
+            x_max: if side.cut_x_back()  { x_hi - eff_x } else {  OPEN },
         }
     }
 }
 
 /// Sutherland–Hodgman style clip on a single axis.  `axis = 0` → x, `axis = 1` → y.
+///
+/// A segment that starts EXACTLY on the trim boundary and then exits the kept
+/// slab (e.g. an arc segment starting at y=trim_hi and going upward) would
+/// produce t0=t1=0 → a zero-length degenerate result.  We return `None` for
+/// these: they contribute nothing to the mesh and would add a duplicate point
+/// to the polyline, confusing the tube mesh cap direction or causing
+/// `SweepError::CoincidentWaypoints` in the BRep pipeline.
 fn clip_segment_axis(
     p1: [f32; 3], p2: [f32; 3], axis: usize, lo: f32, hi: f32,
 ) -> Option<([f32; 3], [f32; 3])> {
@@ -214,7 +235,8 @@ fn clip_segment_axis(
     };
     let t0 = r0.max(0.0);
     let t1 = r1.min(1.0);
-    if t0 > t1 {
+    // Reject degenerate zero-length results (t0 ≥ t1 or both == 0).
+    if t1 - t0 < 1.0e-7 {
         return None;
     }
     let lerp = |t: f32| [
@@ -331,6 +353,7 @@ mod tests {
             TrimSide::Both,
             /* structure_width = */ Some(5.0),   // y_max_trim = 5.0 - 0.5 = 4.5
             /* structure_length = */ None,
+            /* arc_radius = */ 0.0,
         );
         let report = trim_segments(&segs, planes);
         assert!(report.dropped >= 1,

@@ -94,12 +94,10 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   feed_diameter:        1.75,
   trim_enabled:         false,
   trim_applied:         false,
-  // Trim distance inward from the structural face (anchored to structure_width /
-  // structure_length, NOT to arc-tip segment bounds).  0.5 mm = default
-  // line_path_radius, which removes the entire U-turn arc and leaves a clean
-  // flat cap on the straight leg end.  Users can set 0 to trim exactly at the
-  // structural face, or increase to remove more material.
-  trim_offset:          0.5,
+  // = filament_diameter / 2 for the default 0.40 mm filament.
+  // The kernel automatically clamps this up to line_path_radius so the cut
+  // is never mid-arc (which would produce an angled cap face in the BRep export).
+  trim_offset:          0.2,
   trim_side:            "both",
   electrodes_enabled:   false,
   electrode_thickness:  0.5,

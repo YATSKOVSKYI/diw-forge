@@ -197,10 +197,9 @@ impl Default for PShapeScaffoldParams {
             feed_diameter:        1.75,
             trim_enabled:         false,
             trim_applied:         false,
-            // 0.5 mm = default line_path_radius → removes the entire U-turn arc
-            // and produces a clean flat cap at the straight-leg end.
-            // See types.ts SCAFFOLD_DEFAULTS for full rationale.
-            trim_offset:          0.5,
+            // = filament_diameter / 2 for the default 0.40 mm filament.
+            // The kernel raises this to line_path_radius automatically.
+            trim_offset:          0.2,
             trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
             electrode_thickness:  0.5, // 0.5 mm silver plates
