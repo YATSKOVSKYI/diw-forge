@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Switch }   from "@/components/ui/Toggle";
+import { Button }   from "@/components/ui/Button";
 import { useApp }   from "@/store";
 import {
   ShieldCheck,
@@ -65,7 +66,7 @@ export function FemTab() {
           structure_length: scaffold.structure_length,
           structure_width: scaffold.structure_width,
           trim_enabled: scaffold.trim_enabled && scaffold.trim_applied,
-          trim_offset: scaffold.trim_offset,
+          trim_offset: scaffold.applied_trim_offset ?? scaffold.trim_offset,
           trim_side: scaffold.trim_side,
           electrodes_enabled: scaffold.electrodes_enabled,
           electrode_thickness: scaffold.electrode_thickness,
@@ -109,7 +110,7 @@ export function FemTab() {
     scaffold.structure_width,
     scaffold.trim_enabled,
     scaffold.trim_applied,
-    scaffold.trim_offset,
+    scaffold.applied_trim_offset,
     scaffold.trim_side,
     scaffold.electrodes_enabled,
     scaffold.electrode_thickness,
@@ -137,32 +138,56 @@ export function FemTab() {
               min={0.0} max={5.0} step={0.01} digits={2}
               onChange={(v) => setScaffold({ trim_offset: v })}
             />
-            <Switch
-              label="Trim filaments"
-              hint="Apply plane clipping to the printed filaments"
-              checked={scaffold.trim_applied}
-              onChange={(v) => {
-                // Auto-bump to filament_radius when first enabling.
-                // The kernel automatically raises this further to
-                // line_path_radius when needed, so the cut stays on
-                // the straight-leg portion.
-                const patch: Partial<typeof scaffold> = { trim_applied: v };
-                if (v && scaffold.trim_offset <= 1e-4) {
-                  patch.trim_offset = scaffold.filament_diameter / 2;
-                }
-                setScaffold(patch);
-              }}
-            />
+            <div className="space-y-1.5 pt-1">
+              <span className="text-[11px] text-muted-foreground leading-none">Trim filaments</span>
+              <div className="flex gap-2">
+                <Button
+                  variant="primary"
+                  size="md"
+                  className="flex-1 font-semibold"
+                  onClick={() => {
+                    let nextOffset = scaffold.trim_offset;
+                    if (nextOffset <= 1e-4) {
+                      nextOffset = scaffold.filament_diameter / 2;
+                    }
+                    setScaffold({
+                      trim_applied: true,
+                      applied_trim_offset: nextOffset,
+                      trim_offset: nextOffset, // Keep slider in sync
+                    });
+                  }}
+                >
+                  Trim filaments
+                </Button>
+                {scaffold.trim_applied && (
+                  <Button
+                    variant="outline"
+                    size="md"
+                    onClick={() => {
+                      setScaffold({
+                        trim_applied: false,
+                        applied_trim_offset: null,
+                      });
+                    }}
+                  >
+                    Reset
+                  </Button>
+                )}
+              </div>
+              <p className="text-[9px] text-muted-foreground leading-normal mt-0.5">
+                Apply plane clipping to the printed filaments at the current offset.
+              </p>
+            </div>
             <div className="space-y-2.5 pt-0.5">
               <span className="text-[11px] text-muted-foreground leading-none">Trimming side</span>
               
               <div className="space-y-1">
                 <div className="flex justify-between items-center text-[9px] font-semibold tracking-wider text-muted-foreground/60 uppercase">
-                  <span>Y-Axis (Left / Right)</span>
+                  <span>X-Axis (Left / Right)</span>
                 </div>
                 <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
-                  {(["both", "left", "right"] as TrimSide[]).map((side) => {
-                    const label = side === "both" ? "Both Y" : side === "left" ? "Left only" : "Right only";
+                  {(["both_x", "front", "back"] as TrimSide[]).map((side) => {
+                    const label = side === "both_x" ? "Both X" : side === "front" ? "Left only" : "Right only";
                     const active = scaffold.trim_side === side;
                     return (
                       <button
@@ -185,11 +210,11 @@ export function FemTab() {
 
               <div className="space-y-1">
                 <div className="flex justify-between items-center text-[9px] font-semibold tracking-wider text-muted-foreground/60 uppercase">
-                  <span>X-Axis (Front / Back)</span>
+                  <span>Y-Axis (Front / Back)</span>
                 </div>
                 <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
-                  {(["both_x", "front", "back"] as TrimSide[]).map((side) => {
-                    const label = side === "both_x" ? "Both X" : side === "front" ? "Front only" : "Back only";
+                  {(["both", "left", "right"] as TrimSide[]).map((side) => {
+                    const label = side === "both" ? "Both Y" : side === "left" ? "Front only" : "Back only";
                     const active = scaffold.trim_side === side;
                     return (
                       <button

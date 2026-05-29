@@ -151,6 +151,9 @@ pub struct PShapeScaffoldParams {
     /// Distance to trim from opposing ends, in mm (usually a fraction of filament diameter).
     #[serde(default)]
     pub trim_offset: f32,
+    /// The applied trimming offset (if any).
+    #[serde(default)]
+    pub applied_trim_offset: Option<f32>,
     /// Which side(s) to trim.
     #[serde(default)]
     pub trim_side: TrimSide,
@@ -200,6 +203,7 @@ impl Default for PShapeScaffoldParams {
             // = filament_diameter / 2 for the default 0.40 mm filament.
             // The kernel raises this to line_path_radius automatically.
             trim_offset:          0.2,
+            applied_trim_offset:  None,
             trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
             electrode_thickness:  0.5, // 0.5 mm silver plates

@@ -114,7 +114,7 @@ export function Viewport() {
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
   const trimActive      = tab === "fem" && scaffold.trim_enabled && scaffold.trim_applied;
-  const activeOffset    = trimActive ? scaffold.trim_offset       : 0;
+  const activeOffset    = trimActive ? (scaffold.applied_trim_offset ?? scaffold.trim_offset) : 0;
   const activeSide      = trimActive ? scaffold.trim_side         : "";
   const activeWidth     = trimActive ? scaffold.structure_width   : 0;
   const activeLength    = trimActive ? scaffold.structure_length  : 0;
