@@ -1570,12 +1570,24 @@ export class ThreeScene {
     // Create the group
     this.electrodesGroup = new THREE.Group();
 
-    // Compute dimensions
-    const length = s.structure_length;
-    const width = s.structure_width;
+    // Compute dimensions dynamically based on baseBounds to ensure perfect alignment
+    const boundsMinY = this.baseBounds ? this.baseBounds.min.y : s.trim_offset;
+    const boundsMaxY = this.baseBounds ? this.baseBounds.max.y : s.structure_width - s.trim_offset;
+
+    const length = this.baseBounds
+      ? (this.baseBounds.max.x - this.baseBounds.min.x)
+      : s.structure_length;
     const thickness = s.electrode_thickness;
-    // zmax = layer_spacing * (layer_count - 1) + filament_diameter
-    const height = s.layer_spacing * (s.layer_count - 1) + s.filament_diameter;
+    const height = this.baseBounds
+      ? (this.baseBounds.max.z - this.baseBounds.min.z)
+      : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter;
+
+    const centerX = this.baseBounds
+      ? (this.baseBounds.min.x + this.baseBounds.max.x) / 2
+      : length / 2;
+    const centerZ = this.baseBounds
+      ? (this.baseBounds.min.z + this.baseBounds.max.z) / 2
+      : height / 2;
 
     // We use a high-fidelity physical material for wowed metallic silver electrodes
     const electrodeMat = new THREE.MeshPhysicalMaterial({
@@ -1603,13 +1615,13 @@ export class ThreeScene {
     rightPlate.castShadow = true;
     rightPlate.receiveShadow = true;
 
-    // Position of left plate: Y centered at s.trim_offset - thickness / 2, Z centered at height / 2, X centered at length / 2
-    const yLeft = s.trim_offset - thickness / 2;
-    leftPlate.position.set(length / 2, yLeft, height / 2);
+    // Position of left plate: right side flush with boundsMinY
+    const yLeft = boundsMinY - thickness / 2;
+    leftPlate.position.set(centerX, yLeft, centerZ);
 
-    // Position of right plate: Y centered at width - s.trim_offset + thickness / 2, Z centered at height / 2, X centered at length / 2
-    const yRight = width - s.trim_offset + thickness / 2;
-    rightPlate.position.set(length / 2, yRight, height / 2);
+    // Position of right plate: left side flush with boundsMaxY
+    const yRight = boundsMaxY + thickness / 2;
+    rightPlate.position.set(centerX, yRight, centerZ);
 
     const trimSide = s.trim_side ?? "both";
     const hasLeft = trimSide === "both" || trimSide === "left";
