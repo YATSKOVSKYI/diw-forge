@@ -484,11 +484,44 @@ export interface LongitudinalDiag {
   plane_normal: [number, number, number];
 }
 
+/** Full derivation chain for the computed trim planes. */
+export interface TrimPlanesInfo {
+  planes_active: number;
+  ref_y_lo: number;
+  ref_y_hi: number;
+  ref_x_lo: number;
+  ref_x_hi: number;
+  /** null = that side is not being trimmed */
+  cut_y_min: number | null;
+  cut_y_max: number | null;
+  cut_x_min: number | null;
+  cut_x_max: number | null;
+  requested_offset: number;
+  effective_offset_y: number;
+  effective_offset_x: number;
+  arc_radius: number;
+  offset_raised_by_arc: boolean;
+}
+
+/** Per-toolpath clip statistics — how many paths were actually cut. */
+export interface ClipStats {
+  paths_total: number;
+  paths_clipped: number;
+  paths_unchanged: number;
+  paths_dropped: number;
+  sub_polys_total: number;
+  flat_caps_start: number;
+  flat_caps_end: number;
+}
+
 export interface TrimDiagnostics {
   total_toolpaths: number;
   successful_toolpaths: number;
   failed_toolpaths: number;
   errors: TrimErrorDiag[];
   longitudinal_disappeared: LongitudinalDiag[];
+  /** null when trim is disabled */
+  planes_info: TrimPlanesInfo | null;
+  clip_stats: ClipStats;
 }
 

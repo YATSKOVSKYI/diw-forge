@@ -706,6 +706,54 @@ pub struct LongitudinalDiag {
     pub plane_normal: [f64; 3],
 }
 
+/// The derivation chain for the computed trim planes.
+/// Lets the UI surface exactly why the cut landed where it did.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TrimPlanesInfo {
+    /// Number of active clip planes (0 when trim is disabled or no side is selected).
+    pub planes_active: usize,
+    /// Reference scaffold bounds used to anchor the planes.
+    pub ref_y_lo: f64,
+    pub ref_y_hi: f64,
+    pub ref_x_lo: f64,
+    pub ref_x_hi: f64,
+    /// Actual cut Y positions — None when that side is not being trimmed.
+    pub cut_y_min: Option<f64>,
+    pub cut_y_max: Option<f64>,
+    /// Actual cut X positions — None when that side is not being trimmed.
+    pub cut_x_min: Option<f64>,
+    pub cut_x_max: Option<f64>,
+    /// User-requested trim offset (mm).
+    pub requested_offset: f64,
+    /// Effective Y offset after arc-radius guard and inversion clamp.
+    pub effective_offset_y: f64,
+    /// Effective X offset after arc-radius guard and inversion clamp.
+    pub effective_offset_x: f64,
+    /// `line_path_radius` that may have raised the base offset.
+    pub arc_radius: f64,
+    /// `true` when `arc_radius > requested_offset` — the cut was pushed outward.
+    pub offset_raised_by_arc: bool,
+}
+
+/// How many toolpaths were actually affected by clip_polyline.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ClipStats {
+    /// Total toolpaths submitted to the clipper.
+    pub paths_total: usize,
+    /// Toolpaths that had at least one endpoint land on a trim plane (→ flat cap).
+    pub paths_clipped: usize,
+    /// Toolpaths that passed through unchanged (entirely inside the slab).
+    pub paths_unchanged: usize,
+    /// Toolpaths fully outside the slab — produced no sub-polylines.
+    pub paths_dropped: usize,
+    /// Total sub-polylines produced (> paths_total when a path crosses two planes).
+    pub sub_polys_total: usize,
+    /// Sub-polys whose *start* lies on a trim plane → flat start cap will be generated.
+    pub flat_caps_start: usize,
+    /// Sub-polys whose *end* lies on a trim plane → flat end cap will be generated.
+    pub flat_caps_end: usize,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TrimDiagnostics {
     pub total_toolpaths: usize,
@@ -713,6 +761,76 @@ pub struct TrimDiagnostics {
     pub failed_toolpaths: usize,
     pub errors: Vec<TrimErrorDiag>,
     pub longitudinal_disappeared: Vec<LongitudinalDiag>,
+    /// Plane derivation info — `None` when trim is disabled.
+    pub planes_info: Option<TrimPlanesInfo>,
+    /// Per-toolpath clip statistics.
+    pub clip_stats: ClipStats,
+}
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+
+/// Extract structured plane positions and derive effective offsets from a set of
+/// clip planes.  Mirrors the computation inside `build_trim_planes` so the UI
+/// can display the full derivation chain without re-running the builder.
+fn compute_trim_planes_info(
+    params: &BrepParams,
+    planes: &[ClipPlane],
+    tps: &[&Toolpath],
+) -> TrimPlanesInfo {
+    let mut cut_y_min: Option<f64> = None;
+    let mut cut_y_max: Option<f64> = None;
+    let mut cut_x_min: Option<f64> = None;
+    let mut cut_x_max: Option<f64> = None;
+
+    for plane in planes {
+        let n = plane.normal.as_vec();
+        if n.y > 0.5       { cut_y_min = Some(plane.origin.y); }
+        else if n.y < -0.5 { cut_y_max = Some(plane.origin.y); }
+        else if n.x > 0.5  { cut_x_min = Some(plane.origin.x); }
+        else if n.x < -0.5 { cut_x_max = Some(plane.origin.x); }
+    }
+
+    // Reference bounds — mirrors build_trim_planes exactly.
+    let (ref_y_lo, ref_y_hi) = if params.structure_width > 0.0 {
+        let seg_y_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[1]).fold(f64::MAX, f64::min);
+        (seg_y_min.min(0.0), params.structure_width)
+    } else {
+        let y_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[1]).fold(f64::MAX, f64::min);
+        let y_max = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[1]).fold(f64::MIN, f64::max);
+        (y_min, y_max)
+    };
+    let (ref_x_lo, ref_x_hi) = if params.structure_length > 0.0 {
+        let seg_x_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[0]).fold(f64::MAX, f64::min);
+        (seg_x_min.min(0.0), params.structure_length)
+    } else {
+        let x_min = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[0]).fold(f64::MAX, f64::min);
+        let x_max = tps.iter().flat_map(|tp| tp.points.iter())
+            .map(|p| p[0]).fold(f64::MIN, f64::max);
+        (x_min, x_max)
+    };
+
+    let base       = params.trim_offset.max(params.line_path_radius);
+    let min_slab   = params.radius * 2.0;
+    let eff_y = base.min(((ref_y_hi - ref_y_lo) - min_slab) * 0.5).max(0.0);
+    let eff_x = base.min(((ref_x_hi - ref_x_lo) - min_slab) * 0.5).max(0.0);
+
+    TrimPlanesInfo {
+        planes_active: planes.len(),
+        ref_y_lo, ref_y_hi,
+        ref_x_lo, ref_x_hi,
+        cut_y_min, cut_y_max,
+        cut_x_min, cut_x_max,
+        requested_offset: params.trim_offset,
+        effective_offset_y: eff_y,
+        effective_offset_x: eff_x,
+        arc_radius: params.line_path_radius,
+        offset_raised_by_arc: params.line_path_radius > params.trim_offset,
+    }
 }
 
 /// Compute diagnostics for trimming.
@@ -720,10 +838,18 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
     let mut errors = Vec::new();
     let mut longitudinal_disappeared = Vec::new();
 
-    let clip_planes = build_trim_planes(params, &toolpaths.iter().collect::<Vec<_>>());
+    let tp_refs: Vec<&Toolpath> = toolpaths.iter().collect();
+    let clip_planes = build_trim_planes(params, &tp_refs);
     let filament_radius = params.radius;
 
-    // 1. Analyze for longitudinal disappeared cylinders
+    // ── Trim planes info ─────────────────────────────────────────────────────
+    let planes_info = if params.trim_enabled && !clip_planes.is_empty() {
+        Some(compute_trim_planes_info(params, &clip_planes, &tp_refs))
+    } else {
+        None
+    };
+
+    // ── 1. Longitudinal disappeared cylinders ────────────────────────────────
     for (tp_idx, tp) in toolpaths.iter().enumerate() {
         for seg_idx in 0..tp.points.len().saturating_sub(1) {
             let p1 = tp.points[seg_idx];
@@ -740,7 +866,6 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
             for plane in &clip_planes {
                 let dot = plane.normal.dot_vec(seg_dir_unit);
                 if dot.abs() < 1.0e-3 {
-                    // Segment is parallel to the plane
                     let dist = plane.normal.dot_vec(p1_pt - plane.origin);
                     let margin = filament_radius * 0.99;
                     if dist < 0.0 && dist.abs() >= margin && dist.abs() < filament_radius {
@@ -760,9 +885,18 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         }
     }
 
-    // 2. Perform a dry-run sweep for each toolpath to catch SweepErrors
+    // ── 2. Dry-run sweep + clip statistics ───────────────────────────────────
     let mut successful_toolpaths = 0;
-    let mut failed_toolpaths = 0;
+    let mut failed_toolpaths     = 0;
+    let mut clip_stats = ClipStats {
+        paths_total:    0,
+        paths_clipped:  0,
+        paths_unchanged: 0,
+        paths_dropped:  0,
+        sub_polys_total: 0,
+        flat_caps_start: 0,
+        flat_caps_end:   0,
+    };
 
     let sweep_path_radius_global = if params.line_path_radius > 0.0 {
         params.line_path_radius
@@ -772,6 +906,8 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
     let on_plane_tol = params.radius * 1.0e-3;
 
     for (tp_idx, tp) in toolpaths.iter().enumerate() {
+        clip_stats.paths_total += 1;
+
         let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
 
         let sub_polys: Vec<Vec<Point3>> = if clip_planes.is_empty() {
@@ -781,11 +917,13 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         };
 
         if sub_polys.is_empty() {
+            clip_stats.paths_dropped += 1;
             successful_toolpaths += 1;
             continue;
         }
 
-        let mut tp_failed = false;
+        let mut tp_had_cut  = false;
+        let mut tp_failed   = false;
 
         for raw_sub in &sub_polys {
             let sub_poly: Vec<Point3> = raw_sub
@@ -802,10 +940,24 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
                 continue;
             }
 
-            let start_cut_normal = cut_normal_at(*sub_poly.first().unwrap(), &clip_planes, on_plane_tol);
-            let end_cut_normal = cut_normal_at(*sub_poly.last().unwrap(), &clip_planes, on_plane_tol);
+            clip_stats.sub_polys_total += 1;
 
-            let path_segs = cadcore_path_segments(&sub_poly, sweep_path_radius_global, params.radius);
+            let start_cut_normal =
+                cut_normal_at(*sub_poly.first().unwrap(), &clip_planes, on_plane_tol);
+            let end_cut_normal =
+                cut_normal_at(*sub_poly.last().unwrap(), &clip_planes, on_plane_tol);
+
+            if start_cut_normal.is_some() {
+                clip_stats.flat_caps_start += 1;
+                tp_had_cut = true;
+            }
+            if end_cut_normal.is_some() {
+                clip_stats.flat_caps_end += 1;
+                tp_had_cut = true;
+            }
+
+            let path_segs =
+                cadcore_path_segments(&sub_poly, sweep_path_radius_global, params.radius);
             if path_segs.is_empty() {
                 continue;
             }
@@ -825,19 +977,33 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
                 start_cut_normal,
                 end_cut_normal,
             ) {
-                Ok(_) => {},
+                Ok(_) => {}
                 Err(err) => {
                     tp_failed = true;
                     errors.push(TrimErrorDiag {
                         toolpath_index: tp_idx,
                         error_type: format!("{:?}", err),
                         message: err.to_string(),
-                        start_point: [sub_poly.first().unwrap().x, sub_poly.first().unwrap().y, sub_poly.first().unwrap().z],
-                        end_point: [sub_poly.last().unwrap().x, sub_poly.last().unwrap().y, sub_poly.last().unwrap().z],
+                        start_point: [
+                            sub_poly.first().unwrap().x,
+                            sub_poly.first().unwrap().y,
+                            sub_poly.first().unwrap().z,
+                        ],
+                        end_point: [
+                            sub_poly.last().unwrap().x,
+                            sub_poly.last().unwrap().y,
+                            sub_poly.last().unwrap().z,
+                        ],
                         waypoints: sub_poly.iter().map(|p| [p.x, p.y, p.z]).collect(),
                     });
                 }
             }
+        }
+
+        if tp_had_cut {
+            clip_stats.paths_clipped += 1;
+        } else {
+            clip_stats.paths_unchanged += 1;
         }
 
         if tp_failed {
@@ -853,6 +1019,8 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         failed_toolpaths,
         errors,
         longitudinal_disappeared,
+        planes_info,
+        clip_stats,
     }
 }
 

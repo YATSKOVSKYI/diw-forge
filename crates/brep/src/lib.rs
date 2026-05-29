@@ -3,7 +3,8 @@ pub mod pipeline;
 
 pub use pipeline::{
     BrepParams, BrepFuseMode, ExportStats, write_brep_step,
-    TrimDiagnostics, TrimErrorDiag, LongitudinalDiag, run_trim_diagnostics
+    TrimDiagnostics, TrimErrorDiag, LongitudinalDiag, run_trim_diagnostics,
+    TrimPlanesInfo, ClipStats,
 };
 pub use toolpath::extract_toolpaths;
 
