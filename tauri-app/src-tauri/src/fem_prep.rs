@@ -134,32 +134,61 @@ impl TrimPlanes {
         Self { y_min: -OPEN, y_max: OPEN, x_min: -OPEN, x_max: OPEN }
     }
 
-    /// Resolve the four cutting planes from the centreline bounds + offset.
+    /// Resolve the four cutting planes, preferring scaffold structure dimensions.
     ///
-    /// `offset` is the inward distance from the **physical** scaffold edge —
-    /// i.e. from `y_start - filament_radius` (one filament radius beyond the
-    /// outermost centreline).  This matches the original UI semantic and the
-    /// red preview planes drawn by the React viewport, so the user can see
-    /// exactly where the geometry will be cut.
-    pub fn from_bounds(
-        bounds: ScaffoldBounds,
-        filament_radius: f32,
-        offset: f32,
-        side: TrimSide,
+    /// ## Reference boundary selection
+    ///
+    /// When `structure_width` / `structure_length` are provided (scaffold-generator
+    /// context) the trim planes are anchored to the **structural face**:
+    ///
+    /// ```text
+    ///   y_max_trim = structure_width - offset
+    ///   y_min_trim = 0              + offset
+    /// ```
+    ///
+    /// This is correct because P-shape scaffold legs start at y = 0 and the
+    /// U-turn arcs go up to y = structure_width.  The arcs are *not* terminals
+    /// — they are internal joints.  The straight leg ends at
+    /// `y = structure_width - line_path_radius`, so:
+    ///
+    /// * `offset ≥ line_path_radius` removes the entire arc → clean flat cap on
+    ///   the straight-leg endpoint.
+    /// * `offset = filament_diameter / 2` (the old default) only nicks the arc
+    ///   tip — visually the scaffold still looks rounded.
+    ///
+    /// When structure dims are *not* available (imported G-code) the fallback
+    /// uses the segment centreline bounds ± filament_radius.  This replicates
+    /// the old behaviour for non-scaffold models.
+    pub fn from_params(
+        bounds:           ScaffoldBounds,
+        filament_radius:  f32,
+        offset:           f32,
+        side:             TrimSide,
+        structure_width:  Option<f32>,   // scaffold Y extent (leg direction)
+        structure_length: Option<f32>,   // scaffold X extent (leg direction)
     ) -> Self {
         if side == TrimSide::None {
             return Self::open();
         }
-        let physical_y_start = bounds.y_start - filament_radius;
-        let physical_y_end   = bounds.y_end   + filament_radius;
-        let physical_x_start = bounds.x_start - filament_radius;
-        let physical_x_end   = bounds.x_end   + filament_radius;
+
+        // ── Y reference ───────────────────────────────────────────────────────
+        let (y_lo, y_hi) = match structure_width {
+            Some(w) => (bounds.y_start.min(0.0), w.max(bounds.y_end)),
+            None    => (bounds.y_start - filament_radius,
+                        bounds.y_end   + filament_radius),
+        };
+        // ── X reference ───────────────────────────────────────────────────────
+        let (x_lo, x_hi) = match structure_length {
+            Some(l) => (bounds.x_start.min(0.0), l.max(bounds.x_end)),
+            None    => (bounds.x_start - filament_radius,
+                        bounds.x_end   + filament_radius),
+        };
 
         Self {
-            y_min: if side.cut_y_left()  { physical_y_start + offset } else { -OPEN },
-            y_max: if side.cut_y_right() { physical_y_end   - offset } else {  OPEN },
-            x_min: if side.cut_x_front() { physical_x_start + offset } else { -OPEN },
-            x_max: if side.cut_x_back()  { physical_x_end   - offset } else {  OPEN },
+            y_min: if side.cut_y_left()  { y_lo + offset } else { -OPEN },
+            y_max: if side.cut_y_right() { y_hi - offset } else {  OPEN },
+            x_min: if side.cut_x_front() { x_lo + offset } else { -OPEN },
+            x_max: if side.cut_x_back()  { x_hi - offset } else {  OPEN },
         }
     }
 }
@@ -281,25 +310,38 @@ mod tests {
 
     #[test]
     fn trim_drops_outer_axis_aligned_row() {
-        // X-direction filament whose centreline is exactly on the trim plane
-        // should be removed: that is the only way to avoid the half-cylinder
-        // protruding past the cap face.
+        // X-direction filament whose centreline is on the trim plane should be
+        // dropped — that is the only way to avoid the half-cylinder protruding
+        // past the cut face.
+        //
+        // With structure_width=5, offset=0.5:
+        //   y_max_trim = 5.0 - 0.5 = 4.5
+        // Row at y=5.0 → dropped.
+        // Row at y=1.2 → kept.
         let segs = vec![
-            ex_seg([0.0, 0.0, 0.0],  [10.0, 0.0, 0.0]),   // outermost row, will be dropped
-            ex_seg([0.0, 1.2, 0.0],  [10.0, 1.2, 0.0]),   // next row, kept
-            ex_seg([0.0, 5.0, 0.0],  [10.0, 5.0, 0.0]),   // inside, kept
+            ex_seg([0.0, 0.0, 0.0],  [10.0, 0.0, 0.0]),   // outermost low row → dropped
+            ex_seg([0.0, 1.2, 0.0],  [10.0, 1.2, 0.0]),   // next row → kept
+            ex_seg([0.0, 5.0, 0.0],  [10.0, 5.0, 0.0]),   // outermost high row → dropped
         ];
         let bounds = ScaffoldBounds::from_segments(&segs);
-        let planes = TrimPlanes::from_bounds(
+        let planes = TrimPlanes::from_params(
             bounds,
             /* filament_radius = */ 0.2,
-            /* offset = */ 0.4,        // physical_y_start + 0.4 = (0-0.2)+0.4 = 0.2 > 0
+            /* offset = */ 0.5,
             TrimSide::Both,
+            /* structure_width = */ Some(5.0),   // y_max_trim = 5.0 - 0.5 = 4.5
+            /* structure_length = */ None,
         );
         let report = trim_segments(&segs, planes);
-        assert!(report.dropped >= 1, "expected outermost row dropped, got {report:?}", report = (report.dropped, report.clipped));
-        assert!(report.kept.iter().all(|s| s.start[1] > 1.0e-3 && s.end[1] > 1.0e-3),
-                "kept segment with y=0 leaked through: {:?}", report.kept);
+        assert!(report.dropped >= 1,
+                "expected at least one row dropped, got dropped={} clipped={}",
+                report.dropped, report.clipped);
+        // The kept segments must all have centrelines within [y_min_trim, y_max_trim].
+        for s in &report.kept {
+            assert!(s.start[1] >= planes.y_min - 1e-3 && s.start[1] <= planes.y_max + 1e-3,
+                    "kept segment y={} outside trim [{},{}]",
+                    s.start[1], planes.y_min, planes.y_max);
+        }
     }
 
     #[test]
