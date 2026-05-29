@@ -507,6 +507,9 @@ export class ThreeScene {
   setTransform(t: TransformState) {
     this.transformState = t;
     this.applyModelTransform();
+    if (this.currentScaffold) {
+      this.setScaffold(this.currentScaffold);
+    }
   }
 
   setRender(r: RenderState) {
@@ -1152,6 +1155,65 @@ export class ThreeScene {
     return [cx, cy];
   }
 
+  /** Retrieve real-time Three.js GPU local clipping and stencil capping diagnostics. */
+  getThreeClippingDiagnostics() {
+    return {
+      rendererLocalClippingEnabled: this.renderer ? this.renderer.localClippingEnabled : false,
+      currentTab: this.currentTab,
+      hasMesh: !!this.mesh,
+      meshVertexCount: this.mesh && this.mesh.geometry ? this.mesh.geometry.attributes.position?.count ?? 0 : 0,
+      materialClippingPlanesCount: this.material && this.material.clippingPlanes ? this.material.clippingPlanes.length : 0,
+      materialNeedsUpdate: this.material ? this.material.needsUpdate : false,
+      hasStencilCapsGroup: !!this.stencilCapsGroup,
+      stencilCapsChildrenCount: this.stencilCapsGroup ? this.stencilCapsGroup.children.length : 0,
+      hasTrimPlanesGroup: !!this.trimPlanesGroup,
+      trimPlanesChildrenCount: this.trimPlanesGroup ? this.trimPlanesGroup.children.length : 0,
+      cleanYBounds: this.cleanYBounds,
+      cleanXBounds: this.cleanXBounds,
+      currentScaffold: this.currentScaffold ? {
+        trim_enabled: this.currentScaffold.trim_enabled,
+        trim_applied: this.currentScaffold.trim_applied,
+        trim_offset: this.currentScaffold.trim_offset,
+        trim_side: this.currentScaffold.trim_side,
+      } : null,
+    };
+  }
+
+  /** Create an elegant procedural diagonal hatching texture for technical sliced view. */
+  private createHatchingTexture(colorHex: string): THREE.CanvasTexture {
+    const size = 128;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d")!;
+
+    // Fill background with the base color
+    ctx.fillStyle = colorHex;
+    ctx.fillRect(0, 0, size, size);
+
+    // Darken the base color to draw rich, premium CAD-style hatching lines
+    const baseColor = new THREE.Color(colorHex);
+    const stripeColor = `#${baseColor.clone().multiplyScalar(0.78).getHexString()}`;
+
+    ctx.strokeStyle = stripeColor;
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = "round";
+
+    // 45-degree diagonal stripes
+    const spacing = 16;
+    for (let i = -size; i < size * 2; i += spacing) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + size, size);
+      ctx.stroke();
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    return texture;
+  }
+
   /** Frame the camera around the current model's bounding box. */
   fitToBounds() {
     if (!this.lastBounds) return;
@@ -1420,8 +1482,12 @@ export class ThreeScene {
         if (child instanceof THREE.Mesh) {
           child.geometry.dispose();
           if (Array.isArray(child.material)) {
-            child.material.forEach((m) => m.dispose());
+            child.material.forEach((m) => {
+              if (m.map) m.map.dispose();
+              m.dispose();
+            });
           } else {
+            if (child.material.map) child.material.map.dispose();
             child.material.dispose();
           }
         }
@@ -1462,6 +1528,12 @@ export class ThreeScene {
     const rightYPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), yMax);
     const frontXPlane = new THREE.Plane(new THREE.Vector3(1, 0, 0), -xMin);
     const backXPlane  = new THREE.Plane(new THREE.Vector3(-1, 0, 0), xMax);
+
+    // Transform local planes to world coordinates using the model group matrix
+    leftYPlane.applyMatrix4(this.modelGroup.matrix);
+    rightYPlane.applyMatrix4(this.modelGroup.matrix);
+    frontXPlane.applyMatrix4(this.modelGroup.matrix);
+    backXPlane.applyMatrix4(this.modelGroup.matrix);
 
     const activePlanes: Array<{ plane: THREE.Plane, geomType: 'Y' | 'X', constant: number, capConstant: number }> = [];
     if (hasLeftY)  activePlanes.push({ plane: leftYPlane,  geomType: 'Y', constant: yMin, capConstant: yMin });
@@ -1549,8 +1621,15 @@ export class ThreeScene {
       const capClips = allClips.filter(p => p !== plane);
 
       // Create physical material matching the filament settings
+      // Generate a premium diagonal hatching texture matching the current color and scale it
+      const hatchTex = this.createHatchingTexture(this.activeMaterialColor);
+      const textRepeatX = ap.geomType === 'Y' ? length * 0.15 : width * 0.15;
+      const textRepeatY = height * 0.15;
+      hatchTex.repeat.set(textRepeatX, textRepeatY);
+
       const capMat = new THREE.MeshPhysicalMaterial({
         color:              new THREE.Color(this.activeMaterialColor),
+        map:                hatchTex,
         roughness:          this.material.roughness,
         metalness:          this.material.metalness,
         clearcoat:          this.material.clearcoat,
@@ -1602,8 +1681,12 @@ export class ThreeScene {
         if (child instanceof THREE.Mesh) {
           child.geometry.dispose();
           if (Array.isArray(child.material)) {
-            child.material.forEach((m) => m.dispose());
+            child.material.forEach((m) => {
+              if (m.map) m.map.dispose();
+              m.dispose();
+            });
           } else {
+            if (child.material.map) child.material.map.dispose();
             child.material.dispose();
           }
         }
@@ -1947,12 +2030,31 @@ export class ThreeScene {
     // 4. ── Three.js Local Clipping Planes ────────────────────────────────────
     // Dynamic GPU-level clipping planes that slice meshes exactly at the trim boundaries,
     // ensuring parallel and perpendicular filaments are shaved perfectly flat.
+    // NOTE: Three.js Plane objects exist in world coordinates, so we must transform
+    // them from local space to world space using this.modelGroup.matrix to account
+    // for translation/centering transforms.
     const clipPlanes: THREE.Plane[] = [];
     if (s.trim_enabled) {
-      if (hasLeftY)  clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMin));
-      if (hasRightY) clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, -1, 0), yMax));
-      if (hasFrontX) clipPlanes.push(new THREE.Plane(new THREE.Vector3(1, 0, 0), -xMin));
-      if (hasBackX)  clipPlanes.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), xMax));
+      if (hasLeftY) {
+        const p = new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMin);
+        p.applyMatrix4(this.modelGroup.matrix);
+        clipPlanes.push(p);
+      }
+      if (hasRightY) {
+        const p = new THREE.Plane(new THREE.Vector3(0, -1, 0), yMax);
+        p.applyMatrix4(this.modelGroup.matrix);
+        clipPlanes.push(p);
+      }
+      if (hasFrontX) {
+        const p = new THREE.Plane(new THREE.Vector3(1, 0, 0), -xMin);
+        p.applyMatrix4(this.modelGroup.matrix);
+        clipPlanes.push(p);
+      }
+      if (hasBackX) {
+        const p = new THREE.Plane(new THREE.Vector3(-1, 0, 0), xMax);
+        p.applyMatrix4(this.modelGroup.matrix);
+        clipPlanes.push(p);
+      }
     }
 
     const targetPlanes = clipPlanes.length > 0 ? clipPlanes : null;
