@@ -1225,7 +1225,7 @@ mod tests {
             feed_diameter:        1.75,
             trim_enabled:         false,
             trim_applied:         false,
-            trim_offset:          0.2,
+            trim_offset:          0.0,
             trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
             electrode_thickness:  0.5,
