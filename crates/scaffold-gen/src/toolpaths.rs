@@ -371,14 +371,59 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
             extend_endpoints(&mut pts, p.filament_diameter * 0.5);
         }
 
-        if p.trim_enabled {
-            let (y_min, y_max) = match p.trim_side {
-                TrimSide::Both => (p.trim_offset, p.structure_width - p.trim_offset),
-                TrimSide::Left => (p.trim_offset, p.structure_width + 10.0),
-                TrimSide::Right => (-10.0, p.structure_width - p.trim_offset),
-            };
-            let clipped = clip_points_by_y_planes(&pts, y_min, y_max);
-            for (sub_idx, sub_pts) in clipped.into_iter().enumerate() {
+        if p.trim_enabled && p.trim_applied {
+            let offset = p.trim_offset;
+            let mut y_min = -100000.0;
+            let mut y_max = 100000.0;
+            let mut x_min = -100000.0;
+            let mut x_max = 100000.0;
+
+            match p.trim_side {
+                TrimSide::Both => {
+                    y_min = offset;
+                    y_max = p.structure_width - offset;
+                }
+                TrimSide::Left => {
+                    y_min = offset;
+                }
+                TrimSide::Right => {
+                    y_max = p.structure_width - offset;
+                }
+                TrimSide::BothX => {
+                    x_min = offset;
+                    x_max = p.structure_length - offset;
+                }
+                TrimSide::Front => {
+                    x_min = offset;
+                }
+                TrimSide::Back => {
+                    x_max = p.structure_length - offset;
+                }
+                TrimSide::All => {
+                    y_min = offset;
+                    y_max = p.structure_width - offset;
+                    x_min = offset;
+                    x_max = p.structure_length - offset;
+                }
+            }
+
+            let mut clipped_pts = vec![pts.clone()];
+            if y_min > -50000.0 || y_max < 50000.0 {
+                let mut temp = Vec::new();
+                for pts_list in clipped_pts {
+                    temp.extend(clip_points_by_y_planes(&pts_list, y_min, y_max));
+                }
+                clipped_pts = temp;
+            }
+            if x_min > -50000.0 || x_max < 50000.0 {
+                let mut temp = Vec::new();
+                for pts_list in clipped_pts {
+                    temp.extend(clip_points_by_x_planes(&pts_list, x_min, x_max));
+                }
+                clipped_pts = temp;
+            }
+
+            for (sub_idx, sub_pts) in clipped_pts.into_iter().enumerate() {
                 if sub_pts.len() < 2 { continue; }
                 if sub_idx == 0 {
                     prev_end = sub_pts.last().copied();
@@ -1582,6 +1627,7 @@ mod tests {
         // Test Left trimming
         let mut params = p();
         params.trim_enabled = true;
+        params.trim_applied = true;
         params.trim_offset = 1.0;
         params.trim_side = TrimSide::Left;
         let paths_left = build_p_shape_toolpaths(&params);
@@ -1595,6 +1641,7 @@ mod tests {
         // Test Right trimming
         let mut params = p();
         params.trim_enabled = true;
+        params.trim_applied = true;
         params.trim_offset = 1.0;
         params.trim_side = TrimSide::Right;
         let paths_right = build_p_shape_toolpaths(&params);
@@ -1649,6 +1696,80 @@ fn clip_by_single_y_plane(points: &[[f32; 3]], y_val: f32, keep_above: bool) -> 
         [
             p1[0] + (p2[0] - p1[0]) * t,
             y_val,
+            p1[2] + (p2[2] - p1[2]) * t,
+        ]
+    };
+
+    let mut prev = points[0];
+    let mut prev_inside = is_inside(prev);
+
+    if prev_inside {
+        current.push(prev);
+    }
+
+    for &pt in points.iter().skip(1) {
+        let curr_inside = is_inside(pt);
+        if prev_inside && curr_inside {
+            current.push(pt);
+        } else if prev_inside && !curr_inside {
+            let intersect = get_intersection(prev, pt);
+            current.push(intersect);
+            if current.len() >= 2 {
+                result.push(current);
+            }
+            current = Vec::new();
+        } else if !prev_inside && curr_inside {
+            let intersect = get_intersection(prev, pt);
+            current.push(intersect);
+            current.push(pt);
+        }
+        prev = pt;
+        prev_inside = curr_inside;
+    }
+
+    if current.len() >= 2 {
+        result.push(current);
+    }
+    result
+}
+
+fn clip_points_by_x_planes(points: &[[f32; 3]], x_min: f32, x_max: f32) -> Vec<Vec<[f32; 3]>> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let step1 = clip_by_single_x_plane(points, x_min, true);
+    let mut final_polys = Vec::new();
+    for poly in step1 {
+        let step2 = clip_by_single_x_plane(&poly, x_max, false);
+        final_polys.extend(step2);
+    }
+    final_polys
+}
+
+fn clip_by_single_x_plane(points: &[[f32; 3]], x_val: f32, keep_above: bool) -> Vec<Vec<[f32; 3]>> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    let mut current = Vec::new();
+
+    let is_inside = |pt: [f32; 3]| -> bool {
+        if keep_above {
+            pt[0] >= x_val - 1e-5
+        } else {
+            pt[0] <= x_val + 1e-5
+        }
+    };
+
+    let get_intersection = |p1: [f32; 3], p2: [f32; 3]| -> [f32; 3] {
+        let dx = p2[0] - p1[0];
+        if dx.abs() < 1e-6 {
+            return p1;
+        }
+        let t = (x_val - p1[0]) / dx;
+        [
+            x_val,
+            p1[1] + (p2[1] - p1[1]) * t,
             p1[2] + (p2[2] - p1[2]) * t,
         ]
     };
