@@ -1957,14 +1957,19 @@ export class ThreeScene {
 
     const targetPlanes = clipPlanes.length > 0 ? clipPlanes : null;
     this.material.clippingPlanes = targetPlanes;
+    this.material.needsUpdate = true;
+
     this.edgeMaterial.clippingPlanes = targetPlanes;
+    this.edgeMaterial.needsUpdate = true;
 
     if (this.mesh) {
       if (this.mesh.customDepthMaterial) {
         this.mesh.customDepthMaterial.clippingPlanes = targetPlanes;
+        this.mesh.customDepthMaterial.needsUpdate = true;
       }
       if (this.mesh.customDistanceMaterial) {
         this.mesh.customDistanceMaterial.clippingPlanes = targetPlanes;
+        this.mesh.customDistanceMaterial.needsUpdate = true;
       }
     }
     this.updateStencilCaps();
