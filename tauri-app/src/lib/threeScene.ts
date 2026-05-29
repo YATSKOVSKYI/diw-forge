@@ -1667,21 +1667,11 @@ export class ThreeScene {
       this.modelGroup.add(this.trimPlanesGroup);
     }
 
-    // 4. ── Set up Three.js Local Clipping Planes if trim_applied is true ─────
-    if (s.trim_enabled && s.trim_applied) {
-      const clipPlanes = [];
-      if (hasLeft) {
-        clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMin));
-      }
-      if (hasRight) {
-        clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, -1, 0), yMax));
-      }
-      this.material.clippingPlanes = clipPlanes;
-      this.edgeMaterial.clippingPlanes = clipPlanes;
-    } else {
-      this.material.clippingPlanes = null;
-      this.edgeMaterial.clippingPlanes = null;
-    }
+    // 4. ── Three.js Local Clipping Planes are not needed because the Rust-side
+    // mesh generation already physically clips the polylines and generates
+    // perfectly flat closed caps at the boundary, ensuring solid tubes.
+    this.material.clippingPlanes = null;
+    this.edgeMaterial.clippingPlanes = null;
 
     // 5. ── Handle Electrodes ──────────────────────────────────────────────────
     if (this.electrodesGroup) {
