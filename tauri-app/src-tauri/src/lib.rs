@@ -54,6 +54,7 @@ pub fn run() {
             commands::export_brep_step,
             commands::export_gcode,
             commands::export_scaffold_gcode,
+            commands::get_trim_diagnostics,
         ])
         .run(tauri::generate_context!())
         .expect("error while running G-code Studio");

@@ -676,9 +676,183 @@ fn line_path_segments(points: &[Point3]) -> Vec<SweepPathSegment> {
     out
 }
 
+
 #[inline]
 fn point3(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
+}
+
+// ── Trim Diagnostics ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TrimErrorDiag {
+    pub toolpath_index: usize,
+    pub error_type: String,
+    pub message: String,
+    pub start_point: [f64; 3],
+    pub end_point: [f64; 3],
+    pub waypoints: Vec<[f64; 3]>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LongitudinalDiag {
+    pub toolpath_index: usize,
+    pub segment_index: usize,
+    pub start_point: [f64; 3],
+    pub end_point: [f64; 3],
+    pub distance_to_plane: f64,
+    pub filament_radius: f64,
+    pub plane_origin: [f64; 3],
+    pub plane_normal: [f64; 3],
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TrimDiagnostics {
+    pub total_toolpaths: usize,
+    pub successful_toolpaths: usize,
+    pub failed_toolpaths: usize,
+    pub errors: Vec<TrimErrorDiag>,
+    pub longitudinal_disappeared: Vec<LongitudinalDiag>,
+}
+
+/// Compute diagnostics for trimming.
+pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> TrimDiagnostics {
+    let mut errors = Vec::new();
+    let mut longitudinal_disappeared = Vec::new();
+
+    let clip_planes = build_trim_planes(params, &toolpaths.iter().collect::<Vec<_>>());
+    let filament_radius = params.radius;
+
+    // 1. Analyze for longitudinal disappeared cylinders
+    for (tp_idx, tp) in toolpaths.iter().enumerate() {
+        for seg_idx in 0..tp.points.len().saturating_sub(1) {
+            let p1 = tp.points[seg_idx];
+            let p2 = tp.points[seg_idx + 1];
+            let p1_pt = Point3::new(p1[0], p1[1], p1[2]);
+            let p2_pt = Point3::new(p2[0], p2[1], p2[2]);
+            let seg_dir = p2_pt - p1_pt;
+            let seg_len = seg_dir.length();
+            if seg_len < 1e-6 {
+                continue;
+            }
+            let seg_dir_unit = seg_dir / seg_len;
+
+            for plane in &clip_planes {
+                let dot = plane.normal.dot_vec(seg_dir_unit);
+                if dot.abs() < 1.0e-3 {
+                    // Segment is parallel to the plane
+                    let dist = plane.normal.dot_vec(p1_pt - plane.origin);
+                    if dist < 0.0 && dist.abs() < filament_radius {
+                        longitudinal_disappeared.push(LongitudinalDiag {
+                            toolpath_index: tp_idx,
+                            segment_index: seg_idx,
+                            start_point: p1,
+                            end_point: p2,
+                            distance_to_plane: dist,
+                            filament_radius,
+                            plane_origin: [plane.origin.x, plane.origin.y, plane.origin.z],
+                            plane_normal: [plane.normal.as_vec().x, plane.normal.as_vec().y, plane.normal.as_vec().z],
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Perform a dry-run sweep for each toolpath to catch SweepErrors
+    let mut successful_toolpaths = 0;
+    let mut failed_toolpaths = 0;
+
+    let sweep_path_radius_global = if params.line_path_radius > 0.0 {
+        params.line_path_radius
+    } else {
+        params.fillet_radius
+    };
+    let on_plane_tol = params.radius * 1.0e-3;
+
+    for (tp_idx, tp) in toolpaths.iter().enumerate() {
+        let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
+
+        let sub_polys: Vec<Vec<Point3>> = if clip_planes.is_empty() {
+            vec![full_points]
+        } else {
+            clip_polyline(&full_points, &clip_planes)
+        };
+
+        if sub_polys.is_empty() {
+            successful_toolpaths += 1;
+            continue;
+        }
+
+        let mut tp_failed = false;
+
+        for raw_sub in &sub_polys {
+            let sub_poly: Vec<Point3> = raw_sub
+                .iter()
+                .copied()
+                .fold(Vec::<Point3>::new(), |mut acc, p| {
+                    if acc.last().map_or(true, |prev| (*prev - p).length() > 1.0e-7) {
+                        acc.push(p);
+                    }
+                    acc
+                });
+
+            if sub_poly.len() < 2 {
+                continue;
+            }
+
+            let start_cut_normal = cut_normal_at(*sub_poly.first().unwrap(), &clip_planes, on_plane_tol);
+            let end_cut_normal = cut_normal_at(*sub_poly.last().unwrap(), &clip_planes, on_plane_tol);
+
+            let path_segs = cadcore_path_segments(&sub_poly, sweep_path_radius_global, params.radius);
+            if path_segs.is_empty() {
+                continue;
+            }
+
+            let opts = SweepOptions {
+                fillet_corners: false,
+                corner_fillet_radius: 0.0,
+                name: Some(format!("path_{tp_idx}")),
+            };
+
+            let mut tmp_brep = BRep::new();
+            match sweep_circle_along_path_with_caps(
+                &mut tmp_brep,
+                &path_segs,
+                params.radius,
+                &opts,
+                start_cut_normal,
+                end_cut_normal,
+            ) {
+                Ok(_) => {},
+                Err(err) => {
+                    tp_failed = true;
+                    errors.push(TrimErrorDiag {
+                        toolpath_index: tp_idx,
+                        error_type: format!("{:?}", err),
+                        message: err.to_string(),
+                        start_point: [sub_poly.first().unwrap().x, sub_poly.first().unwrap().y, sub_poly.first().unwrap().z],
+                        end_point: [sub_poly.last().unwrap().x, sub_poly.last().unwrap().y, sub_poly.last().unwrap().z],
+                        waypoints: sub_poly.iter().map(|p| [p.x, p.y, p.z]).collect(),
+                    });
+                }
+            }
+        }
+
+        if tp_failed {
+            failed_toolpaths += 1;
+        } else {
+            successful_toolpaths += 1;
+        }
+    }
+
+    TrimDiagnostics {
+        total_toolpaths: toolpaths.len(),
+        successful_toolpaths,
+        failed_toolpaths,
+        errors,
+        longitudinal_disappeared,
+    }
 }
 
 #[cfg(test)]

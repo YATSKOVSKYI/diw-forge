@@ -459,3 +459,34 @@ export interface GcodeExportResult {
   travel_moves:    number;
   total_segments:  number;
 }
+
+// ── Trim Diagnostics ─────────────────────────────────────────────────────────
+
+export interface TrimErrorDiag {
+  toolpath_index: number;
+  error_type: string;
+  message: string;
+  start_point: [number, number, number];
+  end_point: [number, number, number];
+  waypoints: [number, number, number][];
+}
+
+export interface LongitudinalDiag {
+  toolpath_index: number;
+  segment_index: number;
+  start_point: [number, number, number];
+  end_point: [number, number, number];
+  distance_to_plane: number;
+  filament_radius: number;
+  plane_origin: [number, number, number];
+  plane_normal: [number, number, number];
+}
+
+export interface TrimDiagnostics {
+  total_toolpaths: number;
+  successful_toolpaths: number;
+  failed_toolpaths: number;
+  errors: TrimErrorDiag[];
+  longitudinal_disappeared: LongitudinalDiag[];
+}
+
