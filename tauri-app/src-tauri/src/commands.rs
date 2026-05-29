@@ -511,6 +511,26 @@ pub fn export_brep_step(
     Ok(BrepExportResult { path, stats: stats.into() })
 }
 
+/// Compute diagnostics for trimming.
+#[tauri::command]
+pub fn get_trim_diagnostics(
+    parsed:          ParseResult,
+    brep_params:     brep::BrepParams,
+    section_visible: Vec<bool>,
+    layer_min:       u32,
+    layer_max:       u32,
+) -> Result<brep::TrimDiagnostics, String> {
+    let toolpaths = brep::extract_toolpaths(
+        &parsed.segments,
+        layer_min,
+        layer_max,
+        brep_params.simplify_eps,
+        brep_params.max_segments,
+        Some(&section_visible),
+    );
+    Ok(brep::run_trim_diagnostics(&toolpaths, &brep_params))
+}
+
 // ── G-code export (ParseResult → .gcode) ────────────────────────────────────
 
 #[derive(Serialize)]
