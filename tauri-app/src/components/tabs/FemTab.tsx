@@ -346,7 +346,7 @@ export function FemTab() {
                   ) : (
                     <>
                       <div className="rounded-md bg-amber-500/5 border border-amber-500/10 p-2 text-[10px] text-amber-200/90 leading-relaxed">
-                        Cylinders parallel to the trim plane whose centerlines fall on the discarded side but whose physical thickness (radius {diagnostics.longitudinal_disappeared[0].filament_radius.toFixed(3)} mm) intersects the plane are completely removed by the centerline-clipping algorithm.
+                        Cylinders parallel to the trim plane whose centerlines fall on the discarded side and are outside the physical envelope margin (99% of radius {diagnostics.longitudinal_disappeared[0].filament_radius.toFixed(3)} mm) are completely removed by the centerline-clipping algorithm.
                       </div>
                       {diagnostics.longitudinal_disappeared.map((item, idx) => (
                         <div key={idx} className="p-2 rounded-lg border border-amber-500/10 bg-amber-500/5 text-[10px] space-y-1 font-mono">
