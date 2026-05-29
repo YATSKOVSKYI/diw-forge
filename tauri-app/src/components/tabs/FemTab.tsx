@@ -18,6 +18,8 @@ import {
   Ruler,
   BarChart3,
   XCircle,
+  Copy,
+  Check,
 } from "lucide-react";
 import {
   sectionVisibilityMask,
@@ -28,6 +30,7 @@ import {
   type ToolpathClipDetail,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { sceneRef } from "@/lib/sceneRef";
 
 // ── Sub-components ────────────────────────────────────────────────────────────
 
@@ -351,11 +354,89 @@ export function FemTab() {
   const secVis      = useApp((s) => s.sectionVisible);
 
   // ── Trim Diagnostics State ────────────────────────────────────────────────
+  const fileName = useApp((s) => s.fileName);
   const [diagnostics, setDiagnostics] = useState<TrimDiagnostics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandLongitudinal, setExpandLongitudinal] = useState(false);
   const [expandErrors, setExpandErrors] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyDump = () => {
+    const threeState = sceneRef.get()?.getThreeClippingDiagnostics();
+    
+    let md = `# Trimming Diagnostics Dump\n`;
+    md += `Generated: ${new Date().toLocaleString()}\n\n`;
+    
+    md += `## 1. File & Parameters\n`;
+    md += `- File: \`${fileName ?? "Unknown"}\`\n`;
+    md += `- Trim Enabled: \`${scaffold.trim_enabled}\`\n`;
+    md += `- Trim Applied: \`${scaffold.trim_applied}\`\n`;
+    md += `- Trim Offset: \`${scaffold.trim_offset} mm\`\n`;
+    md += `- Trim Side: \`${scaffold.trim_side ?? "both"}\`\n`;
+    md += `- Fuse Layers: \`${scaffold.fuse_layers}\`\n\n`;
+
+    md += `## 2. Real-time GPU & Three.js State\n`;
+    if (threeState) {
+      md += `- Renderer Local Clipping Enabled: \`${threeState.rendererLocalClippingEnabled}\`\n`;
+      md += `- Mesh Loaded: \`${threeState.hasMesh}\` (Vertices: ${threeState.meshVertexCount})\n`;
+      md += `- Material Clipping Planes Count: \`${threeState.materialClippingPlanesCount}\`\n`;
+      md += `- Material Needs Update: \`${threeState.materialNeedsUpdate}\`\n`;
+      md += `- Stencil Caps Group Active: \`${threeState.hasStencilCapsGroup}\` (Children: ${threeState.stencilCapsChildrenCount})\n`;
+      md += `- Visual Planes Group Active: \`${threeState.hasTrimPlanesGroup}\` (Children: ${threeState.trimPlanesChildrenCount})\n`;
+      md += `- Clean Y Bounds: \`${threeState.cleanYBounds ? JSON.stringify(threeState.cleanYBounds) : "null"}\`\n`;
+      md += `- Clean X Bounds: \`${threeState.cleanXBounds ? JSON.stringify(threeState.cleanXBounds) : "null"}\`\n`;
+    } else {
+      md += `*Three.js view state unavailable (sceneRef inactive).*\n`;
+    }
+    md += `\n`;
+
+    md += `## 3. Rust Backend Diagnostics\n`;
+    if (diagnostics) {
+      md += `- Total Toolpaths: \`${diagnostics.total_toolpaths}\`\n`;
+      md += `- Passed: \`${diagnostics.successful_toolpaths}\`\n`;
+      md += `- Failed: \`${diagnostics.failed_toolpaths}\`\n`;
+      md += `- Terminal-row Filaments Removed: \`${diagnostics.longitudinal_disappeared.length}\`\n`;
+      md += `- Clip Stats:\n`;
+      md += `  - Clipped: \`${diagnostics.clip_stats.paths_clipped}\`\n`;
+      md += `  - Intact: \`${diagnostics.clip_stats.paths_unchanged}\`\n`;
+      md += `  - Dropped: \`${diagnostics.clip_stats.paths_dropped}\`\n`;
+      md += `  - Flat Caps: \`${diagnostics.clip_stats.flat_caps_start + diagnostics.clip_stats.flat_caps_end}\` (\`${diagnostics.clip_stats.flat_caps_start}\` start, \`${diagnostics.clip_stats.flat_caps_end}\` end)\n`;
+      md += `- Transverse Cut Errors: \`${diagnostics.errors.length}\`\n`;
+    } else {
+      md += `*Rust diagnostics inactive (trim not yet applied).* \n`;
+    }
+    md += `\n`;
+
+    md += `## 4. Automated Troubleshooting Checks\n`;
+    let checks = [];
+    if (threeState) {
+      if (!threeState.rendererLocalClippingEnabled) {
+        checks.push(`⚠️ **CRITICAL ERROR**: localClippingEnabled is FALSE on WebGLRenderer. GPU clipping will not execute!`);
+      }
+      if (scaffold.trim_enabled && threeState.materialClippingPlanesCount === 0) {
+        checks.push(`⚠️ **ERROR**: Material is compiled with 0 clipping planes. Needs recompile (\`needsUpdate = true\`).`);
+      }
+      if (scaffold.trim_enabled && !threeState.hasStencilCapsGroup) {
+        checks.push(`⚠️ **WARNING**: Stencil capping group is missing in ThreeScene!`);
+      }
+      if (scaffold.trim_enabled && threeState.stencilCapsChildrenCount === 0) {
+        checks.push(`⚠️ **WARNING**: Stencil capping group contains 0 children. No caps rendering.`);
+      }
+    }
+    if (diagnostics && diagnostics.failed_toolpaths > 0) {
+      checks.push(`⚠️ **ERROR**: There are ${diagnostics.failed_toolpaths} failed toolpath sweeps. Look under "Transverse Cut Errors" for precise locations.`);
+    }
+    if (checks.length === 0) {
+      checks.push(`✅ **All checks green**: GPU local clipping is active, materials are compiled with clipping planes, and stencil capping meshes are fully active.`);
+    }
+    md += checks.map(c => `- ${c}`).join('\n') + `\n`;
+
+    navigator.clipboard.writeText(md).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
 
   useEffect(() => {
     if (!parsed || !scaffold.trim_enabled || !scaffold.trim_applied) {
@@ -604,7 +685,31 @@ export function FemTab() {
       </Section>
 
       {/* ── Trimming Diagnostics Panel ────────────────────────────────────────── */}
-      <Section title="Trimming Diagnostics">
+      <Section
+        title="Trimming Diagnostics"
+        action={
+          scaffold.trim_enabled && scaffold.trim_applied && diagnostics && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleCopyDump}
+              className="h-6 gap-1 px-2 font-medium text-[9px] uppercase tracking-wider text-muted-foreground hover:text-foreground"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-2.5 h-2.5 text-emerald-400" />
+                  <span className="text-emerald-400">Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-2.5 h-2.5" />
+                  <span>Copy Dump</span>
+                </>
+              )}
+            </Button>
+          )
+        }
+      >
         {!scaffold.trim_enabled || !scaffold.trim_applied ? (
           <div className="rounded-xl border border-dashed border-border/60 bg-muted/5 p-4 text-center">
             <Activity className="w-5 h-5 text-muted-foreground/40 mx-auto mb-2" />
