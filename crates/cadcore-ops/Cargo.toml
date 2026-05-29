@@ -1,9 +1,0 @@
-[package]
-name    = "cadcore-ops"
-version = "0.1.13"
-edition = "2021"
-
-[dependencies]
-cadcore-geom = "0.1"
-cadcore-math = "0.1"
-cadcore-topo = { path = "../cadcore-topo" }

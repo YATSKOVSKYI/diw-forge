@@ -6,19 +6,7 @@ members = [
     "crates/app",
     "crates/brep",
     "crates/scaffold-gen",
-    "crates/cadcore-topo",
-    "crates/cadcore-ops",
-    "crates/cadcore-step",
     "tauri-app/src-tauri",
 ]
 resolver = "2"
 
-# ── Local cadcore fork — overrides the crates.io versions ────────────────────
-# These local crates are extended with:
-#   • FaceExtent::PartialCylinder / PartialDisk (cadcore-topo)
-#   • half_space_cut_brep() (cadcore-ops)
-#   • PartialCylinder / PartialDisk STEP serialisation (cadcore-step)
-[patch.crates-io]
-cadcore-topo = { path = "crates/cadcore-topo" }
-cadcore-ops  = { path = "crates/cadcore-ops"  }
-cadcore-step = { path = "crates/cadcore-step" }
