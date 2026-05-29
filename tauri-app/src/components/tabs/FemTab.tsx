@@ -25,6 +25,7 @@ import {
   type TrimDiagnostics,
   type TrimPlanesInfo,
   type ClipStats,
+  type ToolpathClipDetail,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -239,6 +240,98 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
               The slab between the two planes is empty. Reduce the trim offset.
             </p>
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolpathTable({ details }: { details: ToolpathClipDetail[] }) {
+  const [open, setOpen] = useState(false);
+  if (details.length === 0) return null;
+
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="w-full flex items-center justify-between p-2 rounded-lg border border-border/40 bg-muted/5 hover:bg-muted/10 transition text-left focus:outline-none"
+      >
+        <div className="flex items-center gap-2">
+          <BarChart3 className="w-4 h-4 shrink-0 text-violet-400" />
+          <span className="text-[11px] font-medium text-foreground">Per-layer clip detail</span>
+          <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-violet-500/10 text-violet-400">
+            {details.length} layers
+          </span>
+        </div>
+        {open ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+      </button>
+
+      {open && (
+        <div className="overflow-x-auto rounded-lg border border-border/30">
+          <table className="w-full text-[9px] font-mono">
+            <thead>
+              <tr className="border-b border-border/30 bg-muted/20 text-muted-foreground/60 text-[8px] uppercase tracking-wider">
+                <th className="px-2 py-1 text-left">Layer</th>
+                <th className="px-2 py-1 text-left">Axis</th>
+                <th className="px-2 py-1 text-right">Sub-polys</th>
+                <th className="px-2 py-1 text-right">Caps↓</th>
+                <th className="px-2 py-1 text-right">Caps↑</th>
+                <th className="px-2 py-1 text-right">Parallel removed</th>
+                <th className="px-2 py-1 text-right">Removed mm</th>
+              </tr>
+            </thead>
+            <tbody>
+              {details.map((d) => {
+                const hasRemoval = d.parallel_segs_removed > 0;
+                const hasCaps = d.caps_at_lo + d.caps_at_hi > 0;
+                return (
+                  <tr
+                    key={d.toolpath_index}
+                    className={cn(
+                      "border-b border-border/20",
+                      hasRemoval ? "bg-amber-500/5" : "bg-transparent"
+                    )}
+                  >
+                    <td className="px-2 py-1 text-foreground/70">#{d.toolpath_index}</td>
+                    <td className="px-2 py-1">
+                      <span className={cn(
+                        "px-1 py-0.5 rounded text-[8px] font-semibold",
+                        d.dominant_axis === "X" ? "bg-violet-500/10 text-violet-400"
+                          : d.dominant_axis === "Y" ? "bg-emerald-500/10 text-emerald-400"
+                          : "bg-muted text-muted-foreground"
+                      )}>
+                        {d.dominant_axis}
+                      </span>
+                    </td>
+                    <td className="px-2 py-1 text-right text-foreground/80">{d.sub_poly_count}</td>
+                    <td className={cn("px-2 py-1 text-right", hasCaps && d.caps_at_lo > 0 ? "text-sky-400" : "text-muted-foreground/50")}>
+                      {d.caps_at_lo}
+                    </td>
+                    <td className={cn("px-2 py-1 text-right", hasCaps && d.caps_at_hi > 0 ? "text-sky-400" : "text-muted-foreground/50")}>
+                      {d.caps_at_hi}
+                    </td>
+                    <td className={cn("px-2 py-1 text-right", hasRemoval ? "text-amber-400" : "text-muted-foreground/50")}>
+                      {d.parallel_segs_removed > 0 ? d.parallel_segs_removed : "—"}
+                    </td>
+                    <td className={cn("px-2 py-1 text-right", hasRemoval ? "text-amber-400" : "text-muted-foreground/50")}>
+                      {d.removed_length_mm > 0 ? `${d.removed_length_mm.toFixed(1)}` : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Insight: if X-directed layers have removals, explain the U-turn cap */}
+      {open && details.some(d => d.dominant_axis === "X" && d.parallel_segs_removed > 0) && (
+        <div className="flex items-start gap-2 rounded-lg border border-violet-500/20 bg-violet-500/5 p-2">
+          <Info className="w-3.5 h-3.5 text-violet-400 shrink-0 mt-0.5" />
+          <p className="text-[9px] text-muted-foreground leading-normal">
+            <span className="font-semibold text-violet-400">X-directed layers</span> have their terminal X-leg (at y=filament_radius) removed. Their contribution to the terminal face comes from the <span className="font-semibold">U-turn junction</span> that crosses the trim plane y→0.40 — this junction IS included in the flat caps count (Caps↓) for those layers.
+          </p>
         </div>
       )}
     </div>
@@ -714,6 +807,9 @@ export function FemTab() {
 
             {/* Clip statistics */}
             <ClipStatsPanel stats={diagnostics.clip_stats} />
+
+            {/* Per-layer breakdown */}
+            <ToolpathTable details={diagnostics.toolpath_details} />
 
             {/* Clear diagnostic status indicator */}
             {diagnostics.failed_toolpaths === 0 &&

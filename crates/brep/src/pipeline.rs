@@ -771,6 +771,26 @@ pub struct ClipStats {
     pub flat_caps_end: usize,
 }
 
+/// Per-toolpath clip detail — one entry per toolpath in the layer stack.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ToolpathClipDetail {
+    pub toolpath_index: usize,
+    /// How many sub-polys this toolpath split into after clipping.
+    pub sub_poly_count: usize,
+    /// Flat caps at the lower trim plane (y_min or x_min).
+    pub caps_at_lo: usize,
+    /// Flat caps at the upper trim plane (y_max or x_max).
+    pub caps_at_hi: usize,
+    /// Parallel-to-plane segments that were removed for this toolpath.
+    pub parallel_segs_removed: usize,
+    /// Dominant movement axis of this toolpath: "X", "Y", or "mixed".
+    pub dominant_axis: String,
+    /// Total arc length of the toolpath (mm) — to gauge how much material is here.
+    pub total_length_mm: f64,
+    /// Arc length of removed parallel segments (mm).
+    pub removed_length_mm: f64,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TrimDiagnostics {
     pub total_toolpaths: usize,
@@ -782,6 +802,8 @@ pub struct TrimDiagnostics {
     pub planes_info: Option<TrimPlanesInfo>,
     /// Per-toolpath clip statistics.
     pub clip_stats: ClipStats,
+    /// One entry per toolpath — shows sub-poly count, cap positions, removed material.
+    pub toolpath_details: Vec<ToolpathClipDetail>,
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -979,16 +1001,63 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         flat_caps_start: 0,
         flat_caps_end:   0,
     };
+    let mut toolpath_details: Vec<ToolpathClipDetail> = Vec::new();
 
     let sweep_path_radius_global = if params.line_path_radius > 0.0 {
         params.line_path_radius
     } else {
         params.fillet_radius
     };
+    // Lo / hi plane positions — used to classify which trim face a cap is on.
+    // Extract from clip_planes (same derivation as compute_trim_planes_info).
+    let mut lo_y: Option<f64> = None;
+    let mut hi_y: Option<f64> = None;
+    let mut lo_x: Option<f64> = None;
+    let mut hi_x: Option<f64> = None;
+    for cp in &clip_planes {
+        let nv = cp.normal.as_vec();
+        if nv.y > 0.5  { lo_y = Some(cp.origin.y); }
+        else if nv.y < -0.5 { hi_y = Some(cp.origin.y); }
+        else if nv.x > 0.5  { lo_x = Some(cp.origin.x); }
+        else if nv.x < -0.5 { hi_x = Some(cp.origin.x); }
+    }
     let on_plane_tol = params.radius * 1.0e-3;
+
+    // Count per-toolpath parallel removals (from longitudinal_disappeared).
+    // Build a lookup: tp_idx → (count, removed_length_mm).
+    let mut parallel_removed_by_tp: std::collections::HashMap<usize, (usize, f64)> =
+        std::collections::HashMap::new();
+    for ld in &longitudinal_disappeared {
+        let seg_len = {
+            let dx = ld.end_point[0] - ld.start_point[0];
+            let dy = ld.end_point[1] - ld.start_point[1];
+            let dz = ld.end_point[2] - ld.start_point[2];
+            (dx*dx + dy*dy + dz*dz).sqrt()
+        };
+        let e = parallel_removed_by_tp.entry(ld.toolpath_index).or_insert((0, 0.0));
+        e.0 += 1;
+        e.1 += seg_len;
+    }
 
     for (tp_idx, tp) in toolpaths.iter().enumerate() {
         clip_stats.paths_total += 1;
+
+        // ── Compute toolpath total length and dominant axis ───────────────────
+        let mut total_dx = 0.0_f64;
+        let mut total_dy = 0.0_f64;
+        let mut total_len = 0.0_f64;
+        for pair in tp.points.windows(2) {
+            let dx = (pair[1][0] - pair[0][0]).abs();
+            let dy = (pair[1][1] - pair[0][1]).abs();
+            let dz = (pair[1][2] - pair[0][2]).abs();
+            let l = (dx*dx + dy*dy + dz*dz).sqrt();
+            total_dx += dx;
+            total_dy += dy;
+            total_len += l;
+        }
+        let dominant_axis = if total_dx > total_dy * 1.5 { "X".to_string() }
+            else if total_dy > total_dx * 1.5 { "Y".to_string() }
+            else { "mixed".to_string() };
 
         let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
 
@@ -1001,11 +1070,26 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         if sub_polys.is_empty() {
             clip_stats.paths_dropped += 1;
             successful_toolpaths += 1;
+            let (par_count, par_len) = parallel_removed_by_tp
+                .get(&tp_idx).copied().unwrap_or((0, 0.0));
+            toolpath_details.push(ToolpathClipDetail {
+                toolpath_index: tp_idx,
+                sub_poly_count: 0,
+                caps_at_lo: 0,
+                caps_at_hi: 0,
+                parallel_segs_removed: par_count,
+                dominant_axis,
+                total_length_mm: total_len,
+                removed_length_mm: par_len,
+            });
             continue;
         }
 
         let mut tp_had_cut  = false;
         let mut tp_failed   = false;
+        let mut tp_sub_count = 0usize;
+        let mut tp_caps_lo  = 0usize;
+        let mut tp_caps_hi  = 0usize;
 
         for raw_sub in &sub_polys {
             let sub_poly: Vec<Point3> = raw_sub
@@ -1023,19 +1107,35 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
             }
 
             clip_stats.sub_polys_total += 1;
+            tp_sub_count += 1;
 
             let start_cut_normal =
                 cut_normal_at(*sub_poly.first().unwrap(), &clip_planes, on_plane_tol);
             let end_cut_normal =
                 cut_normal_at(*sub_poly.last().unwrap(), &clip_planes, on_plane_tol);
 
+            // Classify each flat cap as "lo" or "hi" plane.
+            let classify_cap = |p: Point3| -> (bool, bool) {
+                let at_lo = lo_y.map_or(false, |y| (p.y - y).abs() < on_plane_tol)
+                    || lo_x.map_or(false, |x| (p.x - x).abs() < on_plane_tol);
+                let at_hi = hi_y.map_or(false, |y| (p.y - y).abs() < on_plane_tol)
+                    || hi_x.map_or(false, |x| (p.x - x).abs() < on_plane_tol);
+                (at_lo, at_hi)
+            };
+
             if start_cut_normal.is_some() {
                 clip_stats.flat_caps_start += 1;
                 tp_had_cut = true;
+                let (lo, hi) = classify_cap(*sub_poly.first().unwrap());
+                if lo { tp_caps_lo += 1; }
+                if hi { tp_caps_hi += 1; }
             }
             if end_cut_normal.is_some() {
                 clip_stats.flat_caps_end += 1;
                 tp_had_cut = true;
+                let (lo, hi) = classify_cap(*sub_poly.last().unwrap());
+                if lo { tp_caps_lo += 1; }
+                if hi { tp_caps_hi += 1; }
             }
 
             let path_segs =
@@ -1093,6 +1193,19 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         } else {
             successful_toolpaths += 1;
         }
+
+        let (par_count, par_len) = parallel_removed_by_tp
+            .get(&tp_idx).copied().unwrap_or((0, 0.0));
+        toolpath_details.push(ToolpathClipDetail {
+            toolpath_index: tp_idx,
+            sub_poly_count: tp_sub_count,
+            caps_at_lo: tp_caps_lo,
+            caps_at_hi: tp_caps_hi,
+            parallel_segs_removed: par_count,
+            dominant_axis,
+            total_length_mm: total_len,
+            removed_length_mm: par_len,
+        });
     }
 
     TrimDiagnostics {
@@ -1103,6 +1216,7 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         longitudinal_disappeared,
         planes_info,
         clip_stats,
+        toolpath_details,
     }
 }
 

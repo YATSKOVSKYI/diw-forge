@@ -520,6 +520,18 @@ export interface ClipStats {
   flat_caps_end: number;
 }
 
+/** Per-toolpath clip detail — one entry per layer. */
+export interface ToolpathClipDetail {
+  toolpath_index: number;
+  sub_poly_count: number;
+  caps_at_lo: number;
+  caps_at_hi: number;
+  parallel_segs_removed: number;
+  dominant_axis: string;       // "X", "Y", or "mixed"
+  total_length_mm: number;
+  removed_length_mm: number;
+}
+
 export interface TrimDiagnostics {
   total_toolpaths: number;
   successful_toolpaths: number;
@@ -529,5 +541,6 @@ export interface TrimDiagnostics {
   /** null when trim is disabled */
   planes_info: TrimPlanesInfo | null;
   clip_stats: ClipStats;
+  toolpath_details: ToolpathClipDetail[];
 }
 
