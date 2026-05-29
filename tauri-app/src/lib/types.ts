@@ -58,6 +58,7 @@ export interface PShapeScaffoldParams {
   trim_enabled:         boolean;
   trim_applied:         boolean;
   trim_offset:          number;
+  applied_trim_offset:  number | null;
   trim_side:            TrimSide;
   electrodes_enabled:   boolean;
   electrode_thickness:  number;
@@ -98,6 +99,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   // The kernel automatically clamps this up to line_path_radius so the cut
   // is never mid-arc (which would produce an angled cap face in the BRep export).
   trim_offset:          0.2,
+  applied_trim_offset:  null,
   trim_side:            "both",
   electrodes_enabled:   false,
   electrode_thickness:  0.5,
