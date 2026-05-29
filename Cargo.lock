@@ -826,9 +826,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore"
-version = "0.1.13"
+version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcdcbdb5ca43bf42f670efd511a78566b51288944fd6ff0f177a27ae07bf36ae"
+checksum = "fece9060d1d8a99a9b918d5f2905386eb2fc6eed3ca969750ccc88946e23fea5"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
