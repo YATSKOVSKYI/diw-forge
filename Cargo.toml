@@ -10,3 +10,5 @@ members = [
 ]
 resolver = "2"
 
+[patch.crates-io]
+cadcore = { path = "../../../cadcore/crates/cadcore" }

@@ -216,13 +216,14 @@ impl TrimPlanes {
 /// to the polyline, confusing the tube mesh cap direction or causing
 /// `SweepError::CoincidentWaypoints` in the BRep pipeline.
 fn clip_segment_axis(
-    p1: [f32; 3], p2: [f32; 3], axis: usize, lo: f32, hi: f32,
+    p1: [f32; 3], p2: [f32; 3], axis: usize, lo: f32, hi: f32, filament_radius: f32,
 ) -> Option<([f32; 3], [f32; 3])> {
     let d = p2[axis] - p1[axis];
     if d.abs() < 1.0e-5 {
         // Axis-aligned filament perpendicular to this trim direction:
-        // keep when its centreline is strictly inside the kept slab.
-        return if p1[axis] >= lo - 1.0e-4 && p1[axis] <= hi + 1.0e-4 {
+        // keep when its physical envelope intersects the kept slab.
+        let margin = filament_radius * 0.99;
+        return if p1[axis] >= lo - margin && p1[axis] <= hi + margin {
             Some((p1, p2))
         } else {
             None
@@ -257,7 +258,7 @@ pub struct TrimReport {
     pub clipped: usize,
 }
 
-pub fn trim_segments(segments: &[Segment], planes: TrimPlanes) -> TrimReport {
+pub fn trim_segments(segments: &[Segment], planes: TrimPlanes, filament_radius: f32) -> TrimReport {
     let mut kept    = Vec::with_capacity(segments.len());
     let mut dropped = 0usize;
     let mut clipped = 0usize;
@@ -271,11 +272,11 @@ pub fn trim_segments(segments: &[Segment], planes: TrimPlanes) -> TrimReport {
         let orig_start = seg.start;
         let orig_end   = seg.end;
 
-        let after_x = match clip_segment_axis(orig_start, orig_end, 0, planes.x_min, planes.x_max) {
+        let after_x = match clip_segment_axis(orig_start, orig_end, 0, planes.x_min, planes.x_max, filament_radius) {
             Some(pair) => pair,
             None => { dropped += 1; continue; }
         };
-        let after_y = match clip_segment_axis(after_x.0, after_x.1, 1, planes.y_min, planes.y_max) {
+        let after_y = match clip_segment_axis(after_x.0, after_x.1, 1, planes.y_min, planes.y_max, filament_radius) {
             Some(pair) => pair,
             None => { dropped += 1; continue; }
         };
@@ -324,7 +325,7 @@ mod tests {
             ex_seg([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
             ex_seg([0.0, 5.0, 0.0], [10.0, 5.0, 0.0]),
         ];
-        let report = trim_segments(&segs, TrimPlanes::open());
+        let report = trim_segments(&segs, TrimPlanes::open(), 0.2);
         assert_eq!(report.kept.len(),  segs.len());
         assert_eq!(report.dropped, 0);
         assert_eq!(report.clipped, 0);
@@ -355,7 +356,7 @@ mod tests {
             /* structure_length = */ None,
             /* arc_radius = */ 0.0,
         );
-        let report = trim_segments(&segs, planes);
+        let report = trim_segments(&segs, planes, 0.2);
         assert!(report.dropped >= 1,
                 "expected at least one row dropped, got dropped={} clipped={}",
                 report.dropped, report.clipped);
@@ -375,7 +376,7 @@ mod tests {
         let planes = TrimPlanes {
             y_min: 0.0, y_max: 4.0, x_min: -10.0, x_max: 10.0,
         };
-        let report = trim_segments(&segs, planes);
+        let report = trim_segments(&segs, planes, 0.2);
         assert_eq!(report.kept.len(), 1);
         let seg = &report.kept[0];
         assert!((seg.start[1] - 0.0).abs() < 1e-5, "start y not on plane: {:?}", seg.start);

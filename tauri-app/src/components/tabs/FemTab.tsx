@@ -13,8 +13,7 @@ import {
   Activity,
   RefreshCw,
   ChevronDown,
-  ChevronUp,
-  Terminal
+  ChevronUp
 } from "lucide-react";
 import {
   sectionVisibilityMask,

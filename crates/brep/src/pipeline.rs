@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use cadcore::{
     math::{Point3, UnitVec3},
     ops::{
-        analytic_path_from_polyline_samples, clip_polyline, rounded_path_from_polyline,
+        analytic_path_from_polyline_samples, clip_polyline_with_radius, rounded_path_from_polyline,
         sharp_path_from_polyline_samples, sweep_circle_along_path_with_caps,
         ClipPlane, PathApproxOptions, SweepOptions, SweepPathSegment,
     },
@@ -248,7 +248,7 @@ pub fn write_brep_step(
         let sub_polys: Vec<Vec<Point3>> = if clip_planes.is_empty() {
             vec![full_points]
         } else {
-            clip_polyline(&full_points, &clip_planes)
+            clip_polyline_with_radius(&full_points, &clip_planes, params.radius)
         };
 
         for raw_sub in &sub_polys {
@@ -776,7 +776,7 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         let sub_polys: Vec<Vec<Point3>> = if clip_planes.is_empty() {
             vec![full_points]
         } else {
-            clip_polyline(&full_points, &clip_planes)
+            clip_polyline_with_radius(&full_points, &clip_planes, params.radius)
         };
 
         if sub_polys.is_empty() {
