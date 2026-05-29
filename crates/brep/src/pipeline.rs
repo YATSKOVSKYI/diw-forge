@@ -186,6 +186,16 @@ pub fn write_brep_step(
     }
 
     let capped_tps = cap_toolpaths(toolpaths, params.max_segments);
+
+    let mut y_min_val = f64::MAX;
+    let mut y_max_val = f64::MIN;
+    for tp in &capped_tps {
+        for pt in &tp.points {
+            y_min_val = y_min_val.min(pt[1]);
+            y_max_val = y_max_val.max(pt[1]);
+        }
+    }
+
     let total_segs: usize = capped_tps
         .iter()
         .map(|tp| tp.points.len().saturating_sub(1))
@@ -216,8 +226,8 @@ pub fn write_brep_step(
         let mut start_cut_normal = None;
         let mut end_cut_normal = None;
         if params.trim_enabled && !path_segments.is_empty() {
-            let y_left = params.trim_offset;
-            let y_right = params.structure_width - params.trim_offset;
+            let y_left = y_min_val;
+            let y_right = y_max_val;
             let p_start = path_segments[0].start();
             let p_end = path_segments.last().unwrap().end();
             let trim_side = params.trim_side.as_deref().unwrap_or("both");
@@ -258,8 +268,8 @@ pub fn write_brep_step(
         let zmin = 0.0;
         let zmax = params.layer_spacing * capped_tps.iter().map(|tp| tp.layer).max().unwrap_or(0) as f64 + params.radius * 2.0;
 
-        let y_left = params.trim_offset;
-        let y_right = params.structure_width - params.trim_offset;
+        let y_left = y_min_val;
+        let y_right = y_max_val;
         let th = params.electrode_thickness;
 
         let trim_side = params.trim_side.as_deref().unwrap_or("both");

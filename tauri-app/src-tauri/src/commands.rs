@@ -177,11 +177,12 @@ pub fn build_mesh(
              trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
-        let width = structure_width.unwrap_or(20.0);
+        let y_start = parsed.bounds_min[1];
+        let y_end = parsed.bounds_max[1];
         let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
-            "left" => (offset, 100000.0),
-            "right" => (-100000.0, width - offset),
-            _ => (offset, width - offset),
+            "left" => (y_start + offset, 100000.0),
+            "right" => (-100000.0, y_end - offset),
+            _ => (y_start + offset, y_end - offset),
         };
         println!("[build_mesh] clipping by y_min={} y_max={}", y_min, y_max);
         segments = clip_segments_by_y(&segments, y_min, y_max);
@@ -213,11 +214,12 @@ pub fn build_brep_preview(
              trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
-        let width = structure_width.unwrap_or(20.0);
+        let y_start = parsed.bounds_min[1];
+        let y_end = parsed.bounds_max[1];
         let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
-            "left" => (offset, 100000.0),
-            "right" => (-100000.0, width - offset),
-            _ => (offset, width - offset),
+            "left" => (y_start + offset, 100000.0),
+            "right" => (-100000.0, y_end - offset),
+            _ => (y_start + offset, y_end - offset),
         };
         println!("[build_brep_preview] clipping by y_min={} y_max={}", y_min, y_max);
         segments = clip_segments_by_y(&segments, y_min, y_max);
@@ -371,11 +373,12 @@ pub fn export_brep_step(
     let mut segments = parsed.segments;
     if brep_params.trim_enabled {
         let offset = brep_params.trim_offset as f32;
-        let width = brep_params.structure_width as f32;
+        let y_start = parsed.bounds_min[1];
+        let y_end = parsed.bounds_max[1];
         let (y_min, y_max) = match brep_params.trim_side.as_deref().unwrap_or("both") {
-            "left" => (offset, 100000.0),
-            "right" => (-100000.0, width - offset),
-            _ => (offset, width - offset),
+            "left" => (y_start + offset, 100000.0),
+            "right" => (-100000.0, y_end - offset),
+            _ => (y_start + offset, y_end - offset),
         };
         segments = clip_segments_by_y(&segments, y_min, y_max);
     }
