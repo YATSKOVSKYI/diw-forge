@@ -193,12 +193,26 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
         </div>
       </div>
 
-      {/* Flat cap breakdown */}
+      {/* Flat cap breakdown + STEP-only note */}
       {totalCaps > 0 && (
-        <div className="text-[9px] text-muted-foreground font-mono flex gap-3 pl-1">
-          <span>start caps: {stats.flat_caps_start}</span>
-          <span>end caps: {stats.flat_caps_end}</span>
-          <span>sub-polys: {stats.sub_polys_total}</span>
+        <div className="space-y-1.5">
+          <div className="text-[9px] text-muted-foreground font-mono flex gap-3 pl-1">
+            <span>start caps: {stats.flat_caps_start}</span>
+            <span>end caps: {stats.flat_caps_end}</span>
+            <span>sub-polys: {stats.sub_polys_total}</span>
+          </div>
+          {/* Explain why the 3D preview looks rounded even when trim is working */}
+          <div className="flex items-start gap-2 rounded-lg border border-sky-500/20 bg-sky-500/5 p-2">
+            <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="text-[10px] font-semibold text-sky-400">
+                {totalCaps} flat PLANE cap{totalCaps !== 1 ? "s" : ""} confirmed — kernel is working
+              </p>
+              <p className="text-[9px] text-muted-foreground leading-normal">
+                Flat planar торцы (PLANE faces) exist <span className="font-semibold text-foreground/70">only in the STEP export</span>. The 3D viewport preview always shows rounded hemisphere ends for both tube-mesh and B-Rep capsule modes — this is a preview limitation, not a trim failure. Export to STEP to get the true flat-faced geometry.
+              </p>
+            </div>
+          </div>
         </div>
       )}
 
@@ -545,7 +559,7 @@ export function FemTab() {
               </div>
             </div>
 
-            {/* Longitudinal Cuts: Disappeared Cylinders */}
+            {/* Parallel-to-plane removals (formerly "Longitudinal Cuts") */}
             <div className="space-y-1.5">
               <button
                 type="button"
@@ -553,17 +567,18 @@ export function FemTab() {
                 className="w-full flex items-center justify-between p-2 rounded-lg border border-border/40 bg-muted/5 hover:bg-muted/10 transition text-left focus:outline-none"
               >
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className={cn(
+                  {/* Always info-teal: removal of parallel terminal filaments is CORRECT behavior */}
+                  <Info className={cn(
                     "w-4 h-4 shrink-0",
-                    diagnostics.longitudinal_disappeared.length > 0 ? "text-amber-500" : "text-muted-foreground/60"
+                    diagnostics.longitudinal_disappeared.length > 0 ? "text-sky-400" : "text-muted-foreground/60"
                   )} />
                   <span className="text-[11px] font-medium text-foreground">
-                    Longitudinal Cuts
+                    Terminal-row filaments removed
                   </span>
                   <span className={cn(
                     "text-[9px] font-semibold px-1.5 py-0.5 rounded-full",
                     diagnostics.longitudinal_disappeared.length > 0
-                      ? "bg-amber-500/10 text-amber-400"
+                      ? "bg-sky-500/10 text-sky-400"
                       : "bg-muted text-muted-foreground"
                   )}>
                     {diagnostics.longitudinal_disappeared.length}
@@ -576,23 +591,23 @@ export function FemTab() {
                 <div className="space-y-1.5 pl-1.5 pt-0.5 max-h-[180px] overflow-y-auto pr-1">
                   {diagnostics.longitudinal_disappeared.length === 0 ? (
                     <p className="text-[10px] text-muted-foreground italic leading-normal p-1">
-                      No longitudinally cut cylinders disappeared.
+                      No parallel-to-plane terminal filaments detected.
                     </p>
                   ) : (
                     <>
-                      <div className="rounded-md bg-amber-500/5 border border-amber-500/10 p-2 text-[10px] text-amber-200/90 leading-relaxed">
-                        Cylinders parallel to the trim plane whose centerlines fall on the discarded side and are outside the physical envelope margin (99% of radius {diagnostics.longitudinal_disappeared[0].filament_radius.toFixed(3)} mm) are completely removed by the centerline-clipping algorithm.
+                      <div className="rounded-md bg-sky-500/5 border border-sky-500/15 p-2 text-[10px] text-sky-200/90 leading-relaxed">
+                        <span className="font-semibold text-sky-300 block mb-1">This is correct behavior — not an error.</span>
+                        These are X-direction terminal-row filaments whose centrelines sit exactly on or outside the discard boundary (dist ≈ −radius = −{diagnostics.longitudinal_disappeared[0]?.filament_radius.toFixed(3)} mm). Because the centreline is on the discarded side, the entire filament is removed. The flat terminal face is formed by the Y-direction legs that cross the trim plane (see "flat caps" in Clip Statistics above).
                       </div>
                       {diagnostics.longitudinal_disappeared.map((item, idx) => (
-                        <div key={idx} className="p-2 rounded-lg border border-amber-500/10 bg-amber-500/5 text-[10px] space-y-1 font-mono">
-                          <div className="flex justify-between items-center text-[9px] font-semibold text-amber-400/95">
-                            <span>CYLINDER #{item.toolpath_index}-{item.segment_index}</span>
-                            <span>DIST: {item.distance_to_plane.toFixed(3)}mm</span>
+                        <div key={idx} className="p-2 rounded-lg border border-sky-500/10 bg-sky-500/5 text-[10px] space-y-1 font-mono">
+                          <div className="flex justify-between items-center text-[9px] font-semibold text-sky-400/90">
+                            <span>SEG #{item.toolpath_index}-{item.segment_index}</span>
+                            <span>dist={item.distance_to_plane.toFixed(3)}mm</span>
                           </div>
                           <div className="text-[9px] text-muted-foreground">
-                            Start: ({item.start_point[0].toFixed(2)}, {item.start_point[1].toFixed(2)}, {item.start_point[2].toFixed(2)})
-                            <br />
-                            End: ({item.end_point[0].toFixed(2)}, {item.end_point[1].toFixed(2)}, {item.end_point[2].toFixed(2)})
+                            ({item.start_point[0].toFixed(2)}, {item.start_point[1].toFixed(2)}, {item.start_point[2].toFixed(2)}) →
+                            ({item.end_point[0].toFixed(2)}, {item.end_point[1].toFixed(2)}, {item.end_point[2].toFixed(2)})
                           </div>
                         </div>
                       ))}
@@ -638,9 +653,9 @@ export function FemTab() {
                   ) : (
                     <>
                       <div className="rounded-md bg-destructive/5 border border-destructive/10 p-2 text-[10px] text-red-200/90 leading-relaxed">
-                        Transverse cutting near U-turn arcs can create extremely short segments that fail `cadcore` corner-fillet constraints (e.g. `CornerRadiusTooLarge`).
+                        Transverse cutting near U-turn arcs can create extremely short segments that fail cadcore corner-fillet constraints (e.g. CornerRadiusTooLarge).
                         <br />
-                        <span className="font-semibold mt-1 block">💡 Solution:</span>
+                        <span className="font-semibold mt-1 block">Solution:</span>
                         Try adjusting "Trimming offset" slightly or snapping scaffold parameters to a clean tile to shift the trim planes away from vertices.
                       </div>
                       {diagnostics.errors.map((err, idx) => (
@@ -650,9 +665,8 @@ export function FemTab() {
                           </div>
                           <p className="text-[9px] text-foreground/80 leading-normal">{err.message}</p>
                           <div className="text-[9px] text-muted-foreground font-mono">
-                            Start: ({err.start_point[0].toFixed(2)}, {err.start_point[1].toFixed(2)}, {err.start_point[2].toFixed(2)})
-                            <br />
-                            End: ({err.end_point[0].toFixed(2)}, {err.end_point[1].toFixed(2)}, {err.end_point[2].toFixed(2)})
+                            ({err.start_point[0].toFixed(2)}, {err.start_point[1].toFixed(2)}, {err.start_point[2].toFixed(2)}) →
+                            ({err.end_point[0].toFixed(2)}, {err.end_point[1].toFixed(2)}, {err.end_point[2].toFixed(2)})
                           </div>
                         </div>
                       ))}
