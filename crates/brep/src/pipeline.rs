@@ -251,21 +251,37 @@ pub fn write_brep_step(
             clip_polyline(&full_points, &clip_planes)
         };
 
-        for sub_poly in &sub_polys {
+        for raw_sub in &sub_polys {
+            // Deduplicate consecutive coincident points.
+            //
+            // `clip_polyline` can produce duplicate endpoints when an arc segment
+            // starts *exactly* on a trim plane: the Sutherland-Hodgman algorithm
+            // computes the intersection as the same start point, appending it a
+            // second time.  Sending duplicate waypoints to `cadcore_path_segments`
+            // / `sweep_circle_along_path_with_caps` produces `CoincidentWaypoints`
+            // errors and silently drops the solid.
+            let sub_poly: Vec<Point3> = raw_sub
+                .iter()
+                .copied()
+                .fold(Vec::<Point3>::new(), |mut acc, p| {
+                    if acc.last().map_or(true, |prev| (*prev - p).length() > 1.0e-7) {
+                        acc.push(p);
+                    }
+                    acc
+                });
+
             if sub_poly.len() < 2 {
                 continue;
             }
 
             // Detect which trim planes the sub-polyline endpoints lie on.
-            // `clip_polyline` guarantees that new boundary points land exactly
-            // on the plane → the point satisfies plane.normal·(p-origin) ≈ 0.
             let start_cut_normal =
                 cut_normal_at(*sub_poly.first().unwrap(), &clip_planes, on_plane_tol);
             let end_cut_normal =
                 cut_normal_at(*sub_poly.last().unwrap(), &clip_planes, on_plane_tol);
 
             let path_segs =
-                cadcore_path_segments(sub_poly, sweep_path_radius_global, params.radius);
+                cadcore_path_segments(&sub_poly, sweep_path_radius_global, params.radius);
             if path_segs.is_empty() {
                 continue;
             }
@@ -394,12 +410,10 @@ fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
     if !params.trim_enabled {
         return vec![];
     }
-    let offset     = params.trim_offset;
-    let trim_side  = params.trim_side.as_deref().unwrap_or("both");
+    let trim_side = params.trim_side.as_deref().unwrap_or("both");
 
     // ── Y reference bounds ────────────────────────────────────────────────────
     let (y_lo, y_hi) = if params.structure_width > 0.0 {
-        // Structural face — correct for scaffold generators.
         let seg_y_min = tps.iter().flat_map(|tp| tp.points.iter())
             .map(|p| p[1]).fold(f64::MAX, f64::min);
         (seg_y_min.min(0.0), params.structure_width)
@@ -424,41 +438,48 @@ fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
         (x_min, x_max)
     };
 
+    // ── Effective offset computation ─────────────────────────────────────────
+    //
+    // Two corrections are applied:
+    //
+    // 1. **line_path_radius guard** (Bug: angled cap with path radius).
+    //    The U-turn arc occupies [structure_width − line_path_radius, structure_width].
+    //    If offset < line_path_radius the cut lands *inside the arc*, where the
+    //    cylinder tangent is not aligned with Y → `boundary_for_plane_cut` returns
+    //    an ellipse and the cap is angled.  Using max(offset, line_path_radius)
+    //    ensures the cut is always on the straight-leg portion where the tangent
+    //    IS aligned with Y → circle cap → perpendicular flat face.
+    //
+    // 2. **Inversion guard** (Bug: extreme offset drops everything).
+    //    If offset ≥ half the extent both planes cross → the "kept" slab is empty
+    //    → all geometry disappears.  We clamp so the slab is always ≥ 2×radius wide.
+    let base_offset = params.trim_offset.max(params.line_path_radius);
+    let min_slab    = params.radius * 2.0;  // must keep at least 2r
+    let eff_y = base_offset.min(((y_hi - y_lo) - min_slab) * 0.5).max(0.0);
+    let eff_x = base_offset.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
+
     let mut planes = Vec::new();
 
-    // Left Y terminal: keep y ≥ y_lo + offset  →  normal = +Y
     if matches!(trim_side, "both" | "left" | "all") {
-        planes.push(ClipPlane {
-            origin: Point3::new(0.0, y_lo + offset, 0.0),
-            normal: UnitVec3::Y,
-        });
+        planes.push(ClipPlane { origin: Point3::new(0.0, y_lo + eff_y, 0.0), normal:  UnitVec3::Y });
     }
-    // Right Y terminal: keep y ≤ y_hi − offset  →  normal = −Y
     if matches!(trim_side, "both" | "right" | "all") {
-        planes.push(ClipPlane {
-            origin: Point3::new(0.0, y_hi - offset, 0.0),
-            normal: -UnitVec3::Y,
-        });
+        planes.push(ClipPlane { origin: Point3::new(0.0, y_hi - eff_y, 0.0), normal: -UnitVec3::Y });
     }
-    // Front X terminal: keep x ≥ x_lo + offset  →  normal = +X
     if matches!(trim_side, "both_x" | "front" | "all") {
-        planes.push(ClipPlane {
-            origin: Point3::new(x_lo + offset, 0.0, 0.0),
-            normal: UnitVec3::X,
-        });
+        planes.push(ClipPlane { origin: Point3::new(x_lo + eff_x, 0.0, 0.0), normal:  UnitVec3::X });
     }
-    // Back X terminal: keep x ≤ x_hi − offset  →  normal = −X
     if matches!(trim_side, "both_x" | "back" | "all") {
-        planes.push(ClipPlane {
-            origin: Point3::new(x_hi - offset, 0.0, 0.0),
-            normal: -UnitVec3::X,
-        });
+        planes.push(ClipPlane { origin: Point3::new(x_hi - eff_x, 0.0, 0.0), normal: -UnitVec3::X });
     }
 
     eprintln!(
-        "[brep::trim] planes={} y=[{:.3},{:.3}] x=[{:.3},{:.3}]  after offset: y=[{:.3},{:.3}] x=[{:.3},{:.3}]",
+        "[brep::trim] planes={} ref y=[{:.3},{:.3}] x=[{:.3},{:.3}]  \
+         offset_req={:.3} line_r={:.3} eff_y={:.3} eff_x={:.3}  \
+         cut y=[{:.3},{:.3}] x=[{:.3},{:.3}]",
         planes.len(), y_lo, y_hi, x_lo, x_hi,
-        y_lo + offset, y_hi - offset, x_lo + offset, x_hi - offset,
+        params.trim_offset, params.line_path_radius, eff_y, eff_x,
+        y_lo + eff_y, y_hi - eff_y, x_lo + eff_x, x_hi - eff_x,
     );
 
     planes

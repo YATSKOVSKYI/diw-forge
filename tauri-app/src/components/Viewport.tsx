@@ -113,14 +113,13 @@ export function Viewport() {
   }, [scaffold, tab]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
-  const trimActive   = tab === "fem" && scaffold.trim_enabled && scaffold.trim_applied;
-  const activeOffset = trimActive ? scaffold.trim_offset   : 0;
-  const activeSide   = trimActive ? scaffold.trim_side     : "";
-  // Always send structure dims when trim is enabled so the Rust side can
-  // anchor trim planes to the structural face (not the arc tips).
-  const activeWidth  = trimActive ? scaffold.structure_width  : 0;
-  const activeLength = trimActive ? scaffold.structure_length : 0;
-  const activeFuse   = tab === "fem" && scaffold.fuse_layers;
+  const trimActive      = tab === "fem" && scaffold.trim_enabled && scaffold.trim_applied;
+  const activeOffset    = trimActive ? scaffold.trim_offset       : 0;
+  const activeSide      = trimActive ? scaffold.trim_side         : "";
+  const activeWidth     = trimActive ? scaffold.structure_width   : 0;
+  const activeLength    = trimActive ? scaffold.structure_length  : 0;
+  const activeArcRadius = trimActive ? (scaffold.line_path_radius ?? 0) : 0;
+  const activeFuse      = tab === "fem" && scaffold.fuse_layers;
 
   useEffect(() => {
     if (!parsed) {
@@ -146,12 +145,13 @@ export function Viewport() {
           sectionVisible: sectionVisibilityMask(secVis),
           layerMin,
           layerMax,
-          trimEnabled:     trimActive,
-          trimOffset:      activeOffset,
-          trimSide:        activeSide,
-          structureWidth:  activeWidth,
-          structureLength: activeLength,
-          fuseLayers:      activeFuse,
+          trimEnabled:      trimActive,
+          trimOffset:       activeOffset,
+          trimSide:         activeSide,
+          structureWidth:   activeWidth,
+          structureLength:  activeLength,
+          linePathRadius:   activeArcRadius,
+          fuseLayers:       activeFuse,
         });
         if (!cancelled) {
           setBuildMsg(null);
@@ -172,7 +172,7 @@ export function Viewport() {
       clearTimeout(timer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, trimActive, activeOffset, activeSide, activeWidth, activeLength, activeFuse]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, trimActive, activeOffset, activeSide, activeWidth, activeLength, activeArcRadius, activeFuse]);
 
   const getTimeToDistance = useCallback((t: number): number => {
     const segments = simSegmentsRef.current;

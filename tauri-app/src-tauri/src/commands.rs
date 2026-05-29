@@ -195,6 +195,7 @@ fn apply_trim(
     fuse_layers:      bool,
     structure_width:  Option<f32>,
     structure_length: Option<f32>,
+    arc_radius:       f32,   // scaffold line_path_radius
     tag:              &str,
 ) -> TrimOutcome {
     let bounds          = ScaffoldBounds::from_segments(&segments);
@@ -229,7 +230,7 @@ fn apply_trim(
     let side   = TrimSide::parse(trim_side);
     let planes = TrimPlanes::from_params(
         bounds, filament_radius, trim_offset, side,
-        structure_width, structure_length,
+        structure_width, structure_length, arc_radius,
     );
     let before = segments.len();
     let report = trim_segments(&segments, planes);
@@ -258,18 +259,19 @@ fn apply_trim(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn build_mesh(
-    parsed:           ParseResult,
-    params:           TubeParams,
-    show_travel:      bool,
-    section_visible:  Vec<bool>,
-    layer_min:        u32,
-    layer_max:        u32,
-    trim_enabled:     Option<bool>,
-    trim_offset:      Option<f32>,
-    trim_side:        Option<String>,
-    structure_width:  Option<f32>,   // scaffold Y extent (leg direction)
-    structure_length: Option<f32>,   // scaffold X extent
-    fuse_layers:      Option<bool>,
+    parsed:            ParseResult,
+    params:            TubeParams,
+    show_travel:       bool,
+    section_visible:   Vec<bool>,
+    layer_min:         u32,
+    layer_max:         u32,
+    trim_enabled:      Option<bool>,
+    trim_offset:       Option<f32>,
+    trim_side:         Option<String>,
+    structure_width:   Option<f32>,   // scaffold Y extent
+    structure_length:  Option<f32>,   // scaffold X extent
+    line_path_radius:  Option<f32>,   // scaffold arc radius — guards against mid-arc cut
+    fuse_layers:       Option<bool>,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let trim_outcome = apply_trim(
@@ -281,6 +283,7 @@ pub fn build_mesh(
         fuse_layers.unwrap_or(false),
         structure_width,
         structure_length,
+        line_path_radius.unwrap_or(0.0),
         "build_mesh",
     );
 
@@ -299,18 +302,19 @@ pub fn build_mesh(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn build_brep_preview(
-    parsed:           ParseResult,
-    params:           TubeParams,
-    show_travel:      bool,
-    section_visible:  Vec<bool>,
-    layer_min:        u32,
-    layer_max:        u32,
-    trim_enabled:     Option<bool>,
-    trim_offset:      Option<f32>,
-    trim_side:        Option<String>,
-    structure_width:  Option<f32>,
-    structure_length: Option<f32>,
-    fuse_layers:      Option<bool>,
+    parsed:            ParseResult,
+    params:            TubeParams,
+    show_travel:       bool,
+    section_visible:   Vec<bool>,
+    layer_min:         u32,
+    layer_max:         u32,
+    trim_enabled:      Option<bool>,
+    trim_offset:       Option<f32>,
+    trim_side:         Option<String>,
+    structure_width:   Option<f32>,
+    structure_length:  Option<f32>,
+    line_path_radius:  Option<f32>,
+    fuse_layers:       Option<bool>,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let trim_outcome = apply_trim(
@@ -322,6 +326,7 @@ pub fn build_brep_preview(
         fuse_layers.unwrap_or(false),
         structure_width,
         structure_length,
+        line_path_radius.unwrap_or(0.0),
         "build_brep_preview",
     );
 
