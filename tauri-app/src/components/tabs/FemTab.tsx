@@ -14,14 +14,224 @@ import {
   Activity,
   RefreshCw,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Ruler,
+  BarChart3,
+  XCircle,
 } from "lucide-react";
 import {
   sectionVisibilityMask,
   type TrimSide,
-  type TrimDiagnostics
+  type TrimDiagnostics,
+  type TrimPlanesInfo,
+  type ClipStats,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+// ── Sub-components ────────────────────────────────────────────────────────────
+
+function fmt(v: number, d = 3) { return v.toFixed(d); }
+
+function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
+  const [open, setOpen] = useState(true);
+
+  const hasY = info.cut_y_min !== null || info.cut_y_max !== null;
+  const hasX = info.cut_x_min !== null || info.cut_x_max !== null;
+  const arcRaised = info.offset_raised_by_arc;
+
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="w-full flex items-center justify-between p-2 rounded-lg border border-border/40 bg-muted/5 hover:bg-muted/10 transition text-left focus:outline-none"
+      >
+        <div className="flex items-center gap-2">
+          <Ruler className="w-4 h-4 shrink-0 text-sky-400" />
+          <span className="text-[11px] font-medium text-foreground">Trim Planes</span>
+          <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-sky-500/10 text-sky-400">
+            {info.planes_active} active
+          </span>
+        </div>
+        {open ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+      </button>
+
+      {open && (
+        <div className="pl-1.5 pr-1 space-y-2 text-[10px]">
+
+          {/* Reference bounds */}
+          <div className="rounded-md border border-border/30 bg-muted/5 p-2 space-y-1">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-1">Reference bounds</div>
+            <div className="flex justify-between text-muted-foreground font-mono">
+              <span>Y</span>
+              <span>{fmt(info.ref_y_lo)} → {fmt(info.ref_y_hi)} mm</span>
+            </div>
+            <div className="flex justify-between text-muted-foreground font-mono">
+              <span>X</span>
+              <span>{fmt(info.ref_x_lo)} → {fmt(info.ref_x_hi)} mm</span>
+            </div>
+          </div>
+
+          {/* Y cut planes */}
+          {hasY && (
+            <div className="rounded-md border border-sky-500/20 bg-sky-500/5 p-2 space-y-1">
+              <div className="text-[9px] font-semibold uppercase tracking-wider text-sky-400/80 mb-1">Y cut planes</div>
+              {info.cut_y_min !== null && (
+                <div className="flex justify-between font-mono text-foreground/80">
+                  <span className="text-muted-foreground">Lower (front)</span>
+                  <span className="text-sky-300">y = {fmt(info.cut_y_min)}</span>
+                </div>
+              )}
+              {info.cut_y_max !== null && (
+                <div className="flex justify-between font-mono text-foreground/80">
+                  <span className="text-muted-foreground">Upper (back)</span>
+                  <span className="text-sky-300">y = {fmt(info.cut_y_max)}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* X cut planes */}
+          {hasX && (
+            <div className="rounded-md border border-violet-500/20 bg-violet-500/5 p-2 space-y-1">
+              <div className="text-[9px] font-semibold uppercase tracking-wider text-violet-400/80 mb-1">X cut planes</div>
+              {info.cut_x_min !== null && (
+                <div className="flex justify-between font-mono text-foreground/80">
+                  <span className="text-muted-foreground">Left</span>
+                  <span className="text-violet-300">x = {fmt(info.cut_x_min)}</span>
+                </div>
+              )}
+              {info.cut_x_max !== null && (
+                <div className="flex justify-between font-mono text-foreground/80">
+                  <span className="text-muted-foreground">Right</span>
+                  <span className="text-violet-300">x = {fmt(info.cut_x_max)}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Offset derivation */}
+          <div className="rounded-md border border-border/30 bg-muted/5 p-2 space-y-1">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-1">Offset derivation</div>
+            <div className="flex justify-between font-mono text-muted-foreground">
+              <span>Requested</span>
+              <span>{fmt(info.requested_offset)} mm</span>
+            </div>
+            {info.arc_radius > 0 && (
+              <div className={cn(
+                "flex justify-between font-mono",
+                arcRaised ? "text-amber-400" : "text-muted-foreground"
+              )}>
+                <span>Arc radius guard</span>
+                <span>{fmt(info.arc_radius)} mm{arcRaised ? " ↑" : ""}</span>
+              </div>
+            )}
+            <div className="flex justify-between font-mono text-foreground/90">
+              <span>Effective Y / X</span>
+              <span>{fmt(info.effective_offset_y)} / {fmt(info.effective_offset_x)} mm</span>
+            </div>
+            {arcRaised && (
+              <p className="text-[9px] text-amber-400/80 leading-normal mt-0.5">
+                Offset was raised to arc_radius ({fmt(info.arc_radius)} mm) to keep the cut on the straight leg — arc was not clipped.
+              </p>
+            )}
+          </div>
+
+          {info.planes_active === 0 && (
+            <p className="text-[10px] text-destructive/80 leading-normal">
+              No clip planes generated — check that trim is enabled and a trim side is selected.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ClipStatsPanel({ stats }: { stats: ClipStats }) {
+  const totalCaps = stats.flat_caps_start + stats.flat_caps_end;
+  const nothingClipped = stats.paths_clipped === 0 && stats.paths_dropped === 0;
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2 px-0.5">
+        <BarChart3 className="w-4 h-4 shrink-0 text-emerald-400" />
+        <span className="text-[11px] font-medium text-foreground">Clip Statistics</span>
+      </div>
+
+      {/* Pill grid */}
+      <div className="grid grid-cols-4 gap-1 text-center text-[9px] font-semibold">
+        <div className={cn(
+          "py-1.5 px-0.5 rounded-md",
+          stats.paths_clipped > 0 ? "bg-emerald-500/10 text-emerald-400" : "bg-muted/20 text-muted-foreground"
+        )}>
+          <div className="uppercase tracking-wide text-[8px] mb-0.5">Clipped</div>
+          <div className="text-[13px]">{stats.paths_clipped}</div>
+        </div>
+        <div className={cn(
+          "py-1.5 px-0.5 rounded-md",
+          stats.paths_unchanged > 0 && stats.paths_clipped === 0
+            ? "bg-amber-500/10 text-amber-400"
+            : "bg-muted/20 text-muted-foreground"
+        )}>
+          <div className="uppercase tracking-wide text-[8px] mb-0.5">Intact</div>
+          <div className="text-[13px]">{stats.paths_unchanged}</div>
+        </div>
+        <div className={cn(
+          "py-1.5 px-0.5 rounded-md",
+          stats.paths_dropped > 0 ? "bg-orange-500/10 text-orange-400" : "bg-muted/20 text-muted-foreground"
+        )}>
+          <div className="uppercase tracking-wide text-[8px] mb-0.5">Dropped</div>
+          <div className="text-[13px]">{stats.paths_dropped}</div>
+        </div>
+        <div className={cn(
+          "py-1.5 px-0.5 rounded-md",
+          totalCaps > 0 ? "bg-sky-500/10 text-sky-400" : "bg-muted/20 text-muted-foreground"
+        )}>
+          <div className="uppercase tracking-wide text-[8px] mb-0.5">Flat caps</div>
+          <div className="text-[13px]">{totalCaps}</div>
+        </div>
+      </div>
+
+      {/* Flat cap breakdown */}
+      {totalCaps > 0 && (
+        <div className="text-[9px] text-muted-foreground font-mono flex gap-3 pl-1">
+          <span>start caps: {stats.flat_caps_start}</span>
+          <span>end caps: {stats.flat_caps_end}</span>
+          <span>sub-polys: {stats.sub_polys_total}</span>
+        </div>
+      )}
+
+      {/* "Nothing was clipped" warning */}
+      {nothingClipped && stats.paths_total > 0 && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 p-2">
+          <XCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="text-[10px] font-semibold text-amber-400">No paths were clipped</p>
+            <p className="text-[9px] text-muted-foreground leading-normal">
+              All {stats.paths_total} toolpaths are entirely within the trim slab — the cut planes don't intersect any geometry. Check the plane positions above and try a smaller offset.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Too aggressive warning */}
+      {stats.paths_dropped > 0 && stats.paths_clipped === 0 && (
+        <div className="flex items-start gap-2 rounded-lg border border-orange-500/20 bg-orange-500/5 p-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-orange-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="text-[10px] font-semibold text-orange-400">Offset too large — all paths dropped</p>
+            <p className="text-[9px] text-muted-foreground leading-normal">
+              The slab between the two planes is empty. Reduce the trim offset.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Main component ────────────────────────────────────────────────────────────
 
 export function FemTab() {
   const scaffold    = useApp((s) => s.scaffold);
@@ -452,11 +662,30 @@ export function FemTab() {
               )}
             </div>
 
+            {/* Trim Planes derivation */}
+            {diagnostics.planes_info ? (
+              <PlanesPanel info={diagnostics.planes_info} />
+            ) : (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 p-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <p className="text-[10px] text-amber-400 leading-normal">
+                  No clip planes were generated — trim may be disabled or no trim side is selected.
+                </p>
+              </div>
+            )}
+
+            {/* Clip statistics */}
+            <ClipStatsPanel stats={diagnostics.clip_stats} />
+
             {/* Clear diagnostic status indicator */}
-            {diagnostics.failed_toolpaths === 0 && diagnostics.longitudinal_disappeared.length === 0 && (
+            {diagnostics.failed_toolpaths === 0 &&
+             diagnostics.longitudinal_disappeared.length === 0 &&
+             diagnostics.clip_stats.paths_clipped > 0 && (
               <div className="flex items-center gap-1.5 text-emerald-400 text-[10px] font-semibold bg-emerald-500/5 p-2 rounded-lg border border-emerald-500/10">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Trimming matches solid B-Rep export criteria perfectly!</span>
+                <span>
+                  Trimming OK — {diagnostics.clip_stats.flat_caps_start + diagnostics.clip_stats.flat_caps_end} flat cap{(diagnostics.clip_stats.flat_caps_start + diagnostics.clip_stats.flat_caps_end) !== 1 ? "s" : ""} generated.
+                </span>
               </div>
             )}
           </div>
