@@ -189,10 +189,14 @@ pub fn write_brep_step(
 
     let mut y_min_val = f64::MAX;
     let mut y_max_val = f64::MIN;
+    let mut x_min_val = f64::MAX;
+    let mut x_max_val = f64::MIN;
     for tp in &capped_tps {
         for pt in &tp.points {
             y_min_val = y_min_val.min(pt[1]);
             y_max_val = y_max_val.max(pt[1]);
+            x_min_val = x_min_val.min(pt[0]);
+            x_max_val = x_max_val.max(pt[0]);
         }
     }
 
@@ -228,21 +232,37 @@ pub fn write_brep_step(
         if params.trim_enabled && !path_segments.is_empty() {
             let y_left = y_min_val;
             let y_right = y_max_val;
+            let x_left = x_min_val;
+            let x_right = x_max_val;
             let p_start = path_segments[0].start();
             let p_end = path_segments.last().unwrap().end();
             let trim_side = params.trim_side.as_deref().unwrap_or("both");
-            let cut_left = trim_side == "both" || trim_side == "left";
-            let cut_right = trim_side == "both" || trim_side == "right";
+            
+            let cut_left_y = trim_side == "both" || trim_side == "left" || trim_side == "all";
+            let cut_right_y = trim_side == "both" || trim_side == "right" || trim_side == "all";
+            let cut_left_x = trim_side == "both_x" || trim_side == "front" || trim_side == "all";
+            let cut_right_x = trim_side == "both_x" || trim_side == "back" || trim_side == "all";
 
-            if cut_left && (p_start.y - y_left).abs() < 1e-3 {
+            // Start endpoint cut
+            if cut_left_y && (p_start.y - y_left).abs() < 1e-3 {
                 start_cut_normal = Some(cadcore::math::UnitVec3::Y);
-            } else if cut_right && (p_start.y - y_right).abs() < 1e-3 {
+            } else if cut_right_y && (p_start.y - y_right).abs() < 1e-3 {
                 start_cut_normal = Some(-cadcore::math::UnitVec3::Y);
+            } else if cut_left_x && (p_start.x - x_left).abs() < 1e-3 {
+                start_cut_normal = Some(cadcore::math::UnitVec3::X);
+            } else if cut_right_x && (p_start.x - x_right).abs() < 1e-3 {
+                start_cut_normal = Some(-cadcore::math::UnitVec3::X);
             }
-            if cut_left && (p_end.y - y_left).abs() < 1e-3 {
+
+            // End endpoint cut
+            if cut_left_y && (p_end.y - y_left).abs() < 1e-3 {
                 end_cut_normal = Some(cadcore::math::UnitVec3::Y);
-            } else if cut_right && (p_end.y - y_right).abs() < 1e-3 {
+            } else if cut_right_y && (p_end.y - y_right).abs() < 1e-3 {
                 end_cut_normal = Some(-cadcore::math::UnitVec3::Y);
+            } else if cut_left_x && (p_end.x - x_left).abs() < 1e-3 {
+                end_cut_normal = Some(cadcore::math::UnitVec3::X);
+            } else if cut_right_x && (p_end.x - x_right).abs() < 1e-3 {
+                end_cut_normal = Some(-cadcore::math::UnitVec3::X);
             }
         }
 

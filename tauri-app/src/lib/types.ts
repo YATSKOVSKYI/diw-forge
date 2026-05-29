@@ -23,7 +23,7 @@ export interface ParseResult {
 
 // ── Scaffold generator types ────────────────────────────────────────────────
 
-export type TrimSide = "both" | "left" | "right";
+export type TrimSide = "both" | "left" | "right" | "both_x" | "front" | "back" | "all";
 
 export interface PShapeScaffoldParams {
   structure_length: number;
@@ -206,6 +206,7 @@ export interface MeshData {
   index_count:  number;
   progress:     number[];
   clean_y_bounds: [number, number];
+  clean_x_bounds: [number, number];
 }
 
 export interface TubeState {

@@ -62,6 +62,7 @@ export class ThreeScene {
   private electrodesGroup: THREE.Group | null = null;
   private trimPlanesGroup: THREE.Group | null = null;
   private cleanYBounds: [number, number] | null = null;
+  private cleanXBounds: [number, number] | null = null;
   private currentScaffold: PShapeScaffoldParams | null = null;
   // MeshPhysicalMaterial extends MeshStandardMaterial with clearcoat, sheen,
   // transmission, iridescence etc. — required for realistic ceramic + glaze.
@@ -389,6 +390,7 @@ export class ThreeScene {
     if (!data || data.vertex_count === 0) {
       this.lastBounds = null;
       this.cleanYBounds = null;
+      this.cleanXBounds = null;
       this.updateGroundAndShadowCamera();
       return;
     }
@@ -396,6 +398,11 @@ export class ThreeScene {
       this.cleanYBounds = [data.clean_y_bounds[0], data.clean_y_bounds[1]];
     } else {
       this.cleanYBounds = null;
+    }
+    if (data.clean_x_bounds) {
+      this.cleanXBounds = [data.clean_x_bounds[0], data.clean_x_bounds[1]];
+    } else {
+      this.cleanXBounds = null;
     }
 
     const geom = new THREE.BufferGeometry();
@@ -1417,6 +1424,8 @@ export class ThreeScene {
       });
       this.trimPlanesGroup = null;
     }
+    this.cleanYBounds = null;
+    this.cleanXBounds = null;
     this.baseBounds = null;
     this.lastBounds = null;
     this.modelGroup.matrix.identity();
@@ -1588,16 +1597,23 @@ export class ThreeScene {
       this.trimPlanesGroup = null;
     }
 
-    // 2. ── Determine yMin and yMax based on cleanYBounds or fallback bounds ──
+    // 2. ── Determine bounds based on clean bounds or fallback bounds ──
     const yStart = this.cleanYBounds ? this.cleanYBounds[0] : (this.baseBounds ? this.baseBounds.min.y : 0);
     const yEnd = this.cleanYBounds ? this.cleanYBounds[1] : (this.baseBounds ? this.baseBounds.max.y : s.structure_width);
+    const xStart = this.cleanXBounds ? this.cleanXBounds[0] : (this.baseBounds ? this.baseBounds.min.x : 0);
+    const xEnd = this.cleanXBounds ? this.cleanXBounds[1] : (this.baseBounds ? this.baseBounds.max.x : s.structure_length);
+
     const offset = s.trim_offset;
     const yMin = yStart + offset;
     const yMax = yEnd - offset;
+    const xMin = xStart + offset;
+    const xMax = xEnd - offset;
 
     const trimSide = s.trim_side ?? "both";
-    const hasLeft = trimSide === "both" || trimSide === "left";
-    const hasRight = trimSide === "both" || trimSide === "right";
+    const hasLeftY = trimSide === "both" || trimSide === "left" || trimSide === "all";
+    const hasRightY = trimSide === "both" || trimSide === "right" || trimSide === "all";
+    const hasFrontX = trimSide === "both_x" || trimSide === "front" || trimSide === "all";
+    const hasBackX = trimSide === "both_x" || trimSide === "back" || trimSide === "all";
 
     // 3. ── Build/Render Section Planes if trim_enabled is true ────────────────
     if (s.trim_enabled) {
@@ -1606,6 +1622,9 @@ export class ThreeScene {
       const length = (this.baseBounds
         ? (this.baseBounds.max.x - this.baseBounds.min.x)
         : s.structure_length) + 10;
+      const width = (this.baseBounds
+        ? (this.baseBounds.max.y - this.baseBounds.min.y)
+        : s.structure_width) + 10;
       const height = (this.baseBounds
         ? (this.baseBounds.max.z - this.baseBounds.min.z)
         : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter) + 5;
@@ -1613,6 +1632,9 @@ export class ThreeScene {
       const centerX = this.baseBounds
         ? (this.baseBounds.min.x + this.baseBounds.max.x) / 2
         : length / 2;
+      const centerY = this.baseBounds
+        ? (this.baseBounds.min.y + this.baseBounds.max.y) / 2
+        : width / 2;
       const centerZ = this.baseBounds
         ? (this.baseBounds.min.z + this.baseBounds.max.z) / 2
         : height / 2;
@@ -1635,15 +1657,16 @@ export class ThreeScene {
         toneMapped: false,
       });
 
-      const planeGeom = new THREE.PlaneGeometry(length, height);
-      const edges = new THREE.EdgesGeometry(planeGeom);
+      // Y planes (perpendicular to Y axis)
+      const planeGeomY = new THREE.PlaneGeometry(length, height);
+      const edgesY = new THREE.EdgesGeometry(planeGeomY);
 
-      if (hasLeft) {
-        const leftPlaneMesh = new THREE.Mesh(planeGeom, planeMat);
+      if (hasLeftY) {
+        const leftPlaneMesh = new THREE.Mesh(planeGeomY, planeMat);
         leftPlaneMesh.rotation.x = Math.PI / 2;
         leftPlaneMesh.position.set(centerX, yMin, centerZ);
 
-        const leftBorder = new THREE.LineSegments(edges, lineMat);
+        const leftBorder = new THREE.LineSegments(edgesY, lineMat);
         leftBorder.rotation.x = Math.PI / 2;
         leftBorder.position.set(centerX, yMin, centerZ);
 
@@ -1651,17 +1674,47 @@ export class ThreeScene {
         this.trimPlanesGroup.add(leftBorder);
       }
 
-      if (hasRight) {
-        const rightPlaneMesh = new THREE.Mesh(planeGeom, planeMat);
+      if (hasRightY) {
+        const rightPlaneMesh = new THREE.Mesh(planeGeomY, planeMat);
         rightPlaneMesh.rotation.x = Math.PI / 2;
         rightPlaneMesh.position.set(centerX, yMax, centerZ);
 
-        const rightBorder = new THREE.LineSegments(edges, lineMat);
+        const rightBorder = new THREE.LineSegments(edgesY, lineMat);
         rightBorder.rotation.x = Math.PI / 2;
         rightBorder.position.set(centerX, yMax, centerZ);
 
         this.trimPlanesGroup.add(rightPlaneMesh);
         this.trimPlanesGroup.add(rightBorder);
+      }
+
+      // X planes (perpendicular to X axis)
+      const planeGeomX = new THREE.PlaneGeometry(width, height);
+      const edgesX = new THREE.EdgesGeometry(planeGeomX);
+
+      if (hasFrontX) {
+        const frontPlaneMesh = new THREE.Mesh(planeGeomX, planeMat);
+        frontPlaneMesh.rotation.y = Math.PI / 2;
+        frontPlaneMesh.position.set(xMin, centerY, centerZ);
+
+        const frontBorder = new THREE.LineSegments(edgesX, lineMat);
+        frontBorder.rotation.y = Math.PI / 2;
+        frontBorder.position.set(xMin, centerY, centerZ);
+
+        this.trimPlanesGroup.add(frontPlaneMesh);
+        this.trimPlanesGroup.add(frontBorder);
+      }
+
+      if (hasBackX) {
+        const backPlaneMesh = new THREE.Mesh(planeGeomX, planeMat);
+        backPlaneMesh.rotation.y = Math.PI / 2;
+        backPlaneMesh.position.set(xMax, centerY, centerZ);
+
+        const backBorder = new THREE.LineSegments(edgesX, lineMat);
+        backBorder.rotation.y = Math.PI / 2;
+        backBorder.position.set(xMax, centerY, centerZ);
+
+        this.trimPlanesGroup.add(backPlaneMesh);
+        this.trimPlanesGroup.add(backBorder);
       }
 
       this.modelGroup.add(this.trimPlanesGroup);
@@ -1749,10 +1802,10 @@ export class ThreeScene {
     const yRight = boundsMaxY + thickness / 2;
     rightPlate.position.set(centerX, yRight, centerZ);
 
-    if (hasLeft) {
+    if (hasLeftY) {
       this.electrodesGroup.add(leftPlate);
     }
-    if (hasRight) {
+    if (hasRightY) {
       this.electrodesGroup.add(rightPlate);
     }
 

@@ -33,28 +33,88 @@ export function FemTab() {
               checked={scaffold.trim_applied}
               onChange={(v) => setScaffold({ trim_applied: v })}
             />
-            <div className="space-y-1.5 pt-0.5">
+            <div className="space-y-2.5 pt-0.5">
               <span className="text-[11px] text-muted-foreground leading-none">Trimming side</span>
-              <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
-                {(["both", "left", "right"] as TrimSide[]).map((side) => {
-                  const label = side === "both" ? "Both" : side === "left" ? "Left only" : "Right only";
-                  const active = scaffold.trim_side === side;
-                  return (
-                    <button
-                      key={side}
-                      type="button"
-                      onClick={() => setScaffold({ trim_side: side })}
-                      className={cn(
-                        "py-1 px-1.5 text-[10px] font-medium rounded-md transition-all text-center focus:outline-none",
-                        active
-                          ? "bg-primary text-primary-foreground shadow-sm font-semibold"
-                          : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
-                      )}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+              
+              <div className="space-y-1">
+                <div className="flex justify-between items-center text-[9px] font-semibold tracking-wider text-muted-foreground/60 uppercase">
+                  <span>Y-Axis (Left / Right)</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                  {(["both", "left", "right"] as TrimSide[]).map((side) => {
+                    const label = side === "both" ? "Both Y" : side === "left" ? "Left only" : "Right only";
+                    const active = scaffold.trim_side === side;
+                    return (
+                      <button
+                        key={side}
+                        type="button"
+                        onClick={() => setScaffold({ trim_side: side })}
+                        className={cn(
+                          "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none",
+                          active
+                            ? "bg-primary text-primary-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between items-center text-[9px] font-semibold tracking-wider text-muted-foreground/60 uppercase">
+                  <span>X-Axis (Front / Back)</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                  {(["both_x", "front", "back"] as TrimSide[]).map((side) => {
+                    const label = side === "both_x" ? "Both X" : side === "front" ? "Front only" : "Back only";
+                    const active = scaffold.trim_side === side;
+                    return (
+                      <button
+                        key={side}
+                        type="button"
+                        onClick={() => setScaffold({ trim_side: side })}
+                        className={cn(
+                          "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none",
+                          active
+                            ? "bg-primary text-primary-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between items-center text-[9px] font-semibold tracking-wider text-muted-foreground/60 uppercase">
+                  <span>Multi-Axis</span>
+                </div>
+                <div className="grid grid-cols-1 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                  {(["all"] as TrimSide[]).map((side) => {
+                    const label = "All 4 sides";
+                    const active = scaffold.trim_side === side;
+                    return (
+                      <button
+                        key={side}
+                        type="button"
+                        onClick={() => setScaffold({ trim_side: side })}
+                        className={cn(
+                          "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none",
+                          active
+                            ? "bg-primary text-primary-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </>

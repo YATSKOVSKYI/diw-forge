@@ -22,6 +22,10 @@ pub enum TrimSide {
     Both,
     Left,
     Right,
+    BothX,
+    Front,
+    Back,
+    All,
 }
 
 impl Default for TrimSide {
