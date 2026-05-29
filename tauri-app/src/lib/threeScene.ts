@@ -1464,10 +1464,10 @@ export class ThreeScene {
     const backXPlane  = new THREE.Plane(new THREE.Vector3(-1, 0, 0), xMax);
 
     const activePlanes: Array<{ plane: THREE.Plane, geomType: 'Y' | 'X', constant: number, capConstant: number }> = [];
-    if (hasLeftY)  activePlanes.push({ plane: leftYPlane,  geomType: 'Y', constant: yMin, capConstant: yMin + 0.02 });
-    if (hasRightY) activePlanes.push({ plane: rightYPlane, geomType: 'Y', constant: yMax, capConstant: yMax - 0.02 });
-    if (hasFrontX) activePlanes.push({ plane: frontXPlane, geomType: 'X', constant: xMin, capConstant: xMin + 0.02 });
-    if (hasBackX)  activePlanes.push({ plane: backXPlane,  geomType: 'X', constant: xMax, capConstant: xMax - 0.02 });
+    if (hasLeftY)  activePlanes.push({ plane: leftYPlane,  geomType: 'Y', constant: yMin, capConstant: yMin });
+    if (hasRightY) activePlanes.push({ plane: rightYPlane, geomType: 'Y', constant: yMax, capConstant: yMax });
+    if (hasFrontX) activePlanes.push({ plane: frontXPlane, geomType: 'X', constant: xMin, capConstant: xMin });
+    if (hasBackX)  activePlanes.push({ plane: backXPlane,  geomType: 'X', constant: xMax, capConstant: xMax });
 
     if (activePlanes.length === 0) return;
 
@@ -1567,6 +1567,9 @@ export class ThreeScene {
         stencilFail:        THREE.ReplaceStencilOp,
         stencilZFail:       THREE.ReplaceStencilOp,
         stencilZPass:       THREE.ReplaceStencilOp,
+        polygonOffset:      true,
+        polygonOffsetFactor: -1.0,
+        polygonOffsetUnits:  -1.0,
       });
 
       // Match the correct geometry, position, and rotation of the visual pink planes
