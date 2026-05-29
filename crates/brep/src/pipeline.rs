@@ -742,7 +742,8 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
                 if dot.abs() < 1.0e-3 {
                     // Segment is parallel to the plane
                     let dist = plane.normal.dot_vec(p1_pt - plane.origin);
-                    if dist < 0.0 && dist.abs() < filament_radius {
+                    let margin = filament_radius * 0.99;
+                    if dist < 0.0 && dist.abs() >= margin && dist.abs() < filament_radius {
                         longitudinal_disappeared.push(LongitudinalDiag {
                             toolpath_index: tp_idx,
                             segment_index: seg_idx,
