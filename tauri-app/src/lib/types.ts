@@ -56,6 +56,7 @@ export interface PShapeScaffoldParams {
   feed_diameter:        number;   // mm (syringe inner ø or filament ø)
   // ── Trimming & Electrodes ────────────────────────────────────────────────
   trim_enabled:         boolean;
+  trim_applied:         boolean;
   trim_offset:          number;
   trim_side:            TrimSide;
   electrodes_enabled:   boolean;
@@ -92,6 +93,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   extrusion_multiplier: 1.0,
   feed_diameter:        1.75,
   trim_enabled:         false,
+  trim_applied:         false,
   trim_offset:          0.2,
   trim_side:            "both",
   electrodes_enabled:   false,
@@ -203,6 +205,7 @@ export interface MeshData {
   vertex_count: number;
   index_count:  number;
   progress:     number[];
+  clean_y_bounds: [number, number];
 }
 
 export interface TubeState {

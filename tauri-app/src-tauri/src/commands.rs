@@ -120,6 +120,7 @@ pub struct MeshData {
     pub vertex_count: u32,
     pub index_count:  u32,
     pub progress:  Vec<f32>,    // cumulative distance per vertex in mm
+    pub clean_y_bounds: [f32; 2],
 }
 
 /// Convert mesh-gen output (interleaved [`Vertex`]) into SoA arrays — much
@@ -129,6 +130,7 @@ fn pack(
     verts: Vec<mesh_gen::Vertex>,
     indices: Vec<u32>,
     progress: Vec<f32>,
+    clean_y_bounds: [f32; 2],
 ) -> MeshData {
     let n = verts.len();
     let mut positions = Vec::with_capacity(n * 3);
@@ -145,6 +147,7 @@ fn pack(
         vertex_count: n as u32,
         index_count,
         progress,
+        clean_y_bounds,
     }
 }
 
@@ -173,11 +176,11 @@ pub fn build_mesh(
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let mut segments = parsed.segments;
+    let (y_start, y_end) = get_scaffold_y_bounds(&segments);
     println!("[build_mesh] trim_enabled={:?} trim_offset={:?} trim_side={:?} structure_width={:?}",
              trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
-        let (y_start, y_end) = get_scaffold_y_bounds(&segments);
         let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
             "left" => (y_start + offset, 100000.0),
             "right" => (-100000.0, y_end - offset),
@@ -189,7 +192,7 @@ pub fn build_mesh(
     let (verts, idxs, progress) = build_tube_mesh_with_progress(
         &segments, &params, show_travel, &mask, layer_min, layer_max,
     );
-    pack(verts, idxs, progress)
+    pack(verts, idxs, progress, [y_start, y_end])
 }
 
 /// Capsule-union "B-Rep preview" mesh — sphere joints + cylinders, identical
@@ -209,11 +212,11 @@ pub fn build_brep_preview(
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let mut segments = parsed.segments;
+    let (y_start, y_end) = get_scaffold_y_bounds(&segments);
     println!("[build_brep_preview] trim_enabled={:?} trim_offset={:?} trim_side={:?} structure_width={:?}",
              trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
-        let (y_start, y_end) = get_scaffold_y_bounds(&segments);
         let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
             "left" => (y_start + offset, 100000.0),
             "right" => (-100000.0, y_end - offset),
@@ -225,7 +228,7 @@ pub fn build_brep_preview(
     let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
         &segments, &params, show_travel, &mask, layer_min, layer_max,
     );
-    pack(verts, idxs, progress)
+    pack(verts, idxs, progress, [y_start, y_end])
 }
 
 // ── Mesh exports (STL / OBJ / faceted STEP) ─────────────────────────────────
