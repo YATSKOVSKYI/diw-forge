@@ -27,6 +27,12 @@ export function FemTab() {
               min={0.01} max={5.0} step={0.01} digits={2}
               onChange={(v) => setScaffold({ trim_offset: v })}
             />
+            <Switch
+              label="Trim filaments"
+              hint="Apply plane clipping to the printed filaments"
+              checked={scaffold.trim_applied}
+              onChange={(v) => setScaffold({ trim_applied: v })}
+            />
             <div className="space-y-1.5 pt-0.5">
               <span className="text-[11px] text-muted-foreground leading-none">Trimming side</span>
               <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">

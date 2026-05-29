@@ -60,6 +60,8 @@ export class ThreeScene {
   private mesh:     THREE.Mesh | null = null;
   private edgeLines: THREE.LineSegments | null = null;
   private electrodesGroup: THREE.Group | null = null;
+  private trimPlanesGroup: THREE.Group | null = null;
+  private cleanYBounds: [number, number] | null = null;
   private currentScaffold: PShapeScaffoldParams | null = null;
   // MeshPhysicalMaterial extends MeshStandardMaterial with clearcoat, sheen,
   // transmission, iridescence etc. — required for realistic ceramic + glaze.
@@ -147,6 +149,7 @@ export class ThreeScene {
       premultipliedAlpha: false,
       powerPreference: "high-performance",
     });
+    this.renderer.localClippingEnabled = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping       = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = DEFAULT_RENDER.exposure;
@@ -278,6 +281,7 @@ export class ThreeScene {
         premultipliedAlpha: false,
         powerPreference: "high-performance",
       });
+      this.renderer.localClippingEnabled = true;
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping       = THREE.AgXToneMapping;
       this.renderer.toneMappingExposure = this.renderState.exposure;
@@ -384,8 +388,14 @@ export class ThreeScene {
     this.clearMesh();
     if (!data || data.vertex_count === 0) {
       this.lastBounds = null;
+      this.cleanYBounds = null;
       this.updateGroundAndShadowCamera();
       return;
+    }
+    if (data.clean_y_bounds) {
+      this.cleanYBounds = [data.clean_y_bounds[0], data.clean_y_bounds[1]];
+    } else {
+      this.cleanYBounds = null;
     }
 
     const geom = new THREE.BufferGeometry();
@@ -1393,6 +1403,20 @@ export class ThreeScene {
       });
       this.electrodesGroup = null;
     }
+    if (this.trimPlanesGroup) {
+      this.modelGroup.remove(this.trimPlanesGroup);
+      this.trimPlanesGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+          child.geometry.dispose();
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => m.dispose());
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+      this.trimPlanesGroup = null;
+    }
     this.baseBounds = null;
     this.lastBounds = null;
     this.modelGroup.matrix.identity();
@@ -1547,7 +1571,119 @@ export class ThreeScene {
 
   setScaffold(s: PShapeScaffoldParams) {
     this.currentScaffold = s;
-    // ── Tear down previous electrodes ─────────────────────────────────────────
+
+    // 1. ── Tear down previous trim planes ─────────────────────────────────────
+    if (this.trimPlanesGroup) {
+      this.modelGroup.remove(this.trimPlanesGroup);
+      this.trimPlanesGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+          child.geometry.dispose();
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => m.dispose());
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+      this.trimPlanesGroup = null;
+    }
+
+    // 2. ── Determine yMin and yMax based on cleanYBounds or fallback bounds ──
+    const yStart = this.cleanYBounds ? this.cleanYBounds[0] : (this.baseBounds ? this.baseBounds.min.y : 0);
+    const yEnd = this.cleanYBounds ? this.cleanYBounds[1] : (this.baseBounds ? this.baseBounds.max.y : s.structure_width);
+    const offset = s.trim_offset;
+    const yMin = yStart + offset;
+    const yMax = yEnd - offset;
+
+    const trimSide = s.trim_side ?? "both";
+    const hasLeft = trimSide === "both" || trimSide === "left";
+    const hasRight = trimSide === "both" || trimSide === "right";
+
+    // 3. ── Build/Render Section Planes if trim_enabled is true ────────────────
+    if (s.trim_enabled) {
+      this.trimPlanesGroup = new THREE.Group();
+
+      const length = (this.baseBounds
+        ? (this.baseBounds.max.x - this.baseBounds.min.x)
+        : s.structure_length) + 10;
+      const height = (this.baseBounds
+        ? (this.baseBounds.max.z - this.baseBounds.min.z)
+        : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter) + 5;
+
+      const centerX = this.baseBounds
+        ? (this.baseBounds.min.x + this.baseBounds.max.x) / 2
+        : length / 2;
+      const centerZ = this.baseBounds
+        ? (this.baseBounds.min.z + this.baseBounds.max.z) / 2
+        : height / 2;
+
+      // Premium semi-transparent pink material
+      const planeMat = new THREE.MeshBasicMaterial({
+        color: "#ff3366",
+        transparent: true,
+        opacity: 0.12,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+
+      // Neon-pink glowing thin line material
+      const lineMat = new THREE.LineBasicMaterial({
+        color: "#ff3366",
+        transparent: true,
+        opacity: 0.8,
+        linewidth: 1.5,
+        toneMapped: false,
+      });
+
+      const planeGeom = new THREE.PlaneGeometry(length, height);
+      const edges = new THREE.EdgesGeometry(planeGeom);
+
+      if (hasLeft) {
+        const leftPlaneMesh = new THREE.Mesh(planeGeom, planeMat);
+        leftPlaneMesh.rotation.x = Math.PI / 2;
+        leftPlaneMesh.position.set(centerX, yMin, centerZ);
+
+        const leftBorder = new THREE.LineSegments(edges, lineMat);
+        leftBorder.rotation.x = Math.PI / 2;
+        leftBorder.position.set(centerX, yMin, centerZ);
+
+        this.trimPlanesGroup.add(leftPlaneMesh);
+        this.trimPlanesGroup.add(leftBorder);
+      }
+
+      if (hasRight) {
+        const rightPlaneMesh = new THREE.Mesh(planeGeom, planeMat);
+        rightPlaneMesh.rotation.x = Math.PI / 2;
+        rightPlaneMesh.position.set(centerX, yMax, centerZ);
+
+        const rightBorder = new THREE.LineSegments(edges, lineMat);
+        rightBorder.rotation.x = Math.PI / 2;
+        rightBorder.position.set(centerX, yMax, centerZ);
+
+        this.trimPlanesGroup.add(rightPlaneMesh);
+        this.trimPlanesGroup.add(rightBorder);
+      }
+
+      this.modelGroup.add(this.trimPlanesGroup);
+    }
+
+    // 4. ── Set up Three.js Local Clipping Planes if trim_applied is true ─────
+    if (s.trim_enabled && s.trim_applied) {
+      const clipPlanes = [];
+      if (hasLeft) {
+        clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMin));
+      }
+      if (hasRight) {
+        clipPlanes.push(new THREE.Plane(new THREE.Vector3(0, -1, 0), yMax));
+      }
+      this.material.clippingPlanes = clipPlanes;
+      this.edgeMaterial.clippingPlanes = clipPlanes;
+    } else {
+      this.material.clippingPlanes = null;
+      this.edgeMaterial.clippingPlanes = null;
+    }
+
+    // 5. ── Handle Electrodes ──────────────────────────────────────────────────
     if (this.electrodesGroup) {
       this.modelGroup.remove(this.electrodesGroup);
       this.electrodesGroup.traverse((child) => {
@@ -1570,9 +1706,9 @@ export class ThreeScene {
     // Create the group
     this.electrodesGroup = new THREE.Group();
 
-    // Compute dimensions dynamically based on baseBounds to ensure perfect alignment
-    const boundsMinY = this.baseBounds ? this.baseBounds.min.y : s.trim_offset;
-    const boundsMaxY = this.baseBounds ? this.baseBounds.max.y : s.structure_width - s.trim_offset;
+    // Compute dimensions dynamically based on yMin/yMax to align perfectly with trimmed boundaries
+    const boundsMinY = yMin;
+    const boundsMaxY = yMax;
 
     const length = this.baseBounds
       ? (this.baseBounds.max.x - this.baseBounds.min.x)
@@ -1622,10 +1758,6 @@ export class ThreeScene {
     // Position of right plate: left side flush with boundsMaxY
     const yRight = boundsMaxY + thickness / 2;
     rightPlate.position.set(centerX, yRight, centerZ);
-
-    const trimSide = s.trim_side ?? "both";
-    const hasLeft = trimSide === "both" || trimSide === "left";
-    const hasRight = trimSide === "both" || trimSide === "right";
 
     if (hasLeft) {
       this.electrodesGroup.add(leftPlate);

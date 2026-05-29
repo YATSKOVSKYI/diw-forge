@@ -100,7 +100,7 @@ export function ExportTab() {
         solid_fillet_radius: 0.0,
         structure_length:    scaffold.structure_length,
         structure_width:     scaffold.structure_width,
-        trim_enabled:        scaffold.trim_enabled,
+        trim_enabled:        scaffold.trim_enabled && scaffold.trim_applied,
         trim_offset:         scaffold.trim_offset,
         trim_side:           scaffold.trim_side,
         electrodes_enabled:  scaffold.electrodes_enabled,

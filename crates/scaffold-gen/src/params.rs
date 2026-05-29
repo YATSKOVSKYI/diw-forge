@@ -141,6 +141,9 @@ pub struct PShapeScaffoldParams {
     /// Whether scaffold terminal trimming is enabled.
     #[serde(default)]
     pub trim_enabled: bool,
+    /// Whether scaffold terminal trimming is applied.
+    #[serde(default)]
+    pub trim_applied: bool,
     /// Distance to trim from opposing ends, in mm (usually a fraction of filament diameter).
     #[serde(default)]
     pub trim_offset: f32,
@@ -189,6 +192,7 @@ impl Default for PShapeScaffoldParams {
             extrusion_multiplier: 1.0,
             feed_diameter:        1.75,
             trim_enabled:         false,
+            trim_applied:         false,
             trim_offset:          0.2, // default to half of default filament radius (0.4 / 2)
             trim_side:            TrimSide::Both,
             electrodes_enabled:   false,
