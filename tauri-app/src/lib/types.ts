@@ -482,6 +482,12 @@ export interface LongitudinalDiag {
   filament_radius: number;
   plane_origin: [number, number, number];
   plane_normal: [number, number, number];
+  // debug detail
+  segment_axis: string;          // "X", "Y", "Z", "diagonal"
+  trim_plane_axis: string;       // "Y" or "X"
+  lo_minus_margin: number;       // threshold the centerline had to beat
+  gap_from_threshold: number;    // negative → below threshold → removed
+  offset_to_keep: number;        // trim offset that would have kept this segment
 }
 
 /** Full derivation chain for the computed trim planes. */

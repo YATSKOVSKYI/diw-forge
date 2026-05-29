@@ -704,6 +704,23 @@ pub struct LongitudinalDiag {
     pub filament_radius: f64,
     pub plane_origin: [f64; 3],
     pub plane_normal: [f64; 3],
+
+    // ── Debug detail ──────────────────────────────────────────────────────────
+    /// Which axis the *segment* runs along: "X", "Y", "Z", or "diagonal".
+    pub segment_axis: String,
+    /// Which axis the *trim plane* cuts: "Y" or "X".
+    pub trim_plane_axis: String,
+    /// The `lo - margin` threshold the centerline had to beat to survive.
+    /// `centerline_coord < lo_minus_margin` → removed.
+    pub lo_minus_margin: f64,
+    /// Signed gap: `centerline_coord - lo_minus_margin`.
+    /// Negative → below threshold → removed; positive → kept.
+    pub gap_from_threshold: f64,
+    /// The trim offset that would *just* have kept this segment
+    /// (i.e. moved the plane low enough that centerline ≥ lo - margin).
+    /// `offset_to_keep = plane_pos - (centerline_coord + margin)`.
+    /// If this value ≤ 0 the segment sits inside the slab at any positive offset.
+    pub offset_to_keep: f64,
 }
 
 /// The derivation chain for the computed trim planes.
@@ -866,9 +883,69 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
             for plane in &clip_planes {
                 let dot = plane.normal.dot_vec(seg_dir_unit);
                 if dot.abs() < 1.0e-3 {
+                    // Segment is parallel to the clip plane.
                     let dist = plane.normal.dot_vec(p1_pt - plane.origin);
                     let margin = filament_radius * 0.99;
                     if dist < 0.0 && dist.abs() >= margin && dist.abs() < filament_radius {
+                        let nv = plane.normal.as_vec();
+
+                        // Which axis does the segment run along?
+                        let seg_dx = (p2[0] - p1[0]).abs();
+                        let seg_dy = (p2[1] - p1[1]).abs();
+                        let seg_dz = (p2[2] - p1[2]).abs();
+                        let segment_axis = if seg_dx > seg_dy && seg_dx > seg_dz {
+                            "X".to_string()
+                        } else if seg_dy > seg_dx && seg_dy > seg_dz {
+                            "Y".to_string()
+                        } else if seg_dz > 1e-6 {
+                            "Z".to_string()
+                        } else {
+                            "diagonal".to_string()
+                        };
+
+                        // Which axis is the trim plane normal to?
+                        let trim_plane_axis = if nv.y.abs() > 0.5 { "Y".to_string() }
+                            else if nv.x.abs() > 0.5 { "X".to_string() }
+                            else { "Z".to_string() };
+
+                        // For +normal (lo) plane: threshold = plane_pos - margin.
+                        // For -normal (hi) plane: threshold = plane_pos + margin (mirrored).
+                        // dist = normal · (p1 - origin) < 0 → p1 is on the discard side.
+                        // plane_pos along clip axis:
+                        let plane_pos = if nv.y.abs() > 0.5 { plane.origin.y }
+                            else if nv.x.abs() > 0.5 { plane.origin.x }
+                            else { plane.origin.z };
+                        let centerline_coord = if nv.y.abs() > 0.5 { p1[1] }
+                            else if nv.x.abs() > 0.5 { p1[0] }
+                            else { p1[2] };
+                        // For a +normal plane: kept side is coord ≥ plane_pos.
+                        // Threshold for axis-aligned segment: coord ≥ plane_pos - margin.
+                        // For -normal plane: kept side is coord ≤ plane_pos.
+                        // Threshold: coord ≤ plane_pos + margin.
+                        let (lo_minus_margin, gap_from_threshold) = if dist < 0.0 {
+                            // p1 is below / to the left of the plane
+                            let thresh = plane_pos - margin;  // for +normal
+                            let thr_minus = plane_pos + margin; // for -normal
+                            // Use whichever threshold the dist sign implies:
+                            if nv.y > 0.5 || nv.x > 0.5 {
+                                // +normal: kept side is above/right → threshold = pos - margin
+                                (thresh, centerline_coord - thresh)
+                            } else {
+                                // -normal: kept side is below/left → threshold = pos + margin
+                                (thr_minus, thr_minus - centerline_coord)
+                            }
+                        } else {
+                            (plane_pos - margin, centerline_coord - (plane_pos - margin))
+                        };
+                        // offset_to_keep: smallest offset value that would move the
+                        // plane so the centerline is ≥ lo - margin.
+                        // Current: plane_pos = y_lo + eff_y.  Need eff_y such that:
+                        //   centerline ≥ (y_lo + eff_y_new) - margin
+                        //   eff_y_new ≤ centerline + margin - y_lo
+                        // But we don't have y_lo here easily; approximate as:
+                        //   offset_to_keep ≈ (plane_pos - centerline_coord - margin).max(0)
+                        let offset_to_keep = (plane_pos - centerline_coord - margin).max(0.0);
+
                         longitudinal_disappeared.push(LongitudinalDiag {
                             toolpath_index: tp_idx,
                             segment_index: seg_idx,
@@ -877,7 +954,12 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
                             distance_to_plane: dist,
                             filament_radius,
                             plane_origin: [plane.origin.x, plane.origin.y, plane.origin.z],
-                            plane_normal: [plane.normal.as_vec().x, plane.normal.as_vec().y, plane.normal.as_vec().z],
+                            plane_normal: [nv.x, nv.y, nv.z],
+                            segment_axis,
+                            trim_plane_axis,
+                            lo_minus_margin,
+                            gap_from_threshold,
+                            offset_to_keep,
                         });
                     }
                 }
