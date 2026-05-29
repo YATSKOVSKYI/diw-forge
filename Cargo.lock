@@ -855,8 +855,6 @@ checksum = "63e3bfef319f4997899845e53ebe15d0a783704a2b70af72cd260c1cf8d61e47"
 [[package]]
 name = "cadcore-ops"
 version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f94ad254dfd281a78380fbae2d314ceba2e21fd14e23b12f8901c07a21929285"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -866,8 +864,6 @@ dependencies = [
 [[package]]
 name = "cadcore-step"
 version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a210c2ce620a1b123e6ab1a4723e9bc185dd1ae425fb45a4ea7392222fb983e"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -877,8 +873,6 @@ dependencies = [
 [[package]]
 name = "cadcore-topo"
 version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37251db74511f0b28569b1822666ec8dbf55b550b233a46ceed69c034ba84e50"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
