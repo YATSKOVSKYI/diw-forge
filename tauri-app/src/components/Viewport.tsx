@@ -113,6 +113,11 @@ export function Viewport() {
   }, [scaffold, tab]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
+  const trimActive = tab === "fem" && scaffold.trim_enabled;
+  const activeOffset = trimActive ? scaffold.trim_offset : 0;
+  const activeSide = trimActive ? scaffold.trim_side : "";
+  const activeWidth = trimActive ? scaffold.structure_width : 0;
+
   useEffect(() => {
     if (!parsed) {
       localScene.current?.setMesh(null);
@@ -137,10 +142,10 @@ export function Viewport() {
           sectionVisible: sectionVisibilityMask(secVis),
           layerMin,
           layerMax,
-          trimEnabled: tab === "fem" && scaffold.trim_enabled,
-          trimOffset: scaffold.trim_offset,
-          trimSide: scaffold.trim_side,
-          structureWidth: scaffold.structure_width,
+          trimEnabled: trimActive,
+          trimOffset: activeOffset,
+          trimSide: activeSide,
+          structureWidth: activeWidth,
         });
         if (!cancelled) {
           setBuildMsg(null);
@@ -161,7 +166,7 @@ export function Viewport() {
       clearTimeout(timer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, scaffold.trim_enabled, scaffold.trim_offset, scaffold.trim_side, scaffold.structure_width, tab]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, trimActive, activeOffset, activeSide, activeWidth]);
 
   const getTimeToDistance = useCallback((t: number): number => {
     const segments = simSegmentsRef.current;

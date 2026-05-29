@@ -177,8 +177,7 @@ pub fn build_mesh(
              trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
-        let y_start = parsed.bounds_min[1];
-        let y_end = parsed.bounds_max[1];
+        let (y_start, y_end) = get_scaffold_y_bounds(&segments);
         let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
             "left" => (y_start + offset, 100000.0),
             "right" => (-100000.0, y_end - offset),
@@ -214,8 +213,7 @@ pub fn build_brep_preview(
              trim_enabled, trim_offset, trim_side, structure_width);
     if trim_enabled.unwrap_or(false) {
         let offset = trim_offset.unwrap_or(0.0);
-        let y_start = parsed.bounds_min[1];
-        let y_end = parsed.bounds_max[1];
+        let (y_start, y_end) = get_scaffold_y_bounds(&segments);
         let (y_min, y_max) = match trim_side.as_deref().unwrap_or("both") {
             "left" => (y_start + offset, 100000.0),
             "right" => (-100000.0, y_end - offset),
@@ -373,8 +371,7 @@ pub fn export_brep_step(
     let mut segments = parsed.segments;
     if brep_params.trim_enabled {
         let offset = brep_params.trim_offset as f32;
-        let y_start = parsed.bounds_min[1];
-        let y_end = parsed.bounds_max[1];
+        let (y_start, y_end) = get_scaffold_y_bounds(&segments);
         let (y_min, y_max) = match brep_params.trim_side.as_deref().unwrap_or("both") {
             "left" => (y_start + offset, 100000.0),
             "right" => (-100000.0, y_end - offset),
@@ -508,6 +505,29 @@ fn write_gcode_impl(
     writeln!(w, "M84               ; motors off")?;
 
     Ok((extrude_moves, travel_moves))
+}
+
+fn get_scaffold_y_bounds(segments: &[gcode_parser::Segment]) -> (f32, f32) {
+    let mut y_min = f32::MAX;
+    let mut y_max = f32::MIN;
+    for seg in segments {
+        if !seg.is_extrusion { continue; }
+        match seg.section {
+            gcode_parser::SectionType::Skirt |
+            gcode_parser::SectionType::Brim |
+            gcode_parser::SectionType::Raft => continue,
+            _ => {}
+        }
+        for p in [seg.start, seg.end] {
+            y_min = y_min.min(p[1]);
+            y_max = y_max.max(p[1]);
+        }
+    }
+    if y_min == f32::MAX {
+        (0.0, 20.0) // safe fallback
+    } else {
+        (y_min, y_max)
+    }
 }
 
 fn clip_segments_by_y(segments: &[gcode_parser::Segment], y_min: f32, y_max: f32) -> Vec<gcode_parser::Segment> {
