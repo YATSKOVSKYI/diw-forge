@@ -34,6 +34,7 @@ use cadcore::{
     ops::{
         analytic_path_from_polyline_samples, clip_polyline_with_radius, rounded_path_from_polyline,
         sharp_path_from_polyline_samples, sweep_circle_along_path_with_caps,
+        union_all, UnionOptions,
         ClipPlane, PathApproxOptions, SweepOptions, SweepPathSegment,
     },
     step::brep_to_step,
@@ -335,15 +336,19 @@ pub fn write_brep_step(
         }
     }
 
-    // ── Fuse (topological shell-merge) ────────────────────────────────────────
+    // ── Fuse (geometric Boolean union) ───────────────────────────────────────
     let solids_before_fuse = brep.solids.len();
     if params.fuse_layers {
-        // Moves every shell into one Solid so STEP emits a single
-        // MANIFOLD_SOLID_BREP.  Full geometric boolean union (removing
-        // interior intersection faces between touching filaments) is a planned
-        // cadcore feature; this container-merge is correct and watertight for
-        // FEM importers that treat MANIFOLD_SOLID_BREP as one body.
-        brep.fuse_solids();
+        // Full geometric Boolean union: tessellates every solid, runs BSP CSG
+        // union (AABB-culled parallel tree-reduction), welds and heals the
+        // result into a single watertight faceted MANIFOLD_SOLID_BREP.
+        // Interior intersection faces between touching filaments are removed,
+        // so FEM importers see one continuous body rather than overlapping shells.
+        match union_all(&mut brep, &UnionOptions { facets: 32 }) {
+            Ok(Some(_)) => {}
+            Ok(None) => eprintln!("[brep] union_all: no solids to fuse"),
+            Err(e) => eprintln!("[brep] union_all failed ({e:?}), model may be non-manifold"),
+        }
     }
     let solids_after_fuse = brep.solids.len();
 
