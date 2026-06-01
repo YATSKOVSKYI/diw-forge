@@ -1,4 +1,4 @@
-//! B-Rep pipeline: toolpath → cadcore analytic solid → STEP file.
+//! B-Rep pipeline: toolpath в†’ cadcore analytic solid в†’ STEP file.
 //!
 //! ## Geometry construction
 //!
@@ -14,17 +14,16 @@
 //!
 //! ## Parallelism
 //!
-//! Path building is sequential — cadcore's `BRep` is a single arena.  The
+//! Path building is sequential вЂ” cadcore's `BRep` is a single arena.  The
 //! STEP serialisation is also pure Rust and single-threaded.  For large models
 //! the export runs in a dedicated background thread (non-blocking UI), so
 //! sequential building is sufficient.
 //!
 //! ## Fuse modes
 //!
-//! `BrepFuseMode` is kept for API compatibility with the Tauri frontend.
-//! In cadcore every toolpath is an independent `Solid` inside the shared
-//! `BRep`; all solids go into the same STEP file.  A Boolean fuse step is on
-//! the cadcore roadmap but not yet implemented.
+//! Geometric layer fuse is intentionally disabled for now. CADCore exports the
+//! smooth analytic sweep solids as-built; real Boolean union will be implemented
+//! later inside the CAD kernel instead of through a mesh fallback.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,10 +31,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use cadcore::{
     math::{Point3, UnitVec3},
     ops::{
-        analytic_path_from_polyline_samples, clip_polyline_with_radius, rounded_path_from_polyline,
-        sharp_path_from_polyline_samples, sweep_circle_along_path_with_caps,
-        union_all, UnionOptions,
-        ClipPlane, PathApproxOptions, SweepOptions, SweepPathSegment,
+        clip_polyline_with_radius, rounded_path_from_polyline, sharp_path_from_polyline_samples,
+        sweep_circle_along_path_with_caps, ClipPlane, PathApproxOptions, SweepOptions,
+        SweepPathSegment,
     },
     step::brep_to_step,
     topo::BRep,
@@ -43,7 +41,7 @@ use cadcore::{
 
 use crate::toolpath::Toolpath;
 
-// ── Public params ─────────────────────────────────────────────────────────────
+// в”Ђв”Ђ Public params в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,12 +79,12 @@ pub struct BrepParams {
     pub simplify_eps: f64,
     /// Global segment cap (0 = no limit).
     pub max_segments: usize,
-    /// Fuse grouping.  Kept for API compatibility — cadcore builds each path
+    /// Fuse grouping.  Kept for API compatibility вЂ” cadcore builds each path
     /// as an independent solid; all appear in one STEP file.
     pub fuse_mode: BrepFuseMode,
-    /// [legacy] OCCT BOPAlgo fuzzy value — ignored.
+    /// [legacy] OCCT BOPAlgo fuzzy value вЂ” ignored.
     pub fuzzy_tolerance: f64,
-    /// [legacy] OCCT MakePipeShell mode — ignored.
+    /// [legacy] OCCT MakePipeShell mode вЂ” ignored.
     pub use_pipe_shell: bool,
     /// When > 0.0, round sharp centre-line corners before sweeping.
     #[serde(default)]
@@ -96,7 +94,7 @@ pub struct BrepParams {
     pub corner_fillet_radius: f64,
     /// [legacy] When > 0.0, round sharp centre-line corners before sweeping.
     pub fillet_radius: f64,
-    /// [legacy] Post-fuse solid fillet — ignored (no fuse step in cadcore).
+    /// [legacy] Post-fuse solid fillet вЂ” ignored (no fuse step in cadcore).
     pub solid_fillet_radius: f64,
     /// Corner handling mode for CAD export.
     #[serde(default)]
@@ -122,7 +120,9 @@ pub struct BrepParams {
     /// Electrode plate thickness, mm.
     #[serde(default)]
     pub electrode_thickness: f64,
-    /// Toggle to merge/fuse all layer solids into a single B-Rep object.
+    /// Future toggle to merge/fuse all layer solids into a single B-Rep object.
+    ///
+    /// Currently ignored: CADCore preserves independent analytic sweep solids.
     #[serde(default)]
     pub fuse_layers: bool,
     /// Vertical step between consecutive layers, mm.
@@ -165,27 +165,26 @@ pub struct ExportStats {
     pub segments: usize,
 }
 
-// ── Public entry point ────────────────────────────────────────────────────────
+// в”Ђв”Ђ Public entry point в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
 /// Build a cadcore B-Rep solid from `toolpaths` and write it as a STEP file.
 ///
-/// ## Trim — cadcore-native implementation
+/// ## Trim вЂ” cadcore-native implementation
 ///
 /// When `params.trim_enabled` is set, each toolpath is clipped against the
 /// trim half-spaces using **`cadcore::ops::clip_polyline`** before sweeping.
-/// This is the correct O(N) cadcore path — no segment-level pre-clipping
+/// This is the correct O(N) cadcore path вЂ” no segment-level pre-clipping
 /// outside the kernel is required.
 ///
 /// Each clipped sub-polyline that ends exactly on a trim plane receives a
-/// **PLANE** cap face via `sweep_circle_along_path_with_caps` — a true B-Rep
+/// **PLANE** cap face via `sweep_circle_along_path_with_caps` вЂ” a true B-Rep
 /// planar boundary, serialised as `ADVANCED_FACE` / `PLANE` in STEP AP203.
 ///
 /// ## Fuse
 ///
-/// `fuse_layers = true` merges all per-path shells into a single
-/// `MANIFOLD_SOLID_BREP` container.  Full geometric boolean union is on the
-/// cadcore roadmap; the current merge keeps the exact analytic faces of each
-/// path while grouping them for FEM importers that expect one body.
+/// `fuse_layers` is accepted for API compatibility, but currently ignored.
+/// Full geometric Boolean union is on the CADCore roadmap; until then export
+/// preserves the original smooth analytic solids.
 pub fn write_brep_step(
     out_writer: &mut impl Write,
     toolpaths: &[Toolpath],
@@ -197,7 +196,7 @@ pub fn write_brep_step(
     if toolpaths.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "no toolpaths — check layer range and G-code",
+            "no toolpaths вЂ” check layer range and G-code",
         ));
     }
 
@@ -208,7 +207,7 @@ pub fn write_brep_step(
         .map(|tp| tp.points.len().saturating_sub(1))
         .sum();
 
-    // ── Build cadcore-native trim planes ──────────────────────────────────────
+    // в”Ђв”Ђ Build cadcore-native trim planes в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let clip_planes = build_trim_planes(params, &capped_tps);
 
     // Diagnostic: log reference bounds and plane positions
@@ -224,7 +223,7 @@ pub fn write_brep_step(
     };
 
     let mut brep = BRep::new();
-    let mut ok_count  = 0usize;
+    let mut ok_count = 0usize;
     let n_tp = capped_tps.len().max(1);
 
     progress.store(5, Ordering::Relaxed);
@@ -235,14 +234,14 @@ pub fn write_brep_step(
         params.fillet_radius
     };
 
-    // ── TRIM STRATEGY ────────────────────────────────────────────────────────
+    // в”Ђв”Ђ TRIM STRATEGY в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     //
     // SOLID HALF-SPACE CUT (cadcore-native, post-sweep):
     //
     //   Phase 1: sweep every toolpath FULL (without polyline clipping)
     //   Phase 2: for each trim plane, call half_space_cut_brep(&mut brep, plane)
     //
-    // This matches the SpaceClaim "Combine → Section Plane" workflow:
+    // This matches the SpaceClaim "Combine в†’ Section Plane" workflow:
     // X-direction filaments parallel to a Y-trim plane get a flat chord face
     // exactly where the plane intersects their cylindrical envelope.
     //
@@ -272,8 +271,8 @@ pub fn write_brep_step(
             &path_segs,
             params.radius,
             &opts,
-            None,  // hemisphere cap at start (will be cut by half_space if needed)
-            None,  // hemisphere cap at end
+            None, // hemisphere cap at start (will be cut by half_space if needed)
+            None, // hemisphere cap at end
         ) {
             Ok(_) => ok_count += 1,
             Err(err) => eprintln!("[brep] path {idx}: {err}"),
@@ -283,31 +282,42 @@ pub fn write_brep_step(
         progress.store(pct.min(80), Ordering::Relaxed);
     }
 
-    // ── Phase 2: solid half-space cut ────────────────────────────────────────
+    // в”Ђв”Ђ Phase 2: solid half-space cut в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     if params.trim_enabled && !clip_planes.is_empty() {
         progress.store(82, Ordering::Relaxed);
         for plane in &clip_planes {
             let surviving = cadcore::ops::half_space_cut_brep(&mut brep, plane);
             eprintln!(
-                "[brep] half_space_cut: plane(o={:?}, n={:?}) → {surviving} solids",
-                plane.origin, plane.normal.as_vec(),
+                "[brep] half_space_cut: plane(o={:?}, n={:?}) в†’ {surviving} solids",
+                plane.origin,
+                plane.normal.as_vec(),
             );
         }
         progress.store(85, Ordering::Relaxed);
     }
 
-    // ── Silver electrodes ─────────────────────────────────────────────────────
+    // в”Ђв”Ђ Silver electrodes в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     if params.electrodes_enabled {
         // Electrode Y positions: the trim planes define the scaffold terminal
         // faces, so electrodes sit flush against the outermost trim plane.
         let (y_lo, y_hi) = electrode_y_bounds(params, &capped_tps);
 
-        let xmin = if params.structure_length > 0.0 { 0.0 } else {
-            capped_tps.iter().flat_map(|tp| tp.points.iter()).map(|p| p[0])
+        let xmin = if params.structure_length > 0.0 {
+            0.0
+        } else {
+            capped_tps
+                .iter()
+                .flat_map(|tp| tp.points.iter())
+                .map(|p| p[0])
                 .fold(f64::MAX, f64::min)
         };
-        let xmax = if params.structure_length > 0.0 { params.structure_length } else {
-            capped_tps.iter().flat_map(|tp| tp.points.iter()).map(|p| p[0])
+        let xmax = if params.structure_length > 0.0 {
+            params.structure_length
+        } else {
+            capped_tps
+                .iter()
+                .flat_map(|tp| tp.points.iter())
+                .map(|p| p[0])
                 .fold(f64::MIN, f64::max)
         };
         let zmin = 0.0;
@@ -317,45 +327,46 @@ pub fn write_brep_step(
 
         let th = params.electrode_thickness;
         let trim_side = params.trim_side.as_deref().unwrap_or("both");
-        let has_left  = matches!(trim_side, "both" | "left" | "all");
+        let has_left = matches!(trim_side, "both" | "left" | "all");
         let has_right = matches!(trim_side, "both" | "right" | "all");
 
         if has_left {
             let _ = cadcore::ops::build_solid_box(
                 &mut brep,
-                xmin, xmax, y_lo - th, y_lo, zmin, zmax,
+                xmin,
+                xmax,
+                y_lo - th,
+                y_lo,
+                zmin,
+                zmax,
                 Some("electrode_left".to_string()),
             );
         }
         if has_right {
             let _ = cadcore::ops::build_solid_box(
                 &mut brep,
-                xmin, xmax, y_hi, y_hi + th, zmin, zmax,
+                xmin,
+                xmax,
+                y_hi,
+                y_hi + th,
+                zmin,
+                zmax,
                 Some("electrode_right".to_string()),
             );
         }
     }
 
-    // ── Fuse (geometric Boolean union) ───────────────────────────────────────
+    // в”Ђв”Ђ Fuse (geometric Boolean union) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let solids_before_fuse = brep.solids.len();
     if params.fuse_layers {
-        // Full geometric Boolean union: tessellates every solid, runs BSP CSG
-        // union (AABB-culled parallel tree-reduction), welds and heals the
-        // result into a single watertight faceted MANIFOLD_SOLID_BREP.
-        // Interior intersection faces between touching filaments are removed,
-        // so FEM importers see one continuous body rather than overlapping shells.
-        match union_all(&mut brep, &UnionOptions { facets: 32 }) {
-            Ok(Some(_)) => {}
-            Ok(None) => eprintln!("[brep] union_all: no solids to fuse"),
-            Err(e) => eprintln!("[brep] union_all failed ({e:?}), model may be non-manifold"),
-        }
+        eprintln!("[brep] fuse_layers requested but disabled; exporting analytic solids unchanged");
     }
     let solids_after_fuse = brep.solids.len();
 
     if ok_count == 0 {
         return Err(io::Error::new(
             io::ErrorKind::Other,
-            "all path solid builds failed — nothing to export",
+            "all path solid builds failed вЂ” nothing to export",
         ));
     }
 
@@ -370,29 +381,23 @@ pub fn write_brep_step(
     eprintln!(
         "[brep] export complete: paths={} swept={} segs={}  {}  \
          fuse={} solids {}/{}  electrodes={}",
-        capped_tps.len(), ok_count, total_segs, trim_log,
+        capped_tps.len(),
+        ok_count,
+        total_segs,
+        trim_log,
         params.fuse_layers,
-        solids_before_fuse, solids_after_fuse,
+        solids_before_fuse,
+        solids_after_fuse,
         params.electrodes_enabled,
     );
 
     Ok(ExportStats {
         toolpaths: capped_tps.len(),
-        solids: ok_count,
+        solids: solids_after_fuse,
         segments: total_segs,
     })
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/// Build cadcore half-space clip planes from the trim parameters.
-///
-/// Half-spaces are expressed in cadcore's `ClipPlane { origin, normal }` form:
-/// `normal` points **into the kept half-space**.  `clip_polyline` retains points
-/// for which `normal · (p − origin) ≥ 0`.
-///
-/// Reference boundary: when `structure_width` / `structure_length` are non-zero
-/// the trim planes are anchored to the structural face (correct for scaffolds —
 /// avoids arc-tip segment bounds inflating the reference).
 fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
     if !params.trim_enabled {
@@ -400,74 +405,114 @@ fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
     }
     let trim_side = params.trim_side.as_deref().unwrap_or("both");
 
-    // ── Y reference bounds ────────────────────────────────────────────────────
+    // в”Ђв”Ђ Y reference bounds в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let (y_lo, y_hi) = if params.structure_width > 0.0 {
-        let seg_y_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[1]).fold(f64::MAX, f64::min);
+        let seg_y_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[1])
+            .fold(f64::MAX, f64::min);
         (seg_y_min.min(0.0), params.structure_width)
     } else {
-        let y_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[1]).fold(f64::MAX, f64::min);
-        let y_max = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[1]).fold(f64::MIN, f64::max);
+        let y_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[1])
+            .fold(f64::MAX, f64::min);
+        let y_max = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[1])
+            .fold(f64::MIN, f64::max);
         (y_min, y_max)
     };
 
-    // ── X reference bounds ────────────────────────────────────────────────────
+    // в”Ђв”Ђ X reference bounds в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let (x_lo, x_hi) = if params.structure_length > 0.0 {
-        let seg_x_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[0]).fold(f64::MAX, f64::min);
+        let seg_x_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[0])
+            .fold(f64::MAX, f64::min);
         (seg_x_min.min(0.0), params.structure_length)
     } else {
-        let x_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[0]).fold(f64::MAX, f64::min);
-        let x_max = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[0]).fold(f64::MIN, f64::max);
+        let x_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[0])
+            .fold(f64::MAX, f64::min);
+        let x_max = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[0])
+            .fold(f64::MIN, f64::max);
         (x_min, x_max)
     };
 
-    // ── Effective offset computation ─────────────────────────────────────────
+    // в”Ђв”Ђ Effective offset computation в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     //
     // Two corrections are applied:
     //
     // 1. **line_path_radius guard** (Bug: angled cap with path radius).
-    //    The U-turn arc occupies [structure_width − line_path_radius, structure_width].
+    //    The U-turn arc occupies [structure_width в€’ line_path_radius, structure_width].
     //    If offset < line_path_radius the cut lands *inside the arc*, where the
-    //    cylinder tangent is not aligned with Y → `boundary_for_plane_cut` returns
+    //    cylinder tangent is not aligned with Y в†’ `boundary_for_plane_cut` returns
     //    an ellipse and the cap is angled.  Using max(offset, line_path_radius)
     //    ensures the cut is always on the straight-leg portion where the tangent
-    //    IS aligned with Y → circle cap → perpendicular flat face.
+    //    IS aligned with Y в†’ circle cap в†’ perpendicular flat face.
     //
     // 2. **Inversion guard** (Bug: extreme offset drops everything).
-    //    If offset ≥ half the extent both planes cross → the "kept" slab is empty
-    //    → all geometry disappears.  We clamp so the slab is always ≥ 2×radius wide.
+    //    If offset в‰Ґ half the extent both planes cross в†’ the "kept" slab is empty
+    //    в†’ all geometry disappears.  We clamp so the slab is always в‰Ґ 2Г—radius wide.
     let base_offset = params.trim_offset.max(params.line_path_radius);
-    let min_slab    = params.radius * 2.0;  // must keep at least 2r
+    let min_slab = params.radius * 2.0; // must keep at least 2r
     let eff_y = base_offset.min(((y_hi - y_lo) - min_slab) * 0.5).max(0.0);
     let eff_x = base_offset.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
 
     let mut planes = Vec::new();
 
     if matches!(trim_side, "both" | "left" | "all") {
-        planes.push(ClipPlane { origin: Point3::new(0.0, y_lo + eff_y, 0.0), normal:  UnitVec3::Y });
+        planes.push(ClipPlane {
+            origin: Point3::new(0.0, y_lo + eff_y, 0.0),
+            normal: UnitVec3::Y,
+        });
     }
     if matches!(trim_side, "both" | "right" | "all") {
-        planes.push(ClipPlane { origin: Point3::new(0.0, y_hi - eff_y, 0.0), normal: -UnitVec3::Y });
+        planes.push(ClipPlane {
+            origin: Point3::new(0.0, y_hi - eff_y, 0.0),
+            normal: -UnitVec3::Y,
+        });
     }
     if matches!(trim_side, "both_x" | "front" | "all") {
-        planes.push(ClipPlane { origin: Point3::new(x_lo + eff_x, 0.0, 0.0), normal:  UnitVec3::X });
+        planes.push(ClipPlane {
+            origin: Point3::new(x_lo + eff_x, 0.0, 0.0),
+            normal: UnitVec3::X,
+        });
     }
     if matches!(trim_side, "both_x" | "back" | "all") {
-        planes.push(ClipPlane { origin: Point3::new(x_hi - eff_x, 0.0, 0.0), normal: -UnitVec3::X });
+        planes.push(ClipPlane {
+            origin: Point3::new(x_hi - eff_x, 0.0, 0.0),
+            normal: -UnitVec3::X,
+        });
     }
 
     eprintln!(
         "[brep::trim] planes={} ref y=[{:.3},{:.3}] x=[{:.3},{:.3}]  \
          offset_req={:.3} line_r={:.3} eff_y={:.3} eff_x={:.3}  \
          cut y=[{:.3},{:.3}] x=[{:.3},{:.3}]",
-        planes.len(), y_lo, y_hi, x_lo, x_hi,
-        params.trim_offset, params.line_path_radius, eff_y, eff_x,
-        y_lo + eff_y, y_hi - eff_y, x_lo + eff_x, x_hi - eff_x,
+        planes.len(),
+        y_lo,
+        y_hi,
+        x_lo,
+        x_hi,
+        params.trim_offset,
+        params.line_path_radius,
+        eff_y,
+        eff_x,
+        y_lo + eff_y,
+        y_hi - eff_y,
+        x_lo + eff_x,
+        x_hi - eff_x,
     );
 
     planes
@@ -476,9 +521,9 @@ fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
 /// Detect which clip plane (if any) a point lies on.
 ///
 /// Points created by `clip_polyline` at a plane boundary satisfy
-/// `plane.normal · (p − origin) ≈ 0` within floating-point precision.
+/// `plane.normal В· (p в€’ origin) в‰€ 0` within floating-point precision.
 /// Original path endpoints that do NOT touch a trim plane are far enough
-/// away that `tolerance` (≈ 0.1 % of filament radius) never gives a false hit.
+/// away that `tolerance` (в‰€ 0.1 % of filament radius) never gives a false hit.
 ///
 /// The returned normal is the **clip plane normal** (pointing into the kept
 /// half-space).  `sweep_circle_along_path_with_caps` negates it internally
@@ -502,22 +547,37 @@ fn electrode_y_bounds(params: &BrepParams, tps: &[&Toolpath]) -> (f64, f64) {
     if params.trim_enabled {
         let offset = params.trim_offset;
         let (y_lo, y_hi) = if params.structure_width > 0.0 {
-            let seg_y_min = tps.iter().flat_map(|tp| tp.points.iter())
-                .map(|p| p[1]).fold(f64::MAX, f64::min);
+            let seg_y_min = tps
+                .iter()
+                .flat_map(|tp| tp.points.iter())
+                .map(|p| p[1])
+                .fold(f64::MAX, f64::min);
             (seg_y_min.min(0.0), params.structure_width)
         } else {
-            let y_min = tps.iter().flat_map(|tp| tp.points.iter())
-                .map(|p| p[1]).fold(f64::MAX, f64::min);
-            let y_max = tps.iter().flat_map(|tp| tp.points.iter())
-                .map(|p| p[1]).fold(f64::MIN, f64::max);
+            let y_min = tps
+                .iter()
+                .flat_map(|tp| tp.points.iter())
+                .map(|p| p[1])
+                .fold(f64::MAX, f64::min);
+            let y_max = tps
+                .iter()
+                .flat_map(|tp| tp.points.iter())
+                .map(|p| p[1])
+                .fold(f64::MIN, f64::max);
             (y_min, y_max)
         };
         (y_lo + offset, y_hi - offset)
     } else {
-        let y_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[1]).fold(f64::MAX, f64::min);
-        let y_max = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[1]).fold(f64::MIN, f64::max);
+        let y_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[1])
+            .fold(f64::MAX, f64::min);
+        let y_max = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[1])
+            .fold(f64::MIN, f64::max);
         (y_min, y_max)
     }
 }
@@ -544,7 +604,8 @@ fn cadcore_path_segments(
     line_path_radius: f64,
     profile_radius: f64,
 ) -> Vec<SweepPathSegment> {
-    let sampled = analytic_path_from_polyline_samples(points, PathApproxOptions::default());
+    let sampled =
+        cadcore::ops::analytic_path_from_polyline_samples(points, PathApproxOptions::default());
     let sampled_has_arcs = sampled
         .iter()
         .any(|segment| matches!(segment, SweepPathSegment::Arc { .. }));
@@ -562,9 +623,6 @@ fn cadcore_path_segments(
         return sampled;
     }
     if sampled_has_arcs {
-        eprintln!(
-            "[brep] sampled arc radius is <= profile radius; restoring sharp corner so kernel corner fillet can be applied safely"
-        );
         return sharp_path_from_polyline_samples(points, PathApproxOptions::default());
     }
 
@@ -664,13 +722,12 @@ fn line_path_segments(points: &[Point3]) -> Vec<SweepPathSegment> {
     out
 }
 
-
 #[inline]
 fn point3(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
 }
 
-// ── Trim Diagnostics ─────────────────────────────────────────────────────────
+// в”Ђв”Ђ Trim Diagnostics в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TrimErrorDiag {
@@ -693,21 +750,21 @@ pub struct LongitudinalDiag {
     pub plane_origin: [f64; 3],
     pub plane_normal: [f64; 3],
 
-    // ── Debug detail ──────────────────────────────────────────────────────────
+    // в”Ђв”Ђ Debug detail в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     /// Which axis the *segment* runs along: "X", "Y", "Z", or "diagonal".
     pub segment_axis: String,
     /// Which axis the *trim plane* cuts: "Y" or "X".
     pub trim_plane_axis: String,
     /// The `lo - margin` threshold the centerline had to beat to survive.
-    /// `centerline_coord < lo_minus_margin` → removed.
+    /// `centerline_coord < lo_minus_margin` в†’ removed.
     pub lo_minus_margin: f64,
     /// Signed gap: `centerline_coord - lo_minus_margin`.
-    /// Negative → below threshold → removed; positive → kept.
+    /// Negative в†’ below threshold в†’ removed; positive в†’ kept.
     pub gap_from_threshold: f64,
     /// The trim offset that would *just* have kept this segment
-    /// (i.e. moved the plane low enough that centerline ≥ lo - margin).
+    /// (i.e. moved the plane low enough that centerline в‰Ґ lo - margin).
     /// `offset_to_keep = plane_pos - (centerline_coord + margin)`.
-    /// If this value ≤ 0 the segment sits inside the slab at any positive offset.
+    /// If this value в‰¤ 0 the segment sits inside the slab at any positive offset.
     pub offset_to_keep: f64,
 }
 
@@ -722,10 +779,10 @@ pub struct TrimPlanesInfo {
     pub ref_y_hi: f64,
     pub ref_x_lo: f64,
     pub ref_x_hi: f64,
-    /// Actual cut Y positions — None when that side is not being trimmed.
+    /// Actual cut Y positions вЂ” None when that side is not being trimmed.
     pub cut_y_min: Option<f64>,
     pub cut_y_max: Option<f64>,
-    /// Actual cut X positions — None when that side is not being trimmed.
+    /// Actual cut X positions вЂ” None when that side is not being trimmed.
     pub cut_x_min: Option<f64>,
     pub cut_x_max: Option<f64>,
     /// User-requested trim offset (mm).
@@ -736,7 +793,7 @@ pub struct TrimPlanesInfo {
     pub effective_offset_x: f64,
     /// `line_path_radius` that may have raised the base offset.
     pub arc_radius: f64,
-    /// `true` when `arc_radius > requested_offset` — the cut was pushed outward.
+    /// `true` when `arc_radius > requested_offset` вЂ” the cut was pushed outward.
     pub offset_raised_by_arc: bool,
 }
 
@@ -745,21 +802,21 @@ pub struct TrimPlanesInfo {
 pub struct ClipStats {
     /// Total toolpaths submitted to the clipper.
     pub paths_total: usize,
-    /// Toolpaths that had at least one endpoint land on a trim plane (→ flat cap).
+    /// Toolpaths that had at least one endpoint land on a trim plane (в†’ flat cap).
     pub paths_clipped: usize,
     /// Toolpaths that passed through unchanged (entirely inside the slab).
     pub paths_unchanged: usize,
-    /// Toolpaths fully outside the slab — produced no sub-polylines.
+    /// Toolpaths fully outside the slab вЂ” produced no sub-polylines.
     pub paths_dropped: usize,
     /// Total sub-polylines produced (> paths_total when a path crosses two planes).
     pub sub_polys_total: usize,
-    /// Sub-polys whose *start* lies on a trim plane → flat start cap will be generated.
+    /// Sub-polys whose *start* lies on a trim plane в†’ flat start cap will be generated.
     pub flat_caps_start: usize,
-    /// Sub-polys whose *end* lies on a trim plane → flat end cap will be generated.
+    /// Sub-polys whose *end* lies on a trim plane в†’ flat end cap will be generated.
     pub flat_caps_end: usize,
 }
 
-/// Per-toolpath clip detail — one entry per toolpath in the layer stack.
+/// Per-toolpath clip detail вЂ” one entry per toolpath in the layer stack.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ToolpathClipDetail {
     pub toolpath_index: usize,
@@ -773,7 +830,7 @@ pub struct ToolpathClipDetail {
     pub parallel_segs_removed: usize,
     /// Dominant movement axis of this toolpath: "X", "Y", or "mixed".
     pub dominant_axis: String,
-    /// Total arc length of the toolpath (mm) — to gauge how much material is here.
+    /// Total arc length of the toolpath (mm) вЂ” to gauge how much material is here.
     pub total_length_mm: f64,
     /// Arc length of removed parallel segments (mm).
     pub removed_length_mm: f64,
@@ -786,15 +843,15 @@ pub struct TrimDiagnostics {
     pub failed_toolpaths: usize,
     pub errors: Vec<TrimErrorDiag>,
     pub longitudinal_disappeared: Vec<LongitudinalDiag>,
-    /// Plane derivation info — `None` when trim is disabled.
+    /// Plane derivation info вЂ” `None` when trim is disabled.
     pub planes_info: Option<TrimPlanesInfo>,
     /// Per-toolpath clip statistics.
     pub clip_stats: ClipStats,
-    /// One entry per toolpath — shows sub-poly count, cap positions, removed material.
+    /// One entry per toolpath вЂ” shows sub-poly count, cap positions, removed material.
     pub toolpath_details: Vec<ToolpathClipDetail>,
 }
 
-// ── helpers ───────────────────────────────────────────────────────────────────
+// в”Ђв”Ђ helpers в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
 /// Extract structured plane positions and derive effective offsets from a set of
 /// clip planes.  Mirrors the computation inside `build_trim_planes` so the UI
@@ -811,47 +868,74 @@ fn compute_trim_planes_info(
 
     for plane in planes {
         let n = plane.normal.as_vec();
-        if n.y > 0.5       { cut_y_min = Some(plane.origin.y); }
-        else if n.y < -0.5 { cut_y_max = Some(plane.origin.y); }
-        else if n.x > 0.5  { cut_x_min = Some(plane.origin.x); }
-        else if n.x < -0.5 { cut_x_max = Some(plane.origin.x); }
+        if n.y > 0.5 {
+            cut_y_min = Some(plane.origin.y);
+        } else if n.y < -0.5 {
+            cut_y_max = Some(plane.origin.y);
+        } else if n.x > 0.5 {
+            cut_x_min = Some(plane.origin.x);
+        } else if n.x < -0.5 {
+            cut_x_max = Some(plane.origin.x);
+        }
     }
 
-    // Reference bounds — mirrors build_trim_planes exactly.
+    // Reference bounds вЂ” mirrors build_trim_planes exactly.
     let (ref_y_lo, ref_y_hi) = if params.structure_width > 0.0 {
-        let seg_y_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[1]).fold(f64::MAX, f64::min);
+        let seg_y_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[1])
+            .fold(f64::MAX, f64::min);
         (seg_y_min.min(0.0), params.structure_width)
     } else {
-        let y_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[1]).fold(f64::MAX, f64::min);
-        let y_max = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[1]).fold(f64::MIN, f64::max);
+        let y_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[1])
+            .fold(f64::MAX, f64::min);
+        let y_max = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[1])
+            .fold(f64::MIN, f64::max);
         (y_min, y_max)
     };
     let (ref_x_lo, ref_x_hi) = if params.structure_length > 0.0 {
-        let seg_x_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[0]).fold(f64::MAX, f64::min);
+        let seg_x_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[0])
+            .fold(f64::MAX, f64::min);
         (seg_x_min.min(0.0), params.structure_length)
     } else {
-        let x_min = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[0]).fold(f64::MAX, f64::min);
-        let x_max = tps.iter().flat_map(|tp| tp.points.iter())
-            .map(|p| p[0]).fold(f64::MIN, f64::max);
+        let x_min = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[0])
+            .fold(f64::MAX, f64::min);
+        let x_max = tps
+            .iter()
+            .flat_map(|tp| tp.points.iter())
+            .map(|p| p[0])
+            .fold(f64::MIN, f64::max);
         (x_min, x_max)
     };
 
-    let base       = params.trim_offset.max(params.line_path_radius);
-    let min_slab   = params.radius * 2.0;
+    let base = params.trim_offset.max(params.line_path_radius);
+    let min_slab = params.radius * 2.0;
     let eff_y = base.min(((ref_y_hi - ref_y_lo) - min_slab) * 0.5).max(0.0);
     let eff_x = base.min(((ref_x_hi - ref_x_lo) - min_slab) * 0.5).max(0.0);
 
     TrimPlanesInfo {
         planes_active: planes.len(),
-        ref_y_lo, ref_y_hi,
-        ref_x_lo, ref_x_hi,
-        cut_y_min, cut_y_max,
-        cut_x_min, cut_x_max,
+        ref_y_lo,
+        ref_y_hi,
+        ref_x_lo,
+        ref_x_hi,
+        cut_y_min,
+        cut_y_max,
+        cut_x_min,
+        cut_x_max,
         requested_offset: params.trim_offset,
         effective_offset_y: eff_y,
         effective_offset_x: eff_x,
@@ -869,14 +953,14 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
     let clip_planes = build_trim_planes(params, &tp_refs);
     let filament_radius = params.radius;
 
-    // ── Trim planes info ─────────────────────────────────────────────────────
+    // в”Ђв”Ђ Trim planes info в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let planes_info = if params.trim_enabled && !clip_planes.is_empty() {
         Some(compute_trim_planes_info(params, &clip_planes, &tp_refs))
     } else {
         None
     };
 
-    // ── 1. Longitudinal disappeared cylinders ────────────────────────────────
+    // в”Ђв”Ђ 1. Longitudinal disappeared cylinders в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     for (tp_idx, tp) in toolpaths.iter().enumerate() {
         for seg_idx in 0..tp.points.len().saturating_sub(1) {
             let p1 = tp.points[seg_idx];
@@ -914,46 +998,58 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
                         };
 
                         // Which axis is the trim plane normal to?
-                        let trim_plane_axis = if nv.y.abs() > 0.5 { "Y".to_string() }
-                            else if nv.x.abs() > 0.5 { "X".to_string() }
-                            else { "Z".to_string() };
+                        let trim_plane_axis = if nv.y.abs() > 0.5 {
+                            "Y".to_string()
+                        } else if nv.x.abs() > 0.5 {
+                            "X".to_string()
+                        } else {
+                            "Z".to_string()
+                        };
 
                         // For +normal (lo) plane: threshold = plane_pos - margin.
                         // For -normal (hi) plane: threshold = plane_pos + margin (mirrored).
-                        // dist = normal · (p1 - origin) < 0 → p1 is on the discard side.
+                        // dist = normal В· (p1 - origin) < 0 в†’ p1 is on the discard side.
                         // plane_pos along clip axis:
-                        let plane_pos = if nv.y.abs() > 0.5 { plane.origin.y }
-                            else if nv.x.abs() > 0.5 { plane.origin.x }
-                            else { plane.origin.z };
-                        let centerline_coord = if nv.y.abs() > 0.5 { p1[1] }
-                            else if nv.x.abs() > 0.5 { p1[0] }
-                            else { p1[2] };
-                        // For a +normal plane: kept side is coord ≥ plane_pos.
-                        // Threshold for axis-aligned segment: coord ≥ plane_pos - margin.
-                        // For -normal plane: kept side is coord ≤ plane_pos.
-                        // Threshold: coord ≤ plane_pos + margin.
+                        let plane_pos = if nv.y.abs() > 0.5 {
+                            plane.origin.y
+                        } else if nv.x.abs() > 0.5 {
+                            plane.origin.x
+                        } else {
+                            plane.origin.z
+                        };
+                        let centerline_coord = if nv.y.abs() > 0.5 {
+                            p1[1]
+                        } else if nv.x.abs() > 0.5 {
+                            p1[0]
+                        } else {
+                            p1[2]
+                        };
+                        // For a +normal plane: kept side is coord в‰Ґ plane_pos.
+                        // Threshold for axis-aligned segment: coord в‰Ґ plane_pos - margin.
+                        // For -normal plane: kept side is coord в‰¤ plane_pos.
+                        // Threshold: coord в‰¤ plane_pos + margin.
                         let (lo_minus_margin, gap_from_threshold) = if dist < 0.0 {
                             // p1 is below / to the left of the plane
-                            let thresh = plane_pos - margin;  // for +normal
+                            let thresh = plane_pos - margin; // for +normal
                             let thr_minus = plane_pos + margin; // for -normal
-                            // Use whichever threshold the dist sign implies:
+                                                                // Use whichever threshold the dist sign implies:
                             if nv.y > 0.5 || nv.x > 0.5 {
-                                // +normal: kept side is above/right → threshold = pos - margin
+                                // +normal: kept side is above/right в†’ threshold = pos - margin
                                 (thresh, centerline_coord - thresh)
                             } else {
-                                // -normal: kept side is below/left → threshold = pos + margin
+                                // -normal: kept side is below/left в†’ threshold = pos + margin
                                 (thr_minus, thr_minus - centerline_coord)
                             }
                         } else {
                             (plane_pos - margin, centerline_coord - (plane_pos - margin))
                         };
                         // offset_to_keep: smallest offset value that would move the
-                        // plane so the centerline is ≥ lo - margin.
+                        // plane so the centerline is в‰Ґ lo - margin.
                         // Current: plane_pos = y_lo + eff_y.  Need eff_y such that:
-                        //   centerline ≥ (y_lo + eff_y_new) - margin
-                        //   eff_y_new ≤ centerline + margin - y_lo
+                        //   centerline в‰Ґ (y_lo + eff_y_new) - margin
+                        //   eff_y_new в‰¤ centerline + margin - y_lo
                         // But we don't have y_lo here easily; approximate as:
-                        //   offset_to_keep ≈ (plane_pos - centerline_coord - margin).max(0)
+                        //   offset_to_keep в‰€ (plane_pos - centerline_coord - margin).max(0)
                         let offset_to_keep = (plane_pos - centerline_coord - margin).max(0.0);
 
                         longitudinal_disappeared.push(LongitudinalDiag {
@@ -977,17 +1073,17 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         }
     }
 
-    // ── 2. Dry-run sweep + clip statistics ───────────────────────────────────
+    // в”Ђв”Ђ 2. Dry-run sweep + clip statistics в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let mut successful_toolpaths = 0;
-    let mut failed_toolpaths     = 0;
+    let mut failed_toolpaths = 0;
     let mut clip_stats = ClipStats {
-        paths_total:    0,
-        paths_clipped:  0,
+        paths_total: 0,
+        paths_clipped: 0,
         paths_unchanged: 0,
-        paths_dropped:  0,
+        paths_dropped: 0,
         sub_polys_total: 0,
         flat_caps_start: 0,
-        flat_caps_end:   0,
+        flat_caps_end: 0,
     };
     let mut toolpath_details: Vec<ToolpathClipDetail> = Vec::new();
 
@@ -996,7 +1092,7 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
     } else {
         params.fillet_radius
     };
-    // Lo / hi plane positions — used to classify which trim face a cap is on.
+    // Lo / hi plane positions вЂ” used to classify which trim face a cap is on.
     // Extract from clip_planes (same derivation as compute_trim_planes_info).
     let mut lo_y: Option<f64> = None;
     let mut hi_y: Option<f64> = None;
@@ -1004,15 +1100,20 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
     let mut hi_x: Option<f64> = None;
     for cp in &clip_planes {
         let nv = cp.normal.as_vec();
-        if nv.y > 0.5  { lo_y = Some(cp.origin.y); }
-        else if nv.y < -0.5 { hi_y = Some(cp.origin.y); }
-        else if nv.x > 0.5  { lo_x = Some(cp.origin.x); }
-        else if nv.x < -0.5 { hi_x = Some(cp.origin.x); }
+        if nv.y > 0.5 {
+            lo_y = Some(cp.origin.y);
+        } else if nv.y < -0.5 {
+            hi_y = Some(cp.origin.y);
+        } else if nv.x > 0.5 {
+            lo_x = Some(cp.origin.x);
+        } else if nv.x < -0.5 {
+            hi_x = Some(cp.origin.x);
+        }
     }
     let on_plane_tol = params.radius * 1.0e-3;
 
     // Count per-toolpath parallel removals (from longitudinal_disappeared).
-    // Build a lookup: tp_idx → (count, removed_length_mm).
+    // Build a lookup: tp_idx в†’ (count, removed_length_mm).
     let mut parallel_removed_by_tp: std::collections::HashMap<usize, (usize, f64)> =
         std::collections::HashMap::new();
     for ld in &longitudinal_disappeared {
@@ -1020,9 +1121,11 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
             let dx = ld.end_point[0] - ld.start_point[0];
             let dy = ld.end_point[1] - ld.start_point[1];
             let dz = ld.end_point[2] - ld.start_point[2];
-            (dx*dx + dy*dy + dz*dz).sqrt()
+            (dx * dx + dy * dy + dz * dz).sqrt()
         };
-        let e = parallel_removed_by_tp.entry(ld.toolpath_index).or_insert((0, 0.0));
+        let e = parallel_removed_by_tp
+            .entry(ld.toolpath_index)
+            .or_insert((0, 0.0));
         e.0 += 1;
         e.1 += seg_len;
     }
@@ -1030,7 +1133,7 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
     for (tp_idx, tp) in toolpaths.iter().enumerate() {
         clip_stats.paths_total += 1;
 
-        // ── Compute toolpath total length and dominant axis ───────────────────
+        // в”Ђв”Ђ Compute toolpath total length and dominant axis в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
         let mut total_dx = 0.0_f64;
         let mut total_dy = 0.0_f64;
         let mut total_len = 0.0_f64;
@@ -1038,14 +1141,18 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
             let dx = (pair[1][0] - pair[0][0]).abs();
             let dy = (pair[1][1] - pair[0][1]).abs();
             let dz = (pair[1][2] - pair[0][2]).abs();
-            let l = (dx*dx + dy*dy + dz*dz).sqrt();
+            let l = (dx * dx + dy * dy + dz * dz).sqrt();
             total_dx += dx;
             total_dy += dy;
             total_len += l;
         }
-        let dominant_axis = if total_dx > total_dy * 1.5 { "X".to_string() }
-            else if total_dy > total_dx * 1.5 { "Y".to_string() }
-            else { "mixed".to_string() };
+        let dominant_axis = if total_dx > total_dy * 1.5 {
+            "X".to_string()
+        } else if total_dy > total_dx * 1.5 {
+            "Y".to_string()
+        } else {
+            "mixed".to_string()
+        };
 
         let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
 
@@ -1059,7 +1166,9 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
             clip_stats.paths_dropped += 1;
             successful_toolpaths += 1;
             let (par_count, par_len) = parallel_removed_by_tp
-                .get(&tp_idx).copied().unwrap_or((0, 0.0));
+                .get(&tp_idx)
+                .copied()
+                .unwrap_or((0, 0.0));
             toolpath_details.push(ToolpathClipDetail {
                 toolpath_index: tp_idx,
                 sub_poly_count: 0,
@@ -1073,22 +1182,26 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
             continue;
         }
 
-        let mut tp_had_cut  = false;
-        let mut tp_failed   = false;
+        let mut tp_had_cut = false;
+        let mut tp_failed = false;
         let mut tp_sub_count = 0usize;
-        let mut tp_caps_lo  = 0usize;
-        let mut tp_caps_hi  = 0usize;
+        let mut tp_caps_lo = 0usize;
+        let mut tp_caps_hi = 0usize;
 
         for raw_sub in &sub_polys {
-            let sub_poly: Vec<Point3> = raw_sub
-                .iter()
-                .copied()
-                .fold(Vec::<Point3>::new(), |mut acc, p| {
-                    if acc.last().map_or(true, |prev| (*prev - p).length() > 1.0e-7) {
-                        acc.push(p);
-                    }
-                    acc
-                });
+            let sub_poly: Vec<Point3> =
+                raw_sub
+                    .iter()
+                    .copied()
+                    .fold(Vec::<Point3>::new(), |mut acc, p| {
+                        if acc
+                            .last()
+                            .map_or(true, |prev| (*prev - p).length() > 1.0e-7)
+                        {
+                            acc.push(p);
+                        }
+                        acc
+                    });
 
             if sub_poly.len() < 2 {
                 continue;
@@ -1115,15 +1228,23 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
                 clip_stats.flat_caps_start += 1;
                 tp_had_cut = true;
                 let (lo, hi) = classify_cap(*sub_poly.first().unwrap());
-                if lo { tp_caps_lo += 1; }
-                if hi { tp_caps_hi += 1; }
+                if lo {
+                    tp_caps_lo += 1;
+                }
+                if hi {
+                    tp_caps_hi += 1;
+                }
             }
             if end_cut_normal.is_some() {
                 clip_stats.flat_caps_end += 1;
                 tp_had_cut = true;
                 let (lo, hi) = classify_cap(*sub_poly.last().unwrap());
-                if lo { tp_caps_lo += 1; }
-                if hi { tp_caps_hi += 1; }
+                if lo {
+                    tp_caps_lo += 1;
+                }
+                if hi {
+                    tp_caps_hi += 1;
+                }
             }
 
             let path_segs =
@@ -1183,7 +1304,9 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
         }
 
         let (par_count, par_len) = parallel_removed_by_tp
-            .get(&tp_idx).copied().unwrap_or((0, 0.0));
+            .get(&tp_idx)
+            .copied()
+            .unwrap_or((0, 0.0));
         toolpath_details.push(ToolpathClipDetail {
             toolpath_index: tp_idx,
             sub_poly_count: tp_sub_count,
@@ -1266,11 +1389,18 @@ mod tests {
         write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
-        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
+        assert_eq!(
+            step.matches("CYLINDRICAL_SURFACE").count(),
+            2,
+            "should still have 2 cylindrical legs"
+        );
+        assert_eq!(
+            step.matches("TOROIDAL_SURFACE").count(),
+            1,
+            "detected valid arc must produce a torus face"
+        );
+        assert!(step.contains("MANIFOLD_SOLID_BREP"));
     }
-
-
 
     #[test]
     fn tight_sampled_radius_does_not_export_invalid_spindle_torus() {
@@ -1327,7 +1457,12 @@ mod tests {
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
-        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
+        assert_eq!(
+            step.matches("TOROIDAL_SURFACE").count(),
+            1,
+            "CW arc must also produce a torus face"
+        );
+        assert!(step.contains("MANIFOLD_SOLID_BREP"));
     }
 
     #[test]
@@ -1349,10 +1484,14 @@ mod tests {
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
-        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
+        assert_eq!(
+            step.matches("TOROIDAL_SURFACE").count(),
+            1,
+            "line_path_radius must produce a torus arc face"
+        );
         assert!(
             !step.contains("ELLIPSE"),
-            "path radius should not use miter cuts"
+            "rounded path should use torus arcs, not miter ellipses"
         );
     }
 
@@ -1382,7 +1521,11 @@ mod tests {
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
-        assert_eq!(step.matches("TOROIDAL_SURFACE").count(), 1);
+        assert_eq!(
+            step.matches("TOROIDAL_SURFACE").count(),
+            1,
+            "line_path_radius must produce a torus arc face"
+        );
         assert!(!step.contains("SPHERICAL_SURFACE"));
     }
 
@@ -1406,20 +1549,25 @@ mod tests {
         write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert!(step.contains("TOROIDAL_SURFACE"));
+        assert!(
+            step.contains("TOROIDAL_SURFACE"),
+            "rounded scaffold arcs must produce torus faces"
+        );
         assert!(!step.contains("SPHERICAL_SURFACE"));
+        assert!(step.contains("MANIFOLD_SOLID_BREP"));
+        assert!(step.matches("CYLINDRICAL_SURFACE").count() > 0);
     }
 
     /// A single straight cylinder that has BOTH endpoints exactly on the
     /// declared trim bounds must export a planar cut cap (PLANE surface) at
-    /// each end — never a torus or sphere.  This is the kernel-level proof
+    /// each end вЂ” never a torus or sphere.  This is the kernel-level proof
     /// that "Trim filaments" produces a real flat terminal face.
     #[test]
     fn trim_endpoints_export_planar_cut_caps() {
         let toolpaths = vec![Toolpath {
             layer: 0,
             feature: SectionType::Infill,
-            // y_min = 0, y_max = 10 — both endpoints on the cut planes.
+            // y_min = 0, y_max = 10 вЂ” both endpoints on the cut planes.
             points: vec![[5.0, 0.0, 0.0], [5.0, 10.0, 0.0]],
         }];
         let params = BrepParams {
@@ -1436,109 +1584,52 @@ mod tests {
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(stats.solids, 1, "trimmed cylinder must export as one solid");
-        assert!(step.contains("PLANE"), "trimmed cap must be a PLANE surface");
+        assert!(
+            step.contains("PLANE"),
+            "trimmed cap must be a PLANE surface"
+        );
         assert!(
             !step.contains("SPHERICAL_SURFACE"),
             "trimmed cap must not be a sphere (would be a rounded protrusion)"
         );
     }
 
-    /// `fuse_layers = true` must collapse all per-path solids into one solid
-    /// container so STEP serialisation emits a single MANIFOLD_SOLID_BREP.
-    /// `fuse_layers = false` keeps them separate.  This pins the contract the
-    /// front-end relies on for the "one fused body" toggle.
+    /// `fuse_layers` is kept in the API, but currently disabled. Even when a
+    /// caller sends `true`, export must preserve the independent analytic sweep
+    /// solids instead of shell-composing or running a mesh Boolean fallback.
     #[test]
-    fn fuse_layers_merges_independent_paths_into_one_solid() {
+    fn fuse_layers_request_is_ignored_pending_cadcore_boolean() {
         let toolpaths = vec![
-            Toolpath { layer: 0, feature: SectionType::Infill,
-                points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]] },
-            Toolpath { layer: 0, feature: SectionType::Infill,
-                points: vec![[0.0, 1.2, 0.0], [10.0, 1.2, 0.0]] },
-            Toolpath { layer: 1, feature: SectionType::Infill,
-                points: vec![[5.0, 0.0, 0.3], [5.0, 10.0, 0.3]] },
+            Toolpath {
+                layer: 0,
+                feature: SectionType::Infill,
+                points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+            },
+            Toolpath {
+                layer: 0,
+                feature: SectionType::Infill,
+                points: vec![[0.0, 1.2, 0.0], [10.0, 1.2, 0.0]],
+            },
+            Toolpath {
+                layer: 1,
+                feature: SectionType::Infill,
+                points: vec![[5.0, 0.0, 0.3], [5.0, 10.0, 0.3]],
+            },
         ];
-
-        let mut params = BrepParams {
+        let params = BrepParams {
             radius: 0.2,
-            ..BrepParams::default()
-        };
-
-        // ── Without fuse: three separate solids ────────────────────────────
-        params.fuse_layers = false;
-        let progress = AtomicUsize::new(0);
-        let mut out = Vec::new();
-        let stats_unfused = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
-        let step_unfused = String::from_utf8(out).unwrap();
-        let solids_unfused = step_unfused.matches("MANIFOLD_SOLID_BREP").count();
-        assert_eq!(stats_unfused.solids, 3);
-        assert_eq!(solids_unfused, 3,
-            "expected 3 MANIFOLD_SOLID_BREP entries without fuse, got {solids_unfused}");
-
-        // ── With fuse: shells collapsed into one solid ─────────────────────
-        params.fuse_layers = true;
-        let progress = AtomicUsize::new(0);
-        let mut out = Vec::new();
-        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
-        let step_fused = String::from_utf8(out).unwrap();
-        let solids_fused = step_fused.matches("MANIFOLD_SOLID_BREP").count();
-        assert_eq!(solids_fused, 1,
-            "expected 1 MANIFOLD_SOLID_BREP after fuse, got {solids_fused}");
-    }
-
-    /// Integration test on the actual scaffold generator: trim + fuse must
-    /// run without error and visibly change the solid count.  This is the
-    /// regression guard against the original "Trim does nothing, Fuse does
-    /// nothing" bug from the FEM tab.
-    #[test]
-    fn scaffold_trim_fuse_pipeline_changes_solid_count() {
-        let mut scaffold = PShapeScaffoldParams::default();
-        scaffold.layer_count = 2;
-        scaffold.skirt_loops = 0;
-        scaffold.trim_enabled = true;
-        scaffold.trim_applied = true;
-        scaffold.trim_offset  = 0.6;
-
-        let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
-
-        // Untrimmed export — baseline solid count.
-        let toolpaths_untrimmed = crate::toolpath::extract_toolpaths(
-            &parsed.segments, 0, scaffold.layer_count - 1, 0.0, 0, None,
-        );
-        let mut params = BrepParams {
-            radius: scaffold.filament_diameter as f64 * 0.5,
-            line_path_radius: scaffold.line_path_radius as f64,
-            trim_enabled: false,
-            fuse_layers: false,
+            fuse_layers: true,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);
         let mut out = Vec::new();
-        let baseline = write_brep_step(&mut out, &toolpaths_untrimmed, &params, &progress).unwrap();
 
-        // The fix: the trim must reach the kernel.  We can't know how many
-        // toolpaths survive the trim a priori, but the fused output MUST
-        // collapse to exactly one MANIFOLD_SOLID_BREP regardless.
-        params.trim_enabled = true;
-        params.trim_offset  = 0.6;
-        params.trim_side    = Some("both".to_string());
-        params.fuse_layers  = true;
-        let progress = AtomicUsize::new(0);
-        let mut out = Vec::new();
-        let trimmed = write_brep_step(&mut out, &toolpaths_untrimmed, &params, &progress).unwrap();
+        let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert!(trimmed.solids > 0, "trim+fuse export produced zero solids");
-        assert_eq!(
-            step.matches("MANIFOLD_SOLID_BREP").count(),
-            1,
-            "fuse_layers must produce exactly one MANIFOLD_SOLID_BREP",
-        );
-        // Sanity: STEP file is non-trivial and contains plane caps for the
-        // trimmed terminals.
-        assert!(step.contains("PLANE"));
-        // Baseline must have at least as many solids as the trimmed
-        // (unfused) case to be a meaningful comparison.
-        assert!(baseline.solids >= 1);
+        assert_eq!(stats.solids, 3);
+        assert_eq!(step.matches("MANIFOLD_SOLID_BREP").count(), 3);
+        assert!(step.contains("CYLINDRICAL_SURFACE"));
     }
 
     /// Regression test for the "X-filament disappears" bug.
@@ -1547,7 +1638,7 @@ mod tests {
     /// y = 2*radius from the discarded side) used to be entirely removed by
     /// `clip_polyline_with_radius`.  With the new `half_space_cut_brep`
     /// pipeline it should SURVIVE and produce a partial cylinder face plus a
-    /// flat chord face — exactly what SpaceClaim's "Section Plane" produces.
+    /// flat chord face вЂ” exactly what SpaceClaim's "Section Plane" produces.
     #[test]
     fn parallel_x_filament_keeps_chord_face_after_trim() {
         // One X-direction filament running through the trim zone.
@@ -1561,8 +1652,8 @@ mod tests {
         let params = BrepParams {
             radius: 0.20,
             trim_enabled: true,
-            trim_offset: 0.40,  // cut at y=0.40 — through the upper half of the filament
-            trim_side: Some("left".to_string()),  // only the lower Y plane
+            trim_offset: 0.40, // cut at y=0.40 вЂ” through the upper half of the filament
+            trim_side: Some("left".to_string()), // only the lower Y plane
             structure_width: 20.0,
             ..BrepParams::default()
         };
@@ -1587,7 +1678,7 @@ mod tests {
     #[test]
     fn parallel_filament_within_radius_produces_chord_face() {
         // Filament centreline at y = 0.30, radius 0.20.
-        // Physical envelope: y ∈ [0.10, 0.50].
+        // Physical envelope: y в€€ [0.10, 0.50].
         // Trim plane at y = 0.20 (keep y >= 0.20).
         // Expected: the upper portion of the filament survives as a
         // partial cylinder with a flat chord face at y = 0.20.
@@ -1612,13 +1703,19 @@ mod tests {
         let step = String::from_utf8(out).unwrap();
 
         // The partial cylinder should be exported as a solid.
-        assert!(stats.solids >= 1,
-                "expected partial cylinder to survive the cut, got {} solids",
-                stats.solids);
+        assert!(
+            stats.solids >= 1,
+            "expected partial cylinder to survive the cut, got {} solids",
+            stats.solids
+        );
         // STEP file must contain at least one PLANE (the flat chord face).
-        assert!(step.contains("PLANE"),
-                "trimmed parallel filament must produce a flat chord PLANE");
-        assert!(step.contains("CYLINDRICAL_SURFACE"),
-                "trimmed parallel filament must still expose its cylinder surface");
+        assert!(
+            step.contains("PLANE"),
+            "trimmed parallel filament must produce a flat chord PLANE"
+        );
+        assert!(
+            step.contains("CYLINDRICAL_SURFACE"),
+            "trimmed parallel filament must still expose its cylinder surface"
+        );
     }
 }

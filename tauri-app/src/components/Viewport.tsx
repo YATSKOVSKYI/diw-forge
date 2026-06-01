@@ -108,20 +108,23 @@ export function Viewport() {
     if (!localScene.current) return;
     const modifiedScaffold = {
       ...scaffold,
+      trim_enabled: false,
+      trim_applied: false,
+      fuse_layers: false,
       electrodes_enabled: tab === "fem" && scaffold.electrodes_enabled,
     };
     localScene.current.setScaffold(modifiedScaffold);
   }, [scaffold, tab]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
-  const trimActive      = scaffold.trim_enabled && scaffold.trim_applied;
+  const trimActive      = false;
   const activeOffset    = trimActive ? (scaffold.applied_trim_offset ?? scaffold.trim_offset) : 0;
   const activeSide      = trimActive ? scaffold.trim_side         : "";
   const isScaffold      = fileName?.startsWith("Scaffold") ?? false;
   const activeWidth     = (trimActive && isScaffold) ? scaffold.structure_width   : null;
   const activeLength    = (trimActive && isScaffold) ? scaffold.structure_length  : null;
   const activeArcRadius = trimActive ? (scaffold.line_path_radius ?? 0) : 0;
-  const activeFuse      = scaffold.fuse_layers;
+  const activeFuse      = false;
 
   useEffect(() => {
     if (!parsed) {

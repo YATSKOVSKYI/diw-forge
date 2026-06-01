@@ -361,6 +361,9 @@ export function FemTab() {
   const [expandLongitudinal, setExpandLongitudinal] = useState(false);
   const [expandErrors, setExpandErrors] = useState(false);
   const [copied, setCopied] = useState(false);
+  const trimControlsAvailable = false;
+  const fuseControlsAvailable = false;
+  const trimActive = trimControlsAvailable && scaffold.trim_enabled && scaffold.trim_applied;
 
   const handleCopyDump = () => {
     const threeState = sceneRef.get()?.getThreeClippingDiagnostics();
@@ -370,11 +373,11 @@ export function FemTab() {
     
     md += `## 1. File & Parameters\n`;
     md += `- File: \`${fileName ?? "Unknown"}\`\n`;
-    md += `- Trim Enabled: \`${scaffold.trim_enabled}\`\n`;
-    md += `- Trim Applied: \`${scaffold.trim_applied}\`\n`;
+    md += `- Trim Enabled: \`${trimActive}\`\n`;
+    md += `- Trim Applied: \`${trimActive}\`\n`;
     md += `- Trim Offset: \`${scaffold.trim_offset} mm\`\n`;
     md += `- Trim Side: \`${scaffold.trim_side ?? "both"}\`\n`;
-    md += `- Fuse Layers: \`${scaffold.fuse_layers}\`\n\n`;
+    md += `- Fuse Layers: \`false\`\n\n`;
 
     md += `## 2. Real-time GPU & Three.js State\n`;
     if (threeState) {
@@ -414,13 +417,13 @@ export function FemTab() {
       if (!threeState.rendererLocalClippingEnabled) {
         checks.push(`⚠️ **CRITICAL ERROR**: localClippingEnabled is FALSE on WebGLRenderer. GPU clipping will not execute!`);
       }
-      if (scaffold.trim_enabled && threeState.materialClippingPlanesCount === 0) {
+      if (trimActive && threeState.materialClippingPlanesCount === 0) {
         checks.push(`⚠️ **ERROR**: Material is compiled with 0 clipping planes. Needs recompile (\`needsUpdate = true\`).`);
       }
-      if (scaffold.trim_enabled && !threeState.hasStencilCapsGroup) {
+      if (trimActive && !threeState.hasStencilCapsGroup) {
         checks.push(`⚠️ **WARNING**: Stencil capping group is missing in ThreeScene!`);
       }
-      if (scaffold.trim_enabled && threeState.stencilCapsChildrenCount === 0) {
+      if (trimActive && threeState.stencilCapsChildrenCount === 0) {
         checks.push(`⚠️ **WARNING**: Stencil capping group contains 0 children. No caps rendering.`);
       }
     }
@@ -439,7 +442,7 @@ export function FemTab() {
   };
 
   useEffect(() => {
-    if (!parsed || !scaffold.trim_enabled || !scaffold.trim_applied) {
+    if (!parsed || !trimActive) {
       setDiagnostics(null);
       return;
     }
@@ -463,12 +466,12 @@ export function FemTab() {
           corner_mode: "auto",
           structure_length: scaffold.structure_length,
           structure_width: scaffold.structure_width,
-          trim_enabled: scaffold.trim_enabled && scaffold.trim_applied,
+          trim_enabled: trimActive,
           trim_offset: scaffold.applied_trim_offset ?? scaffold.trim_offset,
           trim_side: scaffold.trim_side,
           electrodes_enabled: scaffold.electrodes_enabled,
           electrode_thickness: scaffold.electrode_thickness,
-          fuse_layers: scaffold.fuse_layers,
+          fuse_layers: false,
           layer_spacing: scaffold.layer_spacing,
         };
 
@@ -506,13 +509,11 @@ export function FemTab() {
     scaffold.line_path_radius,
     scaffold.structure_length,
     scaffold.structure_width,
-    scaffold.trim_enabled,
-    scaffold.trim_applied,
+    trimActive,
     scaffold.applied_trim_offset,
     scaffold.trim_side,
     scaffold.electrodes_enabled,
     scaffold.electrode_thickness,
-    scaffold.fuse_layers,
     scaffold.layer_spacing,
     secVis,
     layerMin,
@@ -524,11 +525,12 @@ export function FemTab() {
       <Section title="Simulation preparation">
         <Switch
           label="Trim terminals"
-          hint="Cut sacrificial outer serpentine segments"
-          checked={scaffold.trim_enabled}
-          onChange={(v) => setScaffold({ trim_enabled: v })}
+          hint="Temporarily unavailable; terminal cuts will be handled in the CAD workflow"
+          checked={false}
+          onChange={() => setScaffold({ trim_enabled: false, trim_applied: false, applied_trim_offset: null })}
+          disabled={!trimControlsAvailable}
         />
-        {scaffold.trim_enabled && (
+        {trimControlsAvailable && scaffold.trim_enabled && (
           <>
             <Slider
               label="Trimming offset" unit="mm"
@@ -678,9 +680,10 @@ export function FemTab() {
         )}
         <Switch
           label="Fuse layers"
-          hint="Fuse overlapping filaments into a single continuous solid body"
-          checked={scaffold.fuse_layers}
-          onChange={(v) => setScaffold({ fuse_layers: v })}
+          hint="Temporarily unavailable; analytic Boolean union will be implemented in CADCore"
+          checked={false}
+          onChange={() => setScaffold({ fuse_layers: false })}
+          disabled={!fuseControlsAvailable}
         />
       </Section>
 
@@ -688,7 +691,7 @@ export function FemTab() {
       <Section
         title="Trimming Diagnostics"
         action={
-          scaffold.trim_enabled && scaffold.trim_applied && diagnostics && (
+          trimActive && diagnostics && (
             <Button
               variant="outline"
               size="sm"
@@ -710,12 +713,12 @@ export function FemTab() {
           )
         }
       >
-        {!scaffold.trim_enabled || !scaffold.trim_applied ? (
+        {!trimActive ? (
           <div className="rounded-xl border border-dashed border-border/60 bg-muted/5 p-4 text-center">
             <Activity className="w-5 h-5 text-muted-foreground/40 mx-auto mb-2" />
             <h4 className="text-[11px] font-medium text-foreground/80">Diagnostics idle</h4>
             <p className="text-[10px] text-muted-foreground max-w-[200px] mx-auto mt-1 leading-normal">
-              Enable "Trim terminals" and "Trim filaments" to run real-time solid kernel diagnostics.
+              Terminal trimming is temporarily unavailable while CADCore Boolean support is rebuilt.
             </p>
           </div>
         ) : loading ? (
