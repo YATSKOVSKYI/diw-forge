@@ -833,9 +833,17 @@ fn build_layer_serpentine(
         let y_min = leg_y0;
         let y_max = leg_y0 + leg_len;
 
-        // First filament centre at inset + half_d (edge flush with boundary).
-        let x_start = inset + half_d;
-        let n = legs_that_fit(max_x - inset, p.filament_diameter, pitch);
+        // Center filaments symmetrically between x_min+half_d and x_max-half_d.
+        // This ensures both free ends of the serpentine are equidistant from the
+        // nearest perpendicular-layer filament, so SpaceClaim Combine fuses
+        // both ends instead of leaving the far-side end isolated (which happens
+        // when n is odd with flush-left placement: far end lands at y_max with
+        // no opposing filament).
+        let usable_x = max_x - inset;
+        let n = legs_that_fit(usable_x, p.filament_diameter, pitch);
+        let span_x = (n.saturating_sub(1)) as f32 * pitch;
+        let remainder_x = (usable_x - p.filament_diameter - span_x).max(0.0);
+        let x_start = inset + half_d + remainder_x * 0.5;
         build_serpentine_generic(n, |i| x_start + i as f32 * pitch, y_min, y_max, z, reverse, false, p.pattern)
     } else {
         // Legs along X, snake along Y.
@@ -850,8 +858,12 @@ fn build_layer_serpentine(
         let x_min = leg_x0;
         let x_max = leg_x0 + leg_len;
 
-        let y_start = inset + half_d;
-        let n = legs_that_fit(max_y - inset, p.filament_diameter, pitch);
+        // Same symmetric centering along Y for rotated layers.
+        let usable_y = max_y - inset;
+        let n = legs_that_fit(usable_y, p.filament_diameter, pitch);
+        let span_y = (n.saturating_sub(1)) as f32 * pitch;
+        let remainder_y = (usable_y - p.filament_diameter - span_y).max(0.0);
+        let y_start = inset + half_d + remainder_y * 0.5;
         build_serpentine_generic(n, |i| y_start + i as f32 * pitch, x_min, x_max, z, reverse, true, p.pattern)
     }
 }
