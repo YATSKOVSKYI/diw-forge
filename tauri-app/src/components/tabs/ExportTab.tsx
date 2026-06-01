@@ -100,12 +100,12 @@ export function ExportTab() {
         solid_fillet_radius: 0.0,
         structure_length:    scaffold.structure_length,
         structure_width:     scaffold.structure_width,
-        trim_enabled:        scaffold.trim_enabled && scaffold.trim_applied,
+        trim_enabled:        false,
         trim_offset:         scaffold.applied_trim_offset ?? scaffold.trim_offset,
         trim_side:           scaffold.trim_side,
         electrodes_enabled:  scaffold.electrodes_enabled,
         electrode_thickness: scaffold.electrode_thickness,
-        fuse_layers:         scaffold.fuse_layers,
+        fuse_layers:         false,
         layer_spacing:       scaffold.layer_spacing,
       };
       const transformedParsed = applyTransformToParseResult(parsed, transform);
