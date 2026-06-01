@@ -469,8 +469,10 @@ export function FemTab() {
           trim_enabled: trimActive,
           trim_offset: scaffold.applied_trim_offset ?? scaffold.trim_offset,
           trim_side: scaffold.trim_side,
-          electrodes_enabled: scaffold.electrodes_enabled,
-          electrode_thickness: scaffold.electrode_thickness,
+          electrodes_enabled:      scaffold.electrodes_enabled,
+          electrode_thickness:     scaffold.electrode_thickness,
+          electrode_corner_radius: scaffold.electrode_corner_radius ?? 0,
+          electrode_corner_mode:   scaffold.electrode_corner_mode ?? "vertical",
           fuse_layers: false,
           layer_spacing: scaffold.layer_spacing,
         };
@@ -677,6 +679,49 @@ export function FemTab() {
             min={0.05} max={5.0} step={0.05} digits={2}
             onChange={(v) => setScaffold({ electrode_thickness: v })}
           />
+        )}
+        {scaffold.electrodes_enabled && (
+          <Slider
+            label="Corner fillet radius" unit="mm"
+            value={scaffold.electrode_corner_radius ?? 0}
+            min={0.0} max={5.0} step={0.05} digits={2}
+            onChange={(v) => setScaffold({ electrode_corner_radius: v })}
+          />
+        )}
+        {scaffold.electrodes_enabled && (scaffold.electrode_corner_radius ?? 0) > 0 && (
+          <div className="space-y-1.5">
+            <span className="text-[11px] text-muted-foreground leading-none">Corner rounding mode</span>
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+              {(["corners", "full"] as const).map((mode) => {
+                const label = mode === "corners" ? "4 corners (front view)" : "All edges (soap)";
+                const hint  = mode === "corners"
+                  ? "Rounds top-left, top-right, bottom-left, bottom-right when viewed from front"
+                  : "Rounds all 12 edges + 8 corners — Minkowski sphere";
+                const active = (scaffold.electrode_corner_mode ?? "corners") === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    title={hint}
+                    onClick={() => setScaffold({ electrode_corner_mode: mode })}
+                    className={cn(
+                      "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none leading-snug",
+                      active
+                        ? "bg-primary text-primary-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                    )}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[9px] text-muted-foreground leading-normal">
+              {(scaffold.electrode_corner_mode ?? "corners") === "corners"
+                ? "Rounds the 4 Y-axis edges — top-left, top-right, bottom-left, bottom-right. Front & back faces stay flat."
+                : "Rounds all 12 edges and 8 corners — Minkowski sum with a sphere."}
+            </p>
+          </div>
         )}
         <Switch
           label="Fuse layers"

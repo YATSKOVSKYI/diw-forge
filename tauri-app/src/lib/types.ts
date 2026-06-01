@@ -60,9 +60,11 @@ export interface PShapeScaffoldParams {
   trim_offset:          number;
   applied_trim_offset:  number | null;
   trim_side:            TrimSide;
-  electrodes_enabled:   boolean;
-  electrode_thickness:  number;
-  fuse_layers:          boolean;
+  electrodes_enabled:      boolean;
+  electrode_thickness:     number;
+  electrode_corner_radius: number;
+  electrode_corner_mode:   "corners" | "full";
+  fuse_layers:             boolean;
 }
 
 export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
@@ -101,9 +103,11 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   trim_offset:          0.2,
   applied_trim_offset:  null,
   trim_side:            "both",
-  electrodes_enabled:   false,
-  electrode_thickness:  0.5,
-  fuse_layers:          false,
+  electrodes_enabled:      false,
+  electrode_thickness:     0.5,
+  electrode_corner_radius: 0.0,
+  electrode_corner_mode:   "corners",
+  fuse_layers:             false,
 };
 
 export interface OrientationLayout {

@@ -2134,9 +2134,79 @@ export class ThreeScene {
       electrodeMat.envMap = this.envTarget.texture;
     }
 
-    // Geometry for left and right electrode plates
-    const leftGeom = new THREE.BoxGeometry(length, thickness, height);
-    const rightGeom = new THREE.BoxGeometry(length, thickness, height);
+    // Geometry for left and right electrode plates (rounded corners if requested).
+    //
+    // Two modes:
+    //  "vertical" — only the 4 Z-parallel edges rounded. Top/bottom stay flat.
+    //               Projection: Minkowski in XY only (z is kept unchanged).
+    //  "full"     — all 12 edges and 8 corners rounded (Minkowski sphere sum).
+    //               Projection: Minkowski in all 3 axes.
+    //
+    // Both use the same vertex-projection technique on a full-size BoxGeometry
+    // with 10 subdivisions per face for a smooth preview.  The STEP export is
+    // authoritative for the true analytic geometry.
+    const cr   = (s as any).electrode_corner_radius ?? 0;
+    const mode = (s as any).electrode_corner_mode   ?? "vertical";
+
+    const makeElectrodeGeom = () => {
+      if (cr <= 1e-4) return new THREE.BoxGeometry(length, thickness, height);
+
+      const seg = 10;
+      const geom = new THREE.BoxGeometry(length, thickness, height, seg, seg, seg);
+      const pos = geom.attributes.position;
+
+      if (mode === "full") {
+        // ── Full Minkowski sum: project all three axes ────────────────────
+        const maxR = Math.min(length, thickness, height) * 0.5 * 0.9999;
+        const r = Math.min(cr, maxR);
+        const hx = length    * 0.5 - r;
+        const hy = thickness * 0.5 - r;
+        const hz = height    * 0.5 - r;
+        for (let k = 0; k < pos.count; k++) {
+          const x = pos.getX(k), y = pos.getY(k), z = pos.getZ(k);
+          const cx = Math.max(-hx, Math.min(hx, x));
+          const cy = Math.max(-hy, Math.min(hy, y));
+          const cz = Math.max(-hz, Math.min(hz, z));
+          const dx = x - cx, dy = y - cy, dz = z - cz;
+          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (dist > 1e-9) {
+            const inv = r / dist;
+            pos.setXYZ(k, cx + dx * inv, cy + dy * inv, cz + dz * inv);
+          }
+        }
+      } else {
+        // ── "corners" (default): project X and Z, keep Y unchanged ───────
+        // Rounds the 4 Y-parallel edges = top-left, top-right, bottom-left,
+        // bottom-right corners of the front-view (XZ face).
+        //
+        // Guard: clamp r so the FLAT regions never vanish.
+        //   The flat top/bottom must be at least 20% of length.
+        //   The flat left/right must be at least 20% of height.
+        // This prevents the plate from looking like a circle/ellipse.
+        const maxByLength = length * 0.5 * 0.4;   // flat X region stays ≥ 10% each side
+        const maxByHeight = height * 0.5 * 0.4;   // flat Z region stays ≥ 10% each side
+        const r = Math.min(cr, maxByLength, maxByHeight);
+        const hx = length * 0.5 - r;
+        const hz = height * 0.5 - r;
+        for (let k = 0; k < pos.count; k++) {
+          const x = pos.getX(k), y = pos.getY(k), z = pos.getZ(k);
+          const cx = Math.max(-hx, Math.min(hx, x));
+          const cz = Math.max(-hz, Math.min(hz, z));
+          const dx = x - cx, dz = z - cz;
+          const dist_xz = Math.sqrt(dx * dx + dz * dz);
+          if (dist_xz > 1e-9) {
+            const inv = r / dist_xz;
+            pos.setXYZ(k, cx + dx * inv, y, cz + dz * inv); // y unchanged
+          }
+        }
+      }
+
+      pos.needsUpdate = true;
+      geom.computeVertexNormals();
+      return geom;
+    };
+    const leftGeom  = makeElectrodeGeom();
+    const rightGeom = makeElectrodeGeom();
 
     const leftPlate = new THREE.Mesh(leftGeom, electrodeMat);
     const rightPlate = new THREE.Mesh(rightGeom, electrodeMat);

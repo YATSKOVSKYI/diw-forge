@@ -1285,9 +1285,11 @@ mod tests {
             trim_offset:          0.0,
             applied_trim_offset:  None,
             trim_side:            TrimSide::Both,
-            electrodes_enabled:   false,
-            electrode_thickness:  0.5,
-            fuse_layers:          false,
+            electrodes_enabled:       false,
+            electrode_thickness:      0.5,
+            electrode_corner_radius:  0.0,
+            electrode_corner_mode:    crate::params::ElectrodeCornerMode::Corners,
+            fuse_layers:              false,
         }
     }
 

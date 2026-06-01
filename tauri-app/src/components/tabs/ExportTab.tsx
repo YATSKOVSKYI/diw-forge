@@ -103,9 +103,11 @@ export function ExportTab() {
         trim_enabled:        false,
         trim_offset:         scaffold.applied_trim_offset ?? scaffold.trim_offset,
         trim_side:           scaffold.trim_side,
-        electrodes_enabled:  scaffold.electrodes_enabled,
-        electrode_thickness: scaffold.electrode_thickness,
-        fuse_layers:         false,
+        electrodes_enabled:      scaffold.electrodes_enabled,
+        electrode_thickness:     scaffold.electrode_thickness,
+        electrode_corner_radius: scaffold.electrode_corner_radius ?? 0,
+        electrode_corner_mode:   scaffold.electrode_corner_mode ?? "vertical",
+        fuse_layers:             false,
         layer_spacing:       scaffold.layer_spacing,
       };
       const transformedParsed = applyTransformToParseResult(parsed, transform);
