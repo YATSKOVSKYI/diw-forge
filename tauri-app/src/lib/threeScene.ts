@@ -2146,63 +2146,67 @@ export class ThreeScene {
     // with 10 subdivisions per face for a smooth preview.  The STEP export is
     // authoritative for the true analytic geometry.
     const cr   = (s as any).electrode_corner_radius ?? 0;
-    const mode = (s as any).electrode_corner_mode   ?? "vertical";
+    const mode = (s as any).electrode_corner_mode   ?? "corners";
 
-    const makeElectrodeGeom = () => {
+    const makeElectrodeGeom = (): THREE.BufferGeometry => {
       if (cr <= 1e-4) return new THREE.BoxGeometry(length, thickness, height);
 
-      const seg = 10;
-      const geom = new THREE.BoxGeometry(length, thickness, height, seg, seg, seg);
-      const pos = geom.attributes.position;
-
       if (mode === "full") {
-        // ── Full Minkowski sum: project all three axes ────────────────────
-        const maxR = Math.min(length, thickness, height) * 0.5 * 0.9999;
-        const r = Math.min(cr, maxR);
-        const hx = length    * 0.5 - r;
-        const hy = thickness * 0.5 - r;
-        const hz = height    * 0.5 - r;
-        for (let k = 0; k < pos.count; k++) {
-          const x = pos.getX(k), y = pos.getY(k), z = pos.getZ(k);
-          const cx = Math.max(-hx, Math.min(hx, x));
-          const cy = Math.max(-hy, Math.min(hy, y));
-          const cz = Math.max(-hz, Math.min(hz, z));
-          const dx = x - cx, dy = y - cy, dz = z - cz;
-          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (dist > 1e-9) {
-            const inv = r / dist;
-            pos.setXYZ(k, cx + dx * inv, cy + dy * inv, cz + dz * inv);
-          }
-        }
-      } else {
-        // ── "corners" (default): project X and Z, keep Y unchanged ───────
-        // Rounds the 4 Y-parallel edges = top-left, top-right, bottom-left,
-        // bottom-right corners of the front-view (XZ face).
-        //
-        // Guard: clamp r so the FLAT regions never vanish.
-        //   The flat top/bottom must be at least 20% of length.
-        //   The flat left/right must be at least 20% of height.
-        // This prevents the plate from looking like a circle/ellipse.
-        const maxByLength = length * 0.5 * 0.4;   // flat X region stays ≥ 10% each side
-        const maxByHeight = height * 0.5 * 0.4;   // flat Z region stays ≥ 10% each side
-        const r = Math.min(cr, maxByLength, maxByHeight);
-        const hx = length * 0.5 - r;
-        const hz = height * 0.5 - r;
-        for (let k = 0; k < pos.count; k++) {
-          const x = pos.getX(k), y = pos.getY(k), z = pos.getZ(k);
-          const cx = Math.max(-hx, Math.min(hx, x));
-          const cz = Math.max(-hz, Math.min(hz, z));
-          const dx = x - cx, dz = z - cz;
-          const dist_xz = Math.sqrt(dx * dx + dz * dz);
-          if (dist_xz > 1e-9) {
-            const inv = r / dist_xz;
-            pos.setXYZ(k, cx + dx * inv, y, cz + dz * inv); // y unchanged
-          }
-        }
+        // ── Full rounding: all 12 edges + 8 corners via RoundedBoxGeometry ──
+        // r must not exceed half of the smallest dimension.
+        const maxR = Math.min(length, thickness, height) * 0.45;
+        const r    = Math.min(cr, maxR);
+        return r <= 1e-4
+          ? new THREE.BoxGeometry(length, thickness, height)
+          : new RoundedBoxGeometry(length, thickness, height, 6, r);
       }
 
-      pos.needsUpdate = true;
-      geom.computeVertexNormals();
+      // ── "corners" mode ─────────────────────────────────────────────────────
+      // Rounds the 4 Y-parallel edges of the plate — visible as the four
+      // corners of the XZ cross-section when looking from the front.
+      // Top, bottom, front and back faces remain perfectly flat.
+      //
+      // Strategy: extrude a 2-D rounded-rectangle profile along the Y axis
+      // (electrode thickness). ExtrudeGeometry gives correct per-face normals
+      // and uses exact circular arcs instead of the vertex-projection approach
+      // which produced artifacts on flat faces with insufficient subdivisions.
+      const hw = length / 2;
+      const hh = height / 2;
+      // Clamp so the flat region is at least ~10 % of each half-extent.
+      const r = Math.min(cr, hw * 0.9, hh * 0.9);
+      if (r <= 1e-4) return new THREE.BoxGeometry(length, thickness, height);
+
+      // 2-D rounded-rectangle in the XY plane (shape.absarc = exact arc).
+      const shape = new THREE.Shape();
+      shape.moveTo(-hw + r, -hh);
+      shape.lineTo( hw - r, -hh);
+      shape.absarc( hw - r, -hh + r, r, -Math.PI / 2,          0, false);
+      shape.lineTo( hw,  hh - r);
+      shape.absarc( hw - r,  hh - r, r,           0,  Math.PI / 2, false);
+      shape.lineTo(-hw + r,  hh);
+      shape.absarc(-hw + r,  hh - r, r,  Math.PI / 2,     Math.PI, false);
+      shape.lineTo(-hw, -hh + r);
+      shape.absarc(-hw + r, -hh + r, r,     Math.PI, Math.PI * 1.5, false);
+
+      const geom = new THREE.ExtrudeGeometry(shape, {
+        depth:         thickness,
+        bevelEnabled:  false,
+        steps:         1,
+        curveSegments: 12,   // 12 segments per 90° arc → smooth fillets
+      });
+
+      // ExtrudeGeometry: profile in XY, extrusion along +Z.
+      // Reorient so the electrode sits correctly in the Z-up world:
+      //   X = scaffold length    (unchanged)
+      //   Y = electrode thickness (extrusion axis)
+      //   Z = scaffold stack height (profile height)
+      //
+      // R_x(+π/2): (x, y, z) → (x, −z, y)
+      //   Profile Y (±hh)           → world Z  ✓
+      //   Extrusion Z (0→thickness) → world −Y (0 → −thickness)
+      // Then translate +thickness/2 in Y to centre the plate around Y = 0.
+      geom.applyMatrix4(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+      geom.applyMatrix4(new THREE.Matrix4().makeTranslation(0, thickness / 2, 0));
       return geom;
     };
     const leftGeom  = makeElectrodeGeom();
