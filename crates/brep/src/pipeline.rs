@@ -120,6 +120,12 @@ pub struct BrepParams {
     /// Electrode plate thickness, mm.
     #[serde(default)]
     pub electrode_thickness: f64,
+    /// Corner fillet radius for the electrode plates, mm.  0 = sharp corners.
+    #[serde(default)]
+    pub electrode_corner_radius: f64,
+    /// Rounding mode: "full" = all edges (Minkowski sum); "vertical" = Z-parallel edges only.
+    #[serde(default)]
+    pub electrode_corner_mode: String, // keep String for flexible JSON deserialization from frontend
     /// Future toggle to merge/fuse all layer solids into a single B-Rep object.
     ///
     /// Currently ignored: CADCore preserves independent analytic sweep solids.
@@ -152,6 +158,8 @@ impl Default for BrepParams {
             trim_side: None,
             electrodes_enabled: false,
             electrode_thickness: 0.5,
+            electrode_corner_radius: 0.0,
+            electrode_corner_mode: String::new(),
             fuse_layers: false,
             layer_spacing: 0.3,
         }
@@ -330,30 +338,41 @@ pub fn write_brep_step(
         let has_left = matches!(trim_side, "both" | "left" | "all");
         let has_right = matches!(trim_side, "both" | "right" | "all");
 
-        if has_left {
-            let _ = cadcore::ops::build_solid_box(
-                &mut brep,
-                xmin,
-                xmax,
-                y_lo - th,
-                y_lo,
-                zmin,
-                zmax,
-                Some("electrode_left".to_string()),
-            );
+        let cr = params.electrode_corner_radius;
+        let mode = params.electrode_corner_mode.as_str();
+
+        // Build function dispatch:
+        //   "full"     → Minkowski sum (all 12 edges + 8 corners)
+        //   "vertical" → Z-parallel edges only (legacy mode)
+        //   anything else (incl. "") → XZ-corners (Y-parallel edges = front-view corners)
+        macro_rules! build_electrode {
+            ($y0:expr, $y1:expr, $label:expr) => {
+                match mode {
+                    "full" => {
+                        let _ = cadcore::ops::build_solid_rounded_box_full(
+                            &mut brep, xmin, xmax, $y0, $y1, zmin, zmax, cr,
+                            Some($label.to_string()),
+                        );
+                    }
+                    "vertical" => {
+                        let _ = cadcore::ops::build_solid_rounded_box(
+                            &mut brep, xmin, xmax, $y0, $y1, zmin, zmax, cr,
+                            Some($label.to_string()),
+                        );
+                    }
+                    _ => {
+                        // Default: XZ corners — round the 4 Y-parallel edges
+                        let _ = cadcore::ops::build_solid_rounded_box_xz(
+                            &mut brep, xmin, xmax, $y0, $y1, zmin, zmax, cr,
+                            Some($label.to_string()),
+                        );
+                    }
+                }
+            };
         }
-        if has_right {
-            let _ = cadcore::ops::build_solid_box(
-                &mut brep,
-                xmin,
-                xmax,
-                y_hi,
-                y_hi + th,
-                zmin,
-                zmax,
-                Some("electrode_right".to_string()),
-            );
-        }
+
+        if has_left  { build_electrode!(y_lo - th, y_lo,       "electrode_left"); }
+        if has_right { build_electrode!(y_hi,       y_hi + th, "electrode_right"); }
     }
 
     // в”Ђв”Ђ Fuse (geometric Boolean union) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ

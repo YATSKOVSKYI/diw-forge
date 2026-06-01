@@ -37,6 +37,22 @@ impl Default for TrimSide {
 fn default_diamond_angle_1() -> f32 { 45.0 }
 fn default_diamond_angle_2() -> f32 { 135.0 }
 
+/// Which edges of the electrode plates are rounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElectrodeCornerMode {
+    /// Round the 4 Y-parallel edges = top-left, top-right, bottom-left, bottom-right
+    /// corners when the electrode is viewed from the front (XZ plane).
+    /// Front/back (Y-normal) faces stay flat.
+    Corners,
+    /// Round all 12 edges and 8 corners (Minkowski sum with a sphere).  Soap-bar shape.
+    Full,
+}
+
+impl Default for ElectrodeCornerMode {
+    fn default() -> Self { Self::Corners }
+}
+
 /// Geometric and topology parameters for a P-shape scaffold.
 ///
 /// All distances are in millimetres; rotation toggles are dimensionless.
@@ -163,6 +179,12 @@ pub struct PShapeScaffoldParams {
     /// Thickness of silver plate electrodes, mm.
     #[serde(default)]
     pub electrode_thickness: f32,
+    /// Corner fillet radius for the electrode plates, mm.  0 = sharp corners.
+    #[serde(default)]
+    pub electrode_corner_radius: f32,
+    /// Corner rounding mode for electrodes.
+    #[serde(default)]
+    pub electrode_corner_mode: ElectrodeCornerMode,
     /// Toggle to merge all layers into a single B-Rep solid object.
     #[serde(default)]
     pub fuse_layers: bool,
@@ -205,9 +227,11 @@ impl Default for PShapeScaffoldParams {
             trim_offset:          0.2,
             applied_trim_offset:  None,
             trim_side:            TrimSide::Both,
-            electrodes_enabled:   false,
-            electrode_thickness:  0.5, // 0.5 mm silver plates
-            fuse_layers:          false,
+            electrodes_enabled:       false,
+            electrode_thickness:      0.5,  // 0.5 mm silver plates
+            electrode_corner_radius:  0.0,  // sharp by default
+            electrode_corner_mode:    ElectrodeCornerMode::Corners,
+            fuse_layers:              false,
         }
     }
 }
