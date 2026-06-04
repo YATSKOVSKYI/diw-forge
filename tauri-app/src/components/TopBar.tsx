@@ -6,6 +6,7 @@ import { sceneRef } from "@/lib/sceneRef";
 
 export function TopBar() {
   const fileName = useApp((s) => s.fileName);
+  const tab = useApp((s) => s.tab);
 
   return (
     <div
@@ -39,23 +40,25 @@ export function TopBar() {
       )}
 
       {/* Right cluster: view presets + fit */}
-      <div className="ml-auto flex items-center gap-2 pointer-events-auto">
-        <ViewPresets />
-        <button
-          type="button"
-          onClick={() => sceneRef.get()?.fitToBounds()}
-          className={cn(
-            "h-7 px-2.5 inline-flex items-center gap-1.5",
-            "text-[12px] text-muted-foreground hover:text-foreground",
-            "rounded-md border border-border/60 bg-card/60",
-            "transition-colors"
-          )}
-          title="Fit view to model"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
-          Fit
-        </button>
-      </div>
+      {tab !== "figures" && (
+        <div className="ml-auto flex items-center gap-2 pointer-events-auto">
+          <ViewPresets />
+          <button
+            type="button"
+            onClick={() => sceneRef.get()?.fitToBounds()}
+            className={cn(
+              "h-7 px-2.5 inline-flex items-center gap-1.5",
+              "text-[12px] text-muted-foreground hover:text-foreground",
+              "rounded-md border border-border/60 bg-card/60",
+              "transition-colors"
+            )}
+            title="Fit view to model"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            Fit
+          </button>
+        </div>
+      )}
     </div>
   );
 }

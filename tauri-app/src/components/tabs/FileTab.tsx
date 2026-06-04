@@ -8,17 +8,22 @@ import {
 import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
-import { type ParseResult } from "@/lib/types";
+import { type ParseResult, type PShapeScaffoldParams } from "@/lib/types";
 import {
   openProjectFromDisk, saveProjectAsToDisk, saveProjectToPath, pathStem,
 } from "@/lib/project";
 import { fmtCount } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
+function tagFor(p: PShapeScaffoldParams): string {
+  return `Scaffold ${p.structure_length}Г—${p.structure_width} mm`;
+}
+
 export function FileTab() {
   const parsed   = useApp((s) => s.parsed);
   const fileName = useApp((s) => s.fileName);
   const setLoaded = useApp((s) => s.setLoaded);
+  const setTube = useApp((s) => s.setTube);
   const tube     = useApp((s) => s.tube);
   const projectName = useApp((s) => s.projectName);
   const projectPath = useApp((s) => s.projectPath);
@@ -37,6 +42,22 @@ export function FileTab() {
   const [busy, setBusy] = useState<"save" | "saveAs" | "open" | null>(null);
   const [projectStatus, setProjectStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  async function generateActiveIfMissing() {
+    const st = useApp.getState();
+    const active = st.structures.find((s) => s.id === st.activeId);
+    if (!active || active.parsed) return;
+    try {
+      const result = await invoke<ParseResult>("generate_scaffold", {
+        params: active.scaffold,
+      });
+      if (useApp.getState().activeId !== active.id) return;
+      setTube({ diameter: active.scaffold.filament_diameter });
+      setLoaded(tagFor(active.scaffold), result);
+    } catch (e) {
+      console.error("[project] generate missing active geometry failed:", e);
+    }
+  }
 
   async function saveCurrentProject(mode: "save" | "saveAs" = "save") {
     setBusy(mode);
@@ -63,6 +84,7 @@ export function FileTab() {
       if (res.project) {
         loadProject(res.project);
         if (res.path) markProjectSaved(res.path, pathStem(res.path));
+        setTimeout(generateActiveIfMissing, 0);
         setProjectStatus({ ok: true, msg: "Opened project" });
       } else if (res.error) {
         setProjectStatus({ ok: false, msg: res.error });

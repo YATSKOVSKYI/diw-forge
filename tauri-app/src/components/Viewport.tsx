@@ -131,7 +131,11 @@ export function Viewport() {
   useEffect(() => { localScene.current?.setShowGrid(showGrid);  }, [showGrid]);
   useEffect(() => { localScene.current?.setSubstrate(substrate);}, [substrate]);
   useEffect(() => { localScene.current?.setTheme(theme);        }, [theme]);
-  useEffect(() => { localScene.current?.setTab(tab);            }, [tab]);
+  useEffect(() => {
+    localScene.current?.setTab(tab);
+    localScene.current?.setViewCubeEl(tab === "figures" ? null : cubeRef.current);
+    localScene.current?.setCubeAxisEls(tab === "figures" ? [] : axisRefs.current);
+  }, [tab]);
   useEffect(() => {
     if (!localScene.current) return;
     const modifiedScaffold = {
@@ -533,17 +537,21 @@ export function Viewport() {
       </AnimatePresence>
 
       {/* ── CAD ViewCube — camera-locked orientation widget (top-right) ──── */}
-      <ViewCube
-        cubeRef={cubeRef}
-        axisRefs={axisRefs}
-        onSnapTo={(dir) => localScene.current?.snapToDirection(dir)}
-      />
+      {tab !== "figures" && (
+        <ViewCube
+          cubeRef={cubeRef}
+          axisRefs={axisRefs}
+          onSnapTo={(dir) => localScene.current?.snapToDirection(dir)}
+        />
+      )}
 
       {/* ── Simulation playback bar ───────────────────────────────────────── */}
-      <SimBar
-        totalSegments={simTotalRef.current}
-        onSeek={seekToProgress}
-      />
+      {tab !== "figures" && (
+        <SimBar
+          totalSegments={simTotalRef.current}
+          onSeek={seekToProgress}
+        />
+      )}
     </div>
   );
 }

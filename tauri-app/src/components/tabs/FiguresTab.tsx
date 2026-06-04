@@ -68,14 +68,14 @@ export function FiguresTab() {
   const [resIdx, setResIdx] = useState(1);
   const [lineW, setLineW] = useState(1);
   const [axisW, setAxisW] = useState(1);
-  const [fontW, setFontW] = useState(1);
+  const [fontPt, setFontPt] = useState(12);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   useEffect(() => {
     const id = setTimeout(() => build(), 90);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, resIdx, lineW, axisW, fontW, params, material, parsed]);
+  }, [type, resIdx, lineW, axisW, fontPt, params, material, parsed]);
 
   function annotate(
     view: "top" | "front" | "iso",
@@ -141,7 +141,7 @@ export function FiguresTab() {
       );
     }
 
-    s += axisTriad({ x: originX + 42 * k, y: h - 38 * k }, axes, st);
+    s += axisTriad({ x: originX + 40 * k, y: h - 36 * k }, axes, st);
     return s;
   }
 
@@ -158,7 +158,7 @@ export function FiguresTab() {
       k: doc.h / 520,
       line: lineW,
       axisLine: axisW,
-      font: fontW,
+      font: fontPt,
     };
 
     if (type === "combined") {
@@ -290,9 +290,9 @@ export function FiguresTab() {
           onChange={setAxisW}
         />
         <Slider
-          label="Text size"
-          value={fontW} min={0.7} max={1.8} step={0.1} digits={1}
-          onChange={setFontW}
+          label="Text size, pt"
+          value={fontPt} min={8} max={18} step={0.5} digits={1}
+          onChange={setFontPt}
         />
       </Section>
 

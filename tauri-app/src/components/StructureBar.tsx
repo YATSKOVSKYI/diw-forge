@@ -2,13 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Plus, Copy, Trash2, FolderOpen, Save, Box, Layers as LayersIcon,
+  Plus, Copy, Trash2, Box, Layers as LayersIcon,
 } from "lucide-react";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
-import {
-  saveProjectAsToDisk, saveProjectToPath, openProjectFromDisk, pathStem,
-} from "@/lib/project";
 import { type ParseResult, type PShapeScaffoldParams } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -44,17 +41,12 @@ export function StructureBar() {
   const removeStructure    = useApp((s) => s.removeStructure);
   const renameStructure    = useApp((s) => s.renameStructure);
   const reorderStructure   = useApp((s) => s.reorderStructure);
-  const loadProject        = useApp((s) => s.loadProject);
-  const getProject         = useApp((s) => s.getProject);
-  const markProjectSaved   = useApp((s) => s.markProjectSaved);
   const setTab             = useApp((s) => s.setTab);
   const projectName        = useApp((s) => s.projectName);
-  const projectPath        = useApp((s) => s.projectPath);
   const projectDirty       = useApp((s) => s.projectDirty);
 
   const [editingId, setEditingId]   = useState<string | null>(null);
   const [draftName, setDraftName]   = useState("");
-  const [busy, setBusy]             = useState<"save" | "open" | null>(null);
   const dragId = useRef<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
@@ -106,56 +98,28 @@ export function StructureBar() {
     setEditingId(null);
   }
 
-  async function handleSave() {
-    setBusy("save");
-    try {
-      const res = projectPath
-        ? await saveProjectToPath(projectPath, getProject())
-        : await saveProjectAsToDisk(getProject(), projectName);
-      if (res.path) {
-        const name = pathStem(res.path);
-        markProjectSaved(res.path, name);
-      }
-      else if (res.error) console.error(res.error);
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function handleOpen() {
-    setBusy("open");
-    try {
-      const res = await openProjectFromDisk();
-      if (res.project) {
-        loadProject(res.project);
-        if (res.path) {
-          const name = pathStem(res.path);
-          markProjectSaved(res.path, name);
-        }
-        setTimeout(generateActive, 0);
-      } else if (res.error) {
-        console.error(res.error);
-      }
-    } finally {
-      setBusy(null);
-    }
-  }
-
   return (
     <div className="h-[72px] shrink-0 flex items-stretch gap-2 px-3 py-2 glass border-b border-border/50 select-none">
       {/* ── Project cluster ───────────────────────────────────────────────── */}
-      <div className="flex flex-col justify-center pr-2.5 mr-0.5 border-r border-border/50 min-w-[124px]">
+      <button
+        type="button"
+        onClick={() => setTab("file")}
+        className="flex flex-col justify-center pr-2.5 mr-0.5 border-r border-border/50 min-w-[124px] text-left hover:bg-card/20 rounded-lg -my-1 pl-1 transition-colors"
+        title="Open project file controls"
+      >
         <span className="text-[10px] uppercase tracking-wider text-muted-foreground/70 font-medium">
           Project
         </span>
         <span className="text-[12px] font-semibold text-foreground/90 truncate max-w-[120px]" title={projectName}>
           {projectName}{projectDirty ? " *" : ""}
         </span>
-        <div className="flex items-center gap-1 mt-1">
-          <ProjectBtn icon={<FolderOpen className="w-3 h-3" />} label="Open" onClick={handleOpen} busy={busy === "open"} />
-          <ProjectBtn icon={<Save className="w-3 h-3" />} label="Save" onClick={handleSave} busy={busy === "save"} />
-        </div>
-      </div>
+        <span className={cn(
+          "text-[10px] mt-0.5 font-medium",
+          projectDirty ? "text-warning" : "text-success",
+        )}>
+          {projectDirty ? "Unsaved" : "Saved"}
+        </span>
+      </button>
 
       {/* ── Structure cards (scrollable) ──────────────────────────────────── */}
       <div className="flex items-center gap-2 overflow-x-auto overflow-y-hidden flex-1 pr-1 thin-scroll">
@@ -299,26 +263,6 @@ export function StructureBar() {
         </button>
       </div>
     </div>
-  );
-}
-
-function ProjectBtn({
-  icon, label, onClick, busy,
-}: { icon: React.ReactNode; label: string; onClick: () => void; busy?: boolean }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={busy}
-      className={cn(
-        "h-5 px-1.5 inline-flex items-center gap-1 rounded-md border border-border/60 bg-card/60",
-        "text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent/60",
-        "transition-colors disabled:opacity-50",
-      )}
-    >
-      {icon}
-      {label}
-    </button>
   );
 }
 

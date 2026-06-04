@@ -15,7 +15,7 @@ export function FiguresView() {
 
   return (
     <div
-      className="absolute inset-0 z-10 bg-background/96 overflow-auto"
+      className="absolute inset-0 z-10 bg-background overflow-auto"
       style={{ paddingLeft: PANEL_W }}
     >
       <div className="min-h-full flex items-center justify-center p-8">
