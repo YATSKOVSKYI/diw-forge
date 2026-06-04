@@ -102,6 +102,27 @@ export function FiguresTab() {
   const [hatchSpacing, setHatchSpacing] = useState(16);
   const [hatchThickness, setHatchThickness] = useState(3.5);
 
+  // Custom Pointer Labels
+  const [labelCoreScaffold, setLabelCoreScaffold] = useState("Core Scaffold");
+  const [labelSacrificialBorder, setLabelSacrificialBorder] = useState("Sacrificial Border");
+  const [labelTrimmedScaffold, setLabelTrimmedScaffold] = useState("Trimmed Scaffold");
+  const [labelSilverElectrode, setLabelSilverElectrode] = useState("Silver Electrode");
+
+  // Pointer Offset Settings
+  const [ptrCoreX, setPtrCoreX] = useState(-30);
+  const [ptrCoreY, setPtrCoreY] = useState(-35);
+  const [ptrBorderX, setPtrBorderX] = useState(20);
+  const [ptrBorderY, setPtrBorderY] = useState(-35);
+
+  const [ptrTrimmedX, setPtrTrimmedX] = useState(0);
+  const [ptrTrimmedY, setPtrTrimmedY] = useState(-45);
+  const [ptrElectrodeX, setPtrElectrodeX] = useState(25);
+  const [ptrElectrodeY, setPtrElectrodeY] = useState(-30);
+
+  // Pointer line and dot sizes
+  const [pointerLineW, setPointerLineW] = useState(0.75); // multiplier on st.line
+  const [pointerDotR, setPointerDotR] = useState(1.8);    // absolute radius in points (scaled by st.k)
+
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const activeViewKey =
@@ -149,6 +170,9 @@ export function FiguresTab() {
     type, resIdx, lineW, axisW, fontPt, arrowSize, axisArrowSize,
     axisConfigs, customTitle, titlePt, labelPt, labelOffsetX, labelOffsetY,
     diameterLayer, cutBaseColorMode, cutStripeColorMode, hatchSpacing, hatchThickness,
+    labelCoreScaffold, labelSacrificialBorder, labelTrimmedScaffold, labelSilverElectrode,
+    ptrCoreX, ptrCoreY, ptrBorderX, ptrBorderY, ptrTrimmedX, ptrTrimmedY, ptrElectrodeX, ptrElectrodeY,
+    pointerLineW, pointerDotR,
     params, material, parsed
   ]);
 
@@ -165,9 +189,9 @@ export function FiguresTab() {
     const pt = (n: number) => `${n.toFixed(1)}pt`;
 
     const k = st.k;
-    const lw = 0.75 * st.line * k;
+    const lw = pointerLineW * st.line * k;
     const fs = st.font * k;
-    const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${(1.8 * k).toFixed(1)}" fill="${COLOR}"/>`;
+    const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${(pointerDotR * k).toFixed(1)}" fill="${COLOR}"/>`;
     const line = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
     const tx = anchor === "start" ? to.x + 3 * k : anchor === "end" ? to.x - 3 * k : to.x;
     const textEl = `<text x="${f(tx)}" y="${f(to.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="${anchor}">${text}</text>`;
@@ -474,9 +498,9 @@ export function FiguresTab() {
       const coreCenterProjA = projA([cx, cy, cz]);
       body += drawPointer(
         coreCenterProjA,
-        { x: coreCenterProjA.x - 30, y: coreCenterProjA.y - 35 },
-        "Core Scaffold",
-        "end",
+        { x: coreCenterProjA.x + ptrCoreX * st.k, y: coreCenterProjA.y + ptrCoreY * st.k },
+        labelCoreScaffold,
+        ptrCoreX < 0 ? "end" : ptrCoreX > 0 ? "start" : "middle",
         stIso
       );
 
@@ -486,9 +510,9 @@ export function FiguresTab() {
         const pBorder = projA(borderCenterLocal);
         body += drawPointer(
           pBorder,
-          { x: pBorder.x - 20, y: pBorder.y + 35 },
-          "Sacrificial Border",
-          "end",
+          { x: pBorder.x - ptrBorderX * st.k, y: pBorder.y - ptrBorderY * st.k },
+          labelSacrificialBorder,
+          -ptrBorderX < 0 ? "end" : -ptrBorderX > 0 ? "start" : "middle",
           stIso
         );
       }
@@ -497,9 +521,9 @@ export function FiguresTab() {
         const pBorder = projA(borderCenterLocal);
         body += drawPointer(
           pBorder,
-          { x: pBorder.x + 20, y: pBorder.y - 35 },
-          "Sacrificial Border",
-          "start",
+          { x: pBorder.x + ptrBorderX * st.k, y: pBorder.y + ptrBorderY * st.k },
+          labelSacrificialBorder,
+          ptrBorderX < 0 ? "end" : ptrBorderX > 0 ? "start" : "middle",
           stIso
         );
       }
@@ -508,9 +532,9 @@ export function FiguresTab() {
         const pBorder = projA(borderCenterLocal);
         body += drawPointer(
           pBorder,
-          { x: pBorder.x - 20, y: pBorder.y + 35 },
-          "Sacrificial Border",
-          "end",
+          { x: pBorder.x - ptrBorderX * st.k, y: pBorder.y - ptrBorderY * st.k },
+          labelSacrificialBorder,
+          -ptrBorderX < 0 ? "end" : -ptrBorderX > 0 ? "start" : "middle",
           stIso
         );
       }
@@ -519,9 +543,9 @@ export function FiguresTab() {
         const pBorder = projA(borderCenterLocal);
         body += drawPointer(
           pBorder,
-          { x: pBorder.x + 20, y: pBorder.y - 35 },
-          "Sacrificial Border",
-          "start",
+          { x: pBorder.x + ptrBorderX * st.k, y: pBorder.y + ptrBorderY * st.k },
+          labelSacrificialBorder,
+          ptrBorderX < 0 ? "end" : ptrBorderX > 0 ? "start" : "middle",
           stIso
         );
       }
@@ -530,9 +554,9 @@ export function FiguresTab() {
       const coreCenterProjC = projC([cx, cy, cz]);
       body += drawPointer(
         coreCenterProjC,
-        { x: coreCenterProjC.x, y: coreCenterProjC.y - 45 },
-        "Trimmed Scaffold",
-        "middle",
+        { x: coreCenterProjC.x + ptrTrimmedX * st.k, y: coreCenterProjC.y + ptrTrimmedY * st.k },
+        labelTrimmedScaffold,
+        ptrTrimmedX < 0 ? "end" : ptrTrimmedX > 0 ? "start" : "middle",
         stIso
       );
 
@@ -541,9 +565,9 @@ export function FiguresTab() {
         const pElec = projC(elecCenterLocal);
         body += drawPointer(
           pElec,
-          { x: pElec.x - 25, y: pElec.y + 30 },
-          "Silver Electrode",
-          "end",
+          { x: pElec.x - ptrElectrodeX * st.k, y: pElec.y - ptrElectrodeY * st.k },
+          labelSilverElectrode,
+          -ptrElectrodeX < 0 ? "end" : -ptrElectrodeX > 0 ? "start" : "middle",
           stIso
         );
       }
@@ -552,9 +576,9 @@ export function FiguresTab() {
         const pElec = projC(elecCenterLocal);
         body += drawPointer(
           pElec,
-          { x: pElec.x + 25, y: pElec.y - 30 },
-          "Silver Electrode",
-          "start",
+          { x: pElec.x + ptrElectrodeX * st.k, y: pElec.y + ptrElectrodeY * st.k },
+          labelSilverElectrode,
+          ptrElectrodeX < 0 ? "end" : ptrElectrodeX > 0 ? "start" : "middle",
           stIso
         );
       }
@@ -772,6 +796,140 @@ export function FiguresTab() {
                 />
               </>
             )}
+          </div>
+        </Section>
+      )}
+
+      {type === "assembly" && (
+        <Section title="Assembly Pointers & Labels">
+          <div className="flex flex-col gap-3">
+            <div className="border-b border-border/40 pb-2.5">
+              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-2">
+                General Style
+              </span>
+              <div className="flex flex-col gap-2">
+                <Slider
+                  label="Pointer line thickness"
+                  value={pointerLineW} min={0.2} max={2.0} step={0.05} digits={2}
+                  onChange={setPointerLineW}
+                />
+                <Slider
+                  label="Target dot radius"
+                  value={pointerDotR} min={0.5} max={4.0} step={0.1} digits={1}
+                  onChange={setPointerDotR}
+                />
+              </div>
+            </div>
+
+            <div className="border-b border-border/40 pb-2.5">
+              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-2">
+                Panel A (Exploded View)
+              </span>
+              <div className="flex flex-col gap-2.5">
+                <div>
+                  <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
+                    Core Scaffold Label
+                  </label>
+                  <input
+                    type="text"
+                    value={labelCoreScaffold}
+                    onChange={(e) => setLabelCoreScaffold(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Slider
+                    label="Core Offset X"
+                    value={ptrCoreX} min={-100} max={100} step={1} digits={0}
+                    onChange={setPtrCoreX}
+                  />
+                  <Slider
+                    label="Core Offset Y"
+                    value={ptrCoreY} min={-100} max={100} step={1} digits={0}
+                    onChange={setPtrCoreY}
+                  />
+                </div>
+
+                <div className="mt-1">
+                  <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
+                    Sacrificial Border Label
+                  </label>
+                  <input
+                    type="text"
+                    value={labelSacrificialBorder}
+                    onChange={(e) => setLabelSacrificialBorder(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Slider
+                    label="Border Offset X"
+                    value={ptrBorderX} min={0} max={100} step={1} digits={0}
+                    onChange={setPtrBorderX}
+                  />
+                  <Slider
+                    label="Border Offset Y"
+                    value={ptrBorderY} min={-100} max={100} step={1} digits={0}
+                    onChange={setPtrBorderY}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-2">
+                Panel C (Final Stack)
+              </span>
+              <div className="flex flex-col gap-2.5">
+                <div>
+                  <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
+                    Trimmed Scaffold Label
+                  </label>
+                  <input
+                    type="text"
+                    value={labelTrimmedScaffold}
+                    onChange={(e) => setLabelTrimmedScaffold(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Slider
+                    label="Trimmed Offset X"
+                    value={ptrTrimmedX} min={-100} max={100} step={1} digits={0}
+                    onChange={setPtrTrimmedX}
+                  />
+                  <Slider
+                    label="Trimmed Offset Y"
+                    value={ptrTrimmedY} min={-100} max={100} step={1} digits={0}
+                    onChange={setPtrTrimmedY}
+                  />
+                </div>
+
+                <div className="mt-1">
+                  <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
+                    Silver Electrode Label
+                  </label>
+                  <input
+                    type="text"
+                    value={labelSilverElectrode}
+                    onChange={(e) => setLabelSilverElectrode(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Slider
+                    label="Electrode Offset X"
+                    value={ptrElectrodeX} min={0} max={100} step={1} digits={0}
+                    onChange={setPtrElectrodeX}
+                  />
+                  <Slider
+                    label="Electrode Offset Y"
+                    value={ptrElectrodeY} min={-100} max={100} step={1} digits={0}
+                    onChange={setPtrElectrodeY}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         </Section>
       )}
