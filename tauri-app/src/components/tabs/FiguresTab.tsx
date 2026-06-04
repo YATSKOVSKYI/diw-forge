@@ -96,6 +96,12 @@ export function FiguresTab() {
   const [arrowSize, setArrowSize] = useState(1.0);
   const [axisArrowSize, setAxisArrowSize] = useState(1.0);
 
+  // Hatching & cut face customization
+  const [cutBaseColorMode, setCutBaseColorMode] = useState<"pink" | "material" | "gray" | "black" | "white">("pink");
+  const [cutStripeColorMode, setCutStripeColorMode] = useState<"dark" | "black" | "white" | "none">("dark");
+  const [hatchSpacing, setHatchSpacing] = useState(16);
+  const [hatchThickness, setHatchThickness] = useState(3.5);
+
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const activeViewKey =
@@ -142,8 +148,31 @@ export function FiguresTab() {
   }, [
     type, resIdx, lineW, axisW, fontPt, arrowSize, axisArrowSize,
     axisConfigs, customTitle, titlePt, labelPt, labelOffsetX, labelOffsetY,
-    diameterLayer, params, material, parsed
+    diameterLayer, cutBaseColorMode, cutStripeColorMode, hatchSpacing, hatchThickness,
+    params, material, parsed
   ]);
+
+  function drawPointer(
+    from: Pt,
+    to: Pt,
+    text: string,
+    anchor: "start" | "end" | "middle",
+    st: FigStyle
+  ): string {
+    const COLOR = "#1c2530";
+    const SERIF = "Times New Roman, Times, serif";
+    const f = (n: number) => n.toFixed(1);
+    const pt = (n: number) => `${n.toFixed(1)}pt`;
+
+    const k = st.k;
+    const lw = 0.75 * st.line * k;
+    const fs = st.font * k;
+    const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${(1.8 * k).toFixed(1)}" fill="${COLOR}"/>`;
+    const line = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
+    const tx = anchor === "start" ? to.x + 3 * k : anchor === "end" ? to.x - 3 * k : to.x;
+    const textEl = `<text x="${f(tx)}" y="${f(to.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="${anchor}">${text}</text>`;
+    return `<g>${line}${dot}${textEl}</g>`;
+  }
 
   function annotate(
     view: "top" | "front" | "iso",
@@ -311,6 +340,33 @@ export function FiguresTab() {
       return;
     }
 
+    let actualCutColor = "#ff3366";
+    if (cutBaseColorMode === "material") {
+      actualCutColor = material.color;
+    } else if (cutBaseColorMode === "gray") {
+      actualCutColor = "#888888";
+    } else if (cutBaseColorMode === "black") {
+      actualCutColor = "#111111";
+    } else if (cutBaseColorMode === "white") {
+      actualCutColor = "#ffffff";
+    }
+
+    let actualStripeColor: string | undefined = undefined;
+    if (cutStripeColorMode === "black") {
+      actualStripeColor = "#000000";
+    } else if (cutStripeColorMode === "white") {
+      actualStripeColor = "#ffffff";
+    } else if (cutStripeColorMode === "none") {
+      actualStripeColor = "none";
+    }
+
+    const hatchOpts = {
+      hatchColor: actualCutColor,
+      hatchStripeColor: actualStripeColor,
+      hatchSpacing,
+      hatchThickness,
+    };
+
     if (type === "layer_by_layer") {
       const rasterPanelW = r.w / 3;
       const docPanelW = doc.w / 3;
@@ -318,9 +374,9 @@ export function FiguresTab() {
       const layer1 = 1;
       const layerMid = Math.max(2, Math.ceil(params.layer_count / 2));
 
-      const a = scene.buildFigureView("iso", rasterPanelW, r.h, { layerCut: layer1 });
-      const b = scene.buildFigureView("iso", rasterPanelW, r.h, { layerCut: layerMid });
-      const c = scene.buildFigureView("iso", rasterPanelW, r.h);
+      const a = scene.buildFigureView("iso", rasterPanelW, r.h, { layerCut: layer1, ...hatchOpts });
+      const b = scene.buildFigureView("iso", rasterPanelW, r.h, { layerCut: layerMid, ...hatchOpts });
+      const c = scene.buildFigureView("iso", rasterPanelW, r.h, hatchOpts);
 
       if (!a || !b || !c) {
         setFigure(null);
@@ -359,9 +415,9 @@ export function FiguresTab() {
       const rasterPanelW = r.w / 3;
       const docPanelW = doc.w / 3;
 
-      const a = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "exploded" });
-      const b = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "trimmed" });
-      const c = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "final" });
+      const a = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "exploded", ...hatchOpts });
+      const b = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "trimmed", ...hatchOpts });
+      const c = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "final", ...hatchOpts });
 
       if (!a || !b || !c) {
         setFigure(null);
@@ -389,6 +445,119 @@ export function FiguresTab() {
       body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
       body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
       body += annotate("iso", projC, scaleAxes(c.axes), c.bounds, params, docPanelW * 2, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+
+      // ── Project and Draw Pointers for Panel A (Exploded View) ──
+      const [x0, y0, z0] = a.bounds.min;
+      const [x1, y1, z1] = a.bounds.max;
+      const cx = (x0 + x1) / 2;
+      const cy = (y0 + y1) / 2;
+      const cz = (z0 + z1) / 2;
+
+      const lYStart = y0;
+      const lYEnd = y1;
+      const lXStart = x0;
+      const lXEnd = x1;
+
+      const offset = params.trim_offset <= 1e-4 ? 2.0 : params.trim_offset;
+      const yMin = lYStart + offset;
+      const yMax = lYEnd - offset;
+
+      const trimSide = params.trim_side ?? "both";
+      const hasLeftY = trimSide === "both" || trimSide === "left" || trimSide === "all";
+      const hasRightY = trimSide === "both" || trimSide === "right" || trimSide === "all";
+      const hasFrontX = trimSide === "both_x" || trimSide === "front" || trimSide === "all";
+      const hasBackX = trimSide === "both_x" || trimSide === "back" || trimSide === "all";
+
+      const dShift = 12;
+
+      // Pointer to Core
+      const coreCenterProjA = projA([cx, cy, cz]);
+      body += drawPointer(
+        coreCenterProjA,
+        { x: coreCenterProjA.x - 30, y: coreCenterProjA.y - 35 },
+        "Core Scaffold",
+        "end",
+        stIso
+      );
+
+      // Pointers to Borders
+      if (hasLeftY) {
+        const borderCenterLocal = [cx, lYStart + offset / 2 - dShift, cz] as [number, number, number];
+        const pBorder = projA(borderCenterLocal);
+        body += drawPointer(
+          pBorder,
+          { x: pBorder.x - 20, y: pBorder.y + 35 },
+          "Sacrificial Border",
+          "end",
+          stIso
+        );
+      }
+      if (hasRightY) {
+        const borderCenterLocal = [cx, lYEnd - offset / 2 + dShift, cz] as [number, number, number];
+        const pBorder = projA(borderCenterLocal);
+        body += drawPointer(
+          pBorder,
+          { x: pBorder.x + 20, y: pBorder.y - 35 },
+          "Sacrificial Border",
+          "start",
+          stIso
+        );
+      }
+      if (hasFrontX && !hasLeftY) {
+        const borderCenterLocal = [lXStart + offset / 2 - dShift, cy, cz] as [number, number, number];
+        const pBorder = projA(borderCenterLocal);
+        body += drawPointer(
+          pBorder,
+          { x: pBorder.x - 20, y: pBorder.y + 35 },
+          "Sacrificial Border",
+          "end",
+          stIso
+        );
+      }
+      if (hasBackX && !hasRightY) {
+        const borderCenterLocal = [lXEnd - offset / 2 + dShift, cy, cz] as [number, number, number];
+        const pBorder = projA(borderCenterLocal);
+        body += drawPointer(
+          pBorder,
+          { x: pBorder.x + 20, y: pBorder.y - 35 },
+          "Sacrificial Border",
+          "start",
+          stIso
+        );
+      }
+
+      // ── Project and Draw Pointers for Panel C (Final Stack View) ──
+      const coreCenterProjC = projC([cx, cy, cz]);
+      body += drawPointer(
+        coreCenterProjC,
+        { x: coreCenterProjC.x, y: coreCenterProjC.y - 45 },
+        "Trimmed Scaffold",
+        "middle",
+        stIso
+      );
+
+      if (hasLeftY) {
+        const elecCenterLocal = [cx, yMin - params.electrode_thickness / 2, cz] as [number, number, number];
+        const pElec = projC(elecCenterLocal);
+        body += drawPointer(
+          pElec,
+          { x: pElec.x - 25, y: pElec.y + 30 },
+          "Silver Electrode",
+          "end",
+          stIso
+        );
+      }
+      if (hasRightY) {
+        const elecCenterLocal = [cx, yMax + params.electrode_thickness / 2, cz] as [number, number, number];
+        const pElec = projC(elecCenterLocal);
+        body += drawPointer(
+          pElec,
+          { x: pElec.x + 25, y: pElec.y - 30 },
+          "Silver Electrode",
+          "start",
+          stIso
+        );
+      }
 
       const activeTitle = customTitle || "";
       const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
@@ -445,23 +614,31 @@ export function FiguresTab() {
     <>
       <Section title="Figure type">
         <div className="grid grid-cols-1 gap-1.5">
-          {TYPES.map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              title={t.tip}
-              onClick={() => setType(t.key)}
-              className={cn(
-                "flex items-center gap-2.5 px-2.5 h-9 rounded-lg border text-[12px] font-medium transition-colors text-left",
-                type === t.key
-                  ? "border-primary bg-primary/10 text-foreground"
-                  : "border-border/50 bg-card/40 text-muted-foreground hover:bg-card/70",
-              )}
-            >
-              <t.Icon className="w-4 h-4 shrink-0 text-primary" />
-              {t.label}
-            </button>
-          ))}
+          {TYPES.map((t) => {
+            const isDisabled = t.key === "assembly" && !params.electrodes_enabled;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                title={isDisabled ? "Enable electrodes in Scaffold / FEM settings to unlock this view" : t.tip}
+                disabled={isDisabled}
+                onClick={() => setType(t.key)}
+                className={cn(
+                  "flex items-center gap-2.5 px-2.5 h-9 rounded-lg border text-[12px] font-medium transition-colors text-left",
+                  type === t.key
+                    ? "border-primary bg-primary/10 text-foreground"
+                    : "border-border/50 bg-card/40 text-muted-foreground hover:bg-card/70",
+                  isDisabled && "opacity-40 cursor-not-allowed hover:bg-card/40",
+                )}
+              >
+                <t.Icon className="w-4 h-4 shrink-0 text-primary" />
+                <div className="flex flex-col">
+                  <span>{t.label}</span>
+                  {isDisabled && <span className="text-[10px] text-destructive">Requires electrodes</span>}
+                </div>
+              </button>
+            );
+          })}
         </div>
       </Section>
 
@@ -514,6 +691,90 @@ export function FiguresTab() {
           onChange={setDiameterLayer}
         />
       </Section>
+
+      {(params.trim_enabled || type === "assembly" || type === "layer_by_layer") && (
+        <Section title="Hatching & Cuts">
+          <div className="flex flex-col gap-2.5">
+            <div>
+              <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
+                Cut Face Color
+              </label>
+              <div className="grid grid-cols-5 gap-1">
+                {(["pink", "material", "gray", "black", "white"] as const).map((c) => {
+                  const labels: Record<string, string> = {
+                    pink: "🌸 Pink",
+                    material: "🧱 Mat",
+                    gray: "🔘 Gray",
+                    black: "⚫ Black",
+                    white: "⚪ White",
+                  };
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setCutBaseColorMode(c)}
+                      className={cn(
+                        "h-8 rounded-md border text-[10px] font-medium transition-colors",
+                        cutBaseColorMode === c
+                          ? "border-primary bg-primary/10 text-foreground"
+                          : "border-border/50 bg-card/40 hover:bg-accent/40 text-muted-foreground",
+                      )}
+                    >
+                      {labels[c]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
+                Stripe Color
+              </label>
+              <div className="grid grid-cols-4 gap-1">
+                {(["dark", "black", "white", "none"] as const).map((c) => {
+                  const labels: Record<string, string> = {
+                    dark: "🌘 Dark",
+                    black: "⚫ Black",
+                    white: "⚪ White",
+                    none: "🚫 Solid",
+                  };
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setCutStripeColorMode(c)}
+                      className={cn(
+                        "h-8 rounded-md border text-[10px] font-medium transition-colors",
+                        cutStripeColorMode === c
+                          ? "border-primary bg-primary/10 text-foreground"
+                          : "border-border/50 bg-card/40 hover:bg-accent/40 text-muted-foreground",
+                      )}
+                    >
+                      {labels[c]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {cutStripeColorMode !== "none" && (
+              <>
+                <Slider
+                  label="Hatching line spacing"
+                  value={hatchSpacing} min={6} max={32} step={1} digits={0}
+                  onChange={setHatchSpacing}
+                />
+                <Slider
+                  label="Hatching line thickness"
+                  value={hatchThickness} min={1.0} max={6.0} step={0.2} digits={1}
+                  onChange={setHatchThickness}
+                />
+              </>
+            )}
+          </div>
+        </Section>
+      )}
 
       <Section title="Axis Triad Layout">
         {type === "combined" && (

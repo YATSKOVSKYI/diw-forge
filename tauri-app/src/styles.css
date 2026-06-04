@@ -18,7 +18,7 @@
     --popover: 0 0% 100%;
     --popover-foreground: 240 6% 10%;
 
-    --primary: 40 96% 48%;              /* vibrant golden amber — light mode */
+    --primary: 44 100% 47%;             /* vibrant golden yellow — light mode */
     --primary-foreground: 0 0% 6%;      /* near-black text on yellow */
 
     --secondary: 240 5% 96%;
@@ -35,7 +35,7 @@
 
     --border: 240 6% 90%;
     --input:  240 6% 90%;
-    --ring:   40 96% 48%;
+    --ring:   44 100% 47%;
 
     --success: 158 64% 52%;
     --warning: 38 92% 50%;
