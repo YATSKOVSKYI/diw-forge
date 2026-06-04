@@ -1375,6 +1375,7 @@ export class ThreeScene {
     const center = new THREE.Vector3().addVectors(b.min, b.max).multiplyScalar(0.5);
     const size = new THREE.Vector3().subVectors(b.max, b.min);
     const radius = Math.max(size.length() * 0.5, 1);
+    const axisProbe = Math.max(size.x, size.y, size.z) * 0.25 || 1;
 
     const dirs: Record<string, [number, number, number]> = {
       top:   [0, 0, 1],
@@ -1410,6 +1411,22 @@ export class ThreeScene {
       const v = new THREE.Vector3(p[0], p[1], p[2]).project(cam);
       return { x: (v.x * 0.5 + 0.5) * w, y: (1 - (v.y * 0.5 + 0.5)) * h };
     };
+    const axisInfo = (axis: THREE.Vector3) => {
+      const a = project([center.x, center.y, center.z]);
+      const b = project([
+        center.x + axis.x * axisProbe,
+        center.y + axis.y * axisProbe,
+        center.z + axis.z * axisProbe,
+      ]);
+      const sx = b.x - a.x;
+      const sy = b.y - a.y;
+      const screenLen = Math.hypot(sx, sy) || 1;
+      return {
+        sx: sx / screenLen,
+        sy: sy / screenLen,
+        depth: axis.dot(dir),
+      };
+    };
 
     return {
       png,
@@ -1420,6 +1437,11 @@ export class ThreeScene {
         max: [b.max.x, b.max.y, b.max.z],
       },
       project,
+      axes: {
+        x: axisInfo(new THREE.Vector3(1, 0, 0)),
+        y: axisInfo(new THREE.Vector3(0, 1, 0)),
+        z: axisInfo(new THREE.Vector3(0, 0, 1)),
+      },
     };
   }
 
