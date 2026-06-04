@@ -12,7 +12,7 @@
 import { useState, type MutableRefObject } from "react";
 import { useApp } from "@/store";
 
-const BOX = 104;            // widget box (must match ThreeScene.CUBE_BOX)
+const BOX = 120;            // widget box (must match ThreeScene.CUBE_BOX)
 const S = 58;               // cube size (px)
 const HALF = S / 2;
 const FACE = S * 0.56;      // face-panel side
@@ -130,10 +130,11 @@ const AXES: { dir: V3; label: string; color: string; pos: boolean }[] = [
 interface Props {
   cubeRef:  MutableRefObject<HTMLDivElement | null>;
   axisRefs: MutableRefObject<Array<HTMLElement | null>>;
+  lineRefs: MutableRefObject<Array<SVGLineElement | null>>;
   onSnapTo: (dir: V3) => void;
 }
 
-export function ViewCube({ cubeRef, axisRefs, onSnapTo }: Props) {
+export function ViewCube({ cubeRef, axisRefs, lineRefs, onSnapTo }: Props) {
   const theme = useApp((s) => s.theme);
   const [hover, setHover] = useState<string | null>(null);
   const light = theme === "light";
@@ -221,6 +222,37 @@ export function ViewCube({ cubeRef, axisRefs, onSnapTo }: Props) {
         })}
       </div>
 
+      {/* SVG lines connecting the cube to the billboarded axis labels */}
+      <svg
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          width: BOX,
+          height: BOX,
+          pointerEvents: "none",
+          zIndex: 95, // between cube and billboarded labels
+        }}
+      >
+        <defs>
+          <marker id="arr-x" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+            <polygon points="0,1 6,3 0,5" fill="#ef5b5b" />
+          </marker>
+          <marker id="arr-y" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+            <polygon points="0,1 6,3 0,5" fill="#54c06a" />
+          </marker>
+          <marker id="arr-z" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+            <polygon points="0,1 6,3 0,5" fill="#5b9bef" />
+          </marker>
+        </defs>
+        <line ref={(el) => { lineRefs.current[0] = el; }} stroke="#ef5b5b" strokeWidth="1.5" markerEnd="url(#arr-x)" />
+        <line ref={(el) => { lineRefs.current[1] = el; }} stroke="#ef5b5b" strokeWidth="1.5" strokeDasharray="3,2" />
+        <line ref={(el) => { lineRefs.current[2] = el; }} stroke="#54c06a" strokeWidth="1.5" markerEnd="url(#arr-y)" />
+        <line ref={(el) => { lineRefs.current[3] = el; }} stroke="#54c06a" strokeWidth="1.5" strokeDasharray="3,2" />
+        <line ref={(el) => { lineRefs.current[4] = el; }} stroke="#5b9bef" strokeWidth="1.5" markerEnd="url(#arr-z)" />
+        <line ref={(el) => { lineRefs.current[5] = el; }} stroke="#5b9bef" strokeWidth="1.5" strokeDasharray="3,2" />
+      </svg>
+
       {/* Billboarded axis labels — positioned each frame by ThreeScene */}
       {AXES.map((a, i) => (
         <button
@@ -235,7 +267,7 @@ export function ViewCube({ cubeRef, axisRefs, onSnapTo }: Props) {
             top: 0,
             width: 18,
             height: 18,
-            transform: "translate(43px,43px)",
+            transform: "translate(51px,51px)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",

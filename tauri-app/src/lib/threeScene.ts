@@ -129,11 +129,12 @@ export class ThreeScene {
   // camera orientation each frame (see updateViewCube).
   private viewCubeEl: HTMLElement | null = null;
   private cubeAxisEls: Array<HTMLElement | null> = [];   // 6 billboarded X/Y/Z ± labels
+  private cubeLineEls: Array<SVGLineElement | null> = [];  // 6 SVG coordinate lines
   private readonly _cubeM = new THREE.Matrix4();    // scratch — cube rotation
   private readonly _clipCenter = new THREE.Vector3(); // scratch — clip-plane fit
   // ViewCube widget geometry (must match ViewCube.tsx).
-  private static readonly CUBE_BOX = 104;   // widget box (px)
-  private static readonly CUBE_AXIS_R = 46; // axis-label orbit radius (px)
+  private static readonly CUBE_BOX = 120;   // widget box (px)
+  private static readonly CUBE_AXIS_R = 54; // axis-label orbit radius (px)
   // Container px, projection radii for +/- axes, and 6 axis directions.
   private static readonly GZ_SZ  = 90;
   private static readonly GZ_R_P = 29;   // radius to positive-axis ball centre
@@ -1619,6 +1620,11 @@ export class ThreeScene {
     this.cubeAxisEls = els;
   }
 
+  /** Register the 6 SVG line elements for axis coordinates. */
+  setCubeLineEls(els: Array<SVGLineElement | null>) {
+    this.cubeLineEls = els;
+  }
+
   /**
    * Drive the ViewCube: rotate it to match the camera so the face currently
    * pointing at the viewer is the world face the camera is looking at.
@@ -1664,12 +1670,28 @@ export class ThreeScene {
         const cy = HW + sy - half;
         const sc = 0.82 + depth * 0.18;
         lbl.style.transform = `translate(${cx.toFixed(1)}px,${cy.toFixed(1)}px) scale(${sc.toFixed(3)})`;
-        lbl.style.zIndex = String(Math.round((depth + 1) * 500 + 10));
+        lbl.style.zIndex = String(Math.round((depth + 1) * 500 + 100)); // offset by 100 to guarantee stacking on top of cube
         const isPos = i % 2 === 0;
         lbl.style.opacity = (isPos
           ? Math.max(0.45, 0.6 + depth * 0.4)
           : Math.max(0.18, 0.3 + depth * 0.35)
         ).toFixed(3);
+
+        const line = this.cubeLineEls[i];
+        if (line) {
+          // Line starts at the cube surface (rStart = 28) and ends at the boundary of the label circle (rEnd = R - 10)
+          const rStart = 28;
+          const rEnd = R - (isPos ? 11 : 9);
+          const lx1 = HW + this._gizmoV.x * rStart;
+          const ly1 = HW - this._gizmoV.y * rStart;
+          const lx2 = HW + this._gizmoV.x * rEnd;
+          const ly2 = HW - this._gizmoV.y * rEnd;
+          line.setAttribute("x1", lx1.toFixed(1));
+          line.setAttribute("y1", ly1.toFixed(1));
+          line.setAttribute("x2", lx2.toFixed(1));
+          line.setAttribute("y2", ly2.toFixed(1));
+          line.style.opacity = lbl.style.opacity;
+        }
       }
     }
   }
@@ -1795,6 +1817,7 @@ export class ThreeScene {
     this.gizmoRefs = [];
     this.viewCubeEl = null;
     this.cubeAxisEls = [];
+    this.cubeLineEls = [];
     this.clearSim();
     this.normalMap?.dispose();
     this.substrateNormalMap?.dispose();
