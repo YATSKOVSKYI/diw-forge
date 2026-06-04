@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
+import { Switch } from "@/components/ui/Toggle";
 import { useApp } from "@/store";
 import {
   sectionVisibilityMask,
@@ -22,6 +23,7 @@ export function ExportTab() {
   const parsed      = useApp((s) => s.parsed);
   const tube        = useApp((s) => s.tube);
   const scaffold    = useApp((s) => s.scaffold);
+  const setScaffold = useApp((s) => s.setScaffold);
   const showTravel  = useApp((s) => s.showTravel);
   const brepPreview = useApp((s) => s.brepPreview);
   const sectionVis  = useApp((s) => s.sectionVisible);
@@ -187,6 +189,22 @@ export function ExportTab() {
 
       {/* ── CAD B-Rep STEP ──────────────────────────────────────────────── */}
       <Section title="CAD B-Rep · STEP">
+        <div className="flex flex-col gap-3 mb-3 p-3 rounded-lg border border-border/40 bg-muted/10">
+          <Switch
+            label="Add silver electrodes"
+            hint="Attach silver plate contact boundaries"
+            checked={scaffold.electrodes_enabled}
+            onChange={(v) => setScaffold({ electrodes_enabled: v })}
+          />
+          <Switch
+            label="Trim terminals"
+            hint="Trimmed B-Rep STEP export is under development (disabled)"
+            checked={false}
+            disabled={true}
+            onChange={() => {}}
+          />
+        </div>
+
         <Button
           size="lg"
           variant="primary"
@@ -202,7 +220,7 @@ export function ExportTab() {
           {busy === "brep" ? "Building solid…" : "Export B-Rep STEP"}
         </Button>
 
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[11px] text-muted-foreground mt-2">
           Exact analytic surfaces (cylinders · toruses · planes) via{" "}
           <span className="font-medium text-foreground/70">cadcore</span>.
           Opens in FreeCAD, SolidWorks, Rhino, SpaceClaim.

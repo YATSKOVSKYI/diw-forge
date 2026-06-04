@@ -361,7 +361,7 @@ export function FemTab() {
   const [expandLongitudinal, setExpandLongitudinal] = useState(false);
   const [expandErrors, setExpandErrors] = useState(false);
   const [copied, setCopied] = useState(false);
-  const trimControlsAvailable = false;
+  const trimControlsAvailable = true;
   const fuseControlsAvailable = false;
   const trimActive = trimControlsAvailable && scaffold.trim_enabled && scaffold.trim_applied;
 
@@ -527,10 +527,15 @@ export function FemTab() {
       <Section title="Simulation preparation">
         <Switch
           label="Trim terminals"
-          hint="Temporarily unavailable; terminal cuts will be handled in the CAD workflow"
-          checked={false}
-          onChange={() => setScaffold({ trim_enabled: false, trim_applied: false, applied_trim_offset: null })}
-          disabled={!trimControlsAvailable}
+          hint="Trim filaments at terminal boundaries"
+          checked={scaffold.trim_enabled}
+          onChange={(v) =>
+            setScaffold({
+              trim_enabled: v,
+              trim_applied: v ? scaffold.trim_applied : false,
+              applied_trim_offset: v ? scaffold.applied_trim_offset : null,
+            })
+          }
         />
         {trimControlsAvailable && scaffold.trim_enabled && (
           <>
@@ -763,7 +768,7 @@ export function FemTab() {
             <Activity className="w-5 h-5 text-muted-foreground/40 mx-auto mb-2" />
             <h4 className="text-[11px] font-medium text-foreground/80">Diagnostics idle</h4>
             <p className="text-[10px] text-muted-foreground max-w-[200px] mx-auto mt-1 leading-normal">
-              Terminal trimming is temporarily unavailable while CADCore Boolean support is rebuilt.
+              Turn on "Trim terminals" and click "Trim filaments" to run boundary analysis.
             </p>
           </div>
         ) : loading ? (
