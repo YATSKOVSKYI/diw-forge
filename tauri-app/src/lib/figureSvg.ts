@@ -1,33 +1,40 @@
 // Vector SVG figure builder.
 //
-// A figure = a high-resolution transparent PNG of the 3D model (embedded as an
-// <image>) plus VECTOR annotations (dimension lines, arrowheads, italic labels,
-// an axis triad, a title).  Exporting the SVG keeps every annotation as true
-// vector geometry, so it opens cleanly in Adobe Illustrator / PowerPoint.
-//
-// PowerPoint notes: its SVG renderer is fussy — it ignores `paint-order`, so a
-// white text "halo" would paint OVER the glyphs and make text invisible.  We
-// therefore use NO text strokes and a Times New Roman font, and place labels in
-// clear areas (dimension-line breaks, corners).
+// The SVG uses a fixed publication coordinate system in points. The embedded
+// model PNG can be high resolution, but editable text and strokes stay at
+// Word/PowerPoint-friendly sizes after SVG ungrouping.
 
 export interface Pt { x: number; y: number; }
 
-/** Styling shared by every annotation (resolution scale + user multipliers). */
+/** Styling shared by every annotation. */
 export interface FigStyle {
-  k: number;     // resolution scale (figure-height based)
-  line: number;  // line-width multiplier (user control)
-  font: number;  // font-size multiplier (user control)
+  k: number;
+  line: number;
+  axisLine?: number;
+  font: number;
 }
 
-const SERIF = "'Times New Roman', Times, serif";
+export interface AxisDir extends Pt {
+  /** Positive means the positive world axis points toward the viewer. */
+  depth: number;
+}
+
+const SERIF = "Times New Roman, Times, serif";
 const COLOR = "#1c2530";
 
 function esc(s: string): string {
   return s.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]!));
 }
-const f = (n: number) => n.toFixed(1);
 
-/** Italic symbol + optional subscript, e.g. h, "p" → hₚ. */
+const f = (n: number) => n.toFixed(1);
+const stripTags = (s: string) => s.replace(/<[^>]*>/g, "").replace(/&[^;]+;/g, "x");
+
+function labelWidth(labelSvg: string, fs: number): number {
+  const plain = stripTags(labelSvg).trim();
+  return Math.max(fs * 0.9, plain.length * fs * 0.58);
+}
+
+/** Italic symbol + optional subscript, e.g. h, "p" -> h_p. */
 export function symTspan(base: string, sub?: string): string {
   const b = `<tspan font-style="italic">${esc(base)}</tspan>`;
   const s = sub
@@ -37,116 +44,177 @@ export function symTspan(base: string, sub?: string): string {
 }
 
 /**
- * Engineering dimension: extension lines, an arrow-terminated dimension line
- * that is BROKEN in the middle, and the label centred in that break.
+ * Engineering dimension with extension lines. If the span is too short for
+ * text and arrowheads, arrows and text are moved outside like CAD dimensions.
  */
 export function dimension(
-  pa: Pt, pb: Pt, center: Pt, labelSvg: string, st: FigStyle,
+  pa: Pt,
+  pb: Pt,
+  center: Pt,
+  labelSvg: string,
+  st: FigStyle,
   opts: { gap?: number } = {},
 ): string {
   const k = st.k;
-  const lw = 1.5 * k * st.line;
-  const ew = 1.2 * k * st.line;
-  const fs = 22 * k * st.font;
-  const gap = opts.gap ?? 52 * k;
+  const lw = 0.85 * k * st.line;
+  const ew = 0.65 * k * st.line;
+  const fs = 10.8 * k * st.font;
+  const gap = opts.gap ?? 27 * k;
 
-  const dx = pb.x - pa.x, dy = pb.y - pa.y;
+  const dx = pb.x - pa.x;
+  const dy = pb.y - pa.y;
   const len = Math.hypot(dx, dy) || 1;
-  const ux = dx / len, uy = dy / len;
-  let nx = -uy, ny = ux;
-  const mcx = (pa.x + pb.x) / 2, mcy = (pa.y + pb.y) / 2;
-  if ((mcx - center.x) * nx + (mcy - center.y) * ny < 0) { nx = -nx; ny = -ny; }
+  const ux = dx / len;
+  const uy = dy / len;
+  let nx = -uy;
+  let ny = ux;
+  const mcx = (pa.x + pb.x) / 2;
+  const mcy = (pa.y + pb.y) / 2;
+  if ((mcx - center.x) * nx + (mcy - center.y) * ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
 
   const a2: Pt = { x: pa.x + nx * gap, y: pa.y + ny * gap };
   const b2: Pt = { x: pb.x + nx * gap, y: pb.y + ny * gap };
   const mid: Pt = { x: (a2.x + b2.x) / 2, y: (a2.y + b2.y) / 2 };
+  const lAx = ux;
+  const lAy = uy;
 
-  // Direction along the dimension line (a2 → b2) and a label-sized break.
-  const lAx = (b2.x - a2.x) / len, lAy = (b2.y - a2.y) / len;
-  const half = Math.min(fs * 0.85, len * 0.4);
-  const p1: Pt = { x: mid.x - lAx * half, y: mid.y - lAy * half };
-  const p2: Pt = { x: mid.x + lAx * half, y: mid.y + lAy * half };
+  const textW = labelWidth(labelSvg, fs);
+  const arrowSz = 5.6 * k * Math.sqrt(st.line);
+  const arrowWd = 2.1 * k * Math.sqrt(st.line);
+  const insideNeeded = textW + arrowSz * 3 + 9 * k;
 
   const ext = (p: Pt, q: Pt) =>
-    `<line x1="${f(p.x + nx * 6 * k)}" y1="${f(p.y + ny * 6 * k)}" x2="${f(q.x + nx * 5 * k)}" y2="${f(q.y + ny * 5 * k)}" stroke="${COLOR}" stroke-width="${ew.toFixed(2)}"/>`;
+    `<line x1="${f(p.x + nx * 3 * k)}" y1="${f(p.y + ny * 3 * k)}" x2="${f(q.x + nx * 3 * k)}" y2="${f(q.y + ny * 3 * k)}" stroke="${COLOR}" stroke-width="${ew.toFixed(2)}"/>`;
 
   const seg = (p: Pt, q: Pt) =>
     `<line x1="${f(p.x)}" y1="${f(p.y)}" x2="${f(q.x)}" y2="${f(q.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
 
   const arrow = (tip: Pt, ax: number, ay: number) => {
-    const sz = 12 * k * Math.sqrt(st.line), wd = 4 * k * Math.sqrt(st.line);
-    const bx = tip.x + ax * sz, by = tip.y + ay * sz;
-    const px = -ay, py = ax;
-    return `<polygon points="${f(tip.x)},${f(tip.y)} ${f(bx + px * wd)},${f(by + py * wd)} ${f(bx - px * wd)},${f(by - py * wd)}" fill="${COLOR}"/>`;
+    const bx = tip.x + ax * arrowSz;
+    const by = tip.y + ay * arrowSz;
+    const px = -ay;
+    const py = ax;
+    return `<polygon points="${f(tip.x)},${f(tip.y)} ${f(bx + px * arrowWd)},${f(by + py * arrowWd)} ${f(bx - px * arrowWd)},${f(by - py * arrowWd)}" fill="${COLOR}"/>`;
   };
-  const arrows = arrow(a2, lAx, lAy) + arrow(b2, -lAx, -lAy);
 
-  // Label centred in the break, upright, baseline manually centred (no
-  // dominant-baseline — PowerPoint ignores it).
-  const ly = mid.y + fs * 0.34;
+  if (len < insideNeeded) {
+    const out = Math.max(14 * k, arrowSz * 2.4);
+    const labelPad = 4 * k;
+    const aOut: Pt = { x: a2.x - lAx * out, y: a2.y - lAy * out };
+    const bOut: Pt = {
+      x: b2.x + lAx * (out + labelPad + textW),
+      y: b2.y + lAy * (out + labelPad + textW),
+    };
+    const label: Pt = {
+      x: b2.x + lAx * (out + labelPad + textW / 2),
+      y: b2.y + lAy * (out + labelPad + textW / 2),
+    };
+    const text =
+      `<text x="${f(label.x)}" y="${f(label.y + fs * 0.34)}" fill="${COLOR}" font-size="${fs.toFixed(1)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
+    return `<g>${ext(pa, a2)}${ext(pb, b2)}${seg(aOut, a2)}${seg(b2, bOut)}${arrow(a2, -lAx, -lAy)}${arrow(b2, lAx, lAy)}${text}</g>`;
+  }
+
+  const half = Math.min(textW * 0.62 + 3 * k, len * 0.4);
+  const p1: Pt = { x: mid.x - lAx * half, y: mid.y - lAy * half };
+  const p2: Pt = { x: mid.x + lAx * half, y: mid.y + lAy * half };
   const text =
-    `<text x="${f(mid.x)}" y="${f(ly)}" fill="${COLOR}" font-size="${fs.toFixed(1)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
-
-  return `<g>${ext(pa, a2)}${ext(pb, b2)}${seg(a2, p1)}${seg(p2, b2)}${arrows}${text}</g>`;
+    `<text x="${f(mid.x)}" y="${f(mid.y + fs * 0.34)}" fill="${COLOR}" font-size="${fs.toFixed(1)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
+  return `<g>${ext(pa, a2)}${ext(pb, b2)}${seg(a2, p1)}${seg(p2, b2)}${arrow(a2, lAx, lAy)}${arrow(b2, -lAx, -lAy)}${text}</g>`;
 }
 
-/** A leader line from a model point to a label (for d / part callouts). */
+/** A simple leader line from a model point to a label. */
 export function leader(from: Pt, to: Pt, labelSvg: string, st: FigStyle): string {
   const k = st.k;
-  const lw = 1.3 * k * st.line;
-  const fs = 22 * k * st.font;
-  const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${(3.2 * k).toFixed(1)}" fill="${COLOR}"/>`;
+  const lw = 0.75 * k * st.line;
+  const fs = 10.8 * k * st.font;
+  const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${(1.8 * k).toFixed(1)}" fill="${COLOR}"/>`;
   const line = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
-  const text = `<text x="${f(to.x + 6 * k)}" y="${f(to.y + fs * 0.34)}" fill="${COLOR}" font-size="${fs.toFixed(1)}" font-family="${SERIF}">${labelSvg}</text>`;
+  const text = `<text x="${f(to.x + 4 * k)}" y="${f(to.y + fs * 0.34)}" fill="${COLOR}" font-size="${fs.toFixed(1)}" font-family="${SERIF}">${labelSvg}</text>`;
   return `<g>${line}${dot}${text}</g>`;
 }
 
 /**
- * A small monochrome CAD axis triad at `anchor`, oriented by projecting the
- * world axes — auto-aligns to the view (Z up, etc.) like a journal figure.
+ * Monochrome CAD axis triad. In-plane axes are arrows; axes normal to the
+ * page use dot (toward viewer) and cross (away from viewer) notation.
  */
-export function axisTriad(anchor: Pt, dirs: { x: Pt; y: Pt; z: Pt }, st: FigStyle): string {
+export function axisTriad(
+  anchor: Pt,
+  dirs: { x: AxisDir; y: AxisDir; z: AxisDir },
+  st: FigStyle,
+): string {
   const k = st.k;
-  const lw = 1.8 * k * st.line;
-  const fs = 19 * k * st.font;
-  const size = 52 * k;
-  const axis = (d: Pt, label: string) => {
-    const ex = anchor.x + d.x * size, ey = anchor.y + d.y * size;
-    const px = -d.y, py = d.x;
-    const ah = 8 * k * Math.sqrt(st.line), aw = 3.4 * k * Math.sqrt(st.line);
-    const hx = ex - d.x * ah + px * aw, hy = ey - d.y * ah + py * aw;
-    const hx2 = ex - d.x * ah - px * aw, hy2 = ey - d.y * ah - py * aw;
+  const axisMul = st.axisLine ?? st.line;
+  const lw = 0.9 * k * axisMul;
+  const fs = 9.4 * k * st.font;
+  const size = 34 * k;
+
+  const axis = (d: AxisDir, label: string) => {
+    const screenLen = Math.hypot(d.x, d.y);
+    if (screenLen < 0.18 || Math.abs(d.depth) > 0.86) {
+      const r = 5.1 * k;
+      const circle = `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${r.toFixed(1)}" fill="none" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
+      const mark = d.depth >= 0
+        ? `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${(1.7 * k).toFixed(1)}" fill="${COLOR}"/>`
+        : `<path d="M ${f(anchor.x - r * 0.58)} ${f(anchor.y - r * 0.58)} L ${f(anchor.x + r * 0.58)} ${f(anchor.y + r * 0.58)} M ${f(anchor.x + r * 0.58)} ${f(anchor.y - r * 0.58)} L ${f(anchor.x - r * 0.58)} ${f(anchor.y + r * 0.58)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}" fill="none"/>`;
+      const text = `<text x="${f(anchor.x + 13 * k)}" y="${f(anchor.y + fs * 0.34)}" fill="${COLOR}" font-size="${fs.toFixed(1)}" font-style="italic" font-family="${SERIF}">${label}</text>`;
+      return circle + mark + text;
+    }
+
+    const ex = anchor.x + d.x * size;
+    const ey = anchor.y + d.y * size;
+    const px = -d.y;
+    const py = d.x;
+    const ah = 5.4 * k * Math.sqrt(axisMul);
+    const aw = 2.2 * k * Math.sqrt(axisMul);
+    const hx = ex - d.x * ah + px * aw;
+    const hy = ey - d.y * ah + py * aw;
+    const hx2 = ex - d.x * ah - px * aw;
+    const hy2 = ey - d.y * ah - py * aw;
     return (
       `<line x1="${f(anchor.x)}" y1="${f(anchor.y)}" x2="${f(ex)}" y2="${f(ey)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>` +
       `<polygon points="${f(ex)},${f(ey)} ${f(hx)},${f(hy)} ${f(hx2)},${f(hy2)}" fill="${COLOR}"/>` +
-      `<text x="${f(ex + d.x * 15 * k)}" y="${f(ey + d.y * 15 * k + fs * 0.34)}" fill="${COLOR}" font-size="${fs.toFixed(1)}" font-style="italic" font-family="${SERIF}" text-anchor="middle">${label}</text>`
+      `<text x="${f(ex + d.x * 9 * k)}" y="${f(ey + d.y * 9 * k + fs * 0.34)}" fill="${COLOR}" font-size="${fs.toFixed(1)}" font-style="italic" font-family="${SERIF}" text-anchor="middle">${label}</text>`
     );
   };
-  const origin = `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${(2.6 * k).toFixed(1)}" fill="${COLOR}"/>`;
+
+  const hasNormalAxis = Object.values(dirs).some((d) => {
+    const screenLen = Math.hypot(d.x, d.y);
+    return screenLen < 0.18 || Math.abs(d.depth) > 0.86;
+  });
+  const origin = hasNormalAxis
+    ? ""
+    : `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${(1.8 * k).toFixed(1)}" fill="${COLOR}"/>`;
   return `<g>${axis(dirs.z, "z")}${axis(dirs.y, "y")}${axis(dirs.x, "x")}${origin}</g>`;
 }
 
 /** A bold panel label like "(a)" placed at the panel's top-left. */
 export function panelLabel(x: number, y: number, text: string, st: FigStyle): string {
-  const fs = 28 * st.k * st.font;
+  const fs = 13.5 * st.k * st.font;
   return `<text x="${f(x)}" y="${f(y)}" font-family="${SERIF}" font-size="${fs.toFixed(1)}" font-weight="700" fill="${COLOR}">${esc(text)}</text>`;
 }
 
-/** One embedded raster image panel (both href forms for max app compatibility). */
+/** One embedded raster image panel. */
 export function imagePanel(href: string, x: number, y: number, w: number, h: number): string {
   return `<image href="${href}" xlink:href="${href}" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" preserveAspectRatio="xMidYMid meet"/>`;
 }
 
-/** Assemble the final SVG document (embedded raster panels + vector overlay). */
+/** Assemble the final SVG document. Width/height are expressed as inches. */
 export function assembleFigureSvg(o: {
-  w: number; h: number; images: string; body: string; title?: string;
+  w: number;
+  h: number;
+  images: string;
+  body: string;
+  title?: string;
 }): string {
   const title = o.title
-    ? `<text x="${f(o.w / 2)}" y="44" text-anchor="middle" font-family="${SERIF}" font-size="26" font-weight="600" fill="${COLOR}">${esc(o.title)}</text>`
+    ? `<text x="${f(o.w / 2)}" y="24" text-anchor="middle" font-family="${SERIF}" font-size="12" font-weight="600" fill="${COLOR}">${esc(o.title)}</text>`
     : "";
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
-    `width="${o.w}" height="${o.h}" viewBox="0 0 ${o.w} ${o.h}">` +
+    `width="${(o.w / 72).toFixed(3)}in" height="${(o.h / 72).toFixed(3)}in" viewBox="0 0 ${o.w} ${o.h}">` +
     o.images + title + o.body +
     `</svg>`
   );
