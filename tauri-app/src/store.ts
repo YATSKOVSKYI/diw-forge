@@ -163,15 +163,15 @@ const _initialStructure = makeStructure("Structure 1");
 export const useApp = create<AppState>((set, get) => ({
   tab:   "file",
   theme: initialTheme,
-  setTab:   (tab)   => set({ tab }),
+  setTab:   (tab)   => set({ tab, projectDirty: true }),
   setTheme: (theme) => {
     document.documentElement.classList.toggle("dark", theme === "dark");
-    set({ theme });
+    set({ theme, projectDirty: true });
   },
   toggleTheme: () => set((s) => {
     const next: Theme = s.theme === "dark" ? "light" : "dark";
     document.documentElement.classList.toggle("dark", next === "dark");
-    return { theme: next };
+    return { theme: next, projectDirty: true };
   }),
 
   fileName: null,
@@ -181,6 +181,7 @@ export const useApp = create<AppState>((set, get) => ({
   // is instant (no re-generation needed).
   setLoaded: (fileName, parsed) => set((s) => ({
     fileName, parsed,
+    projectDirty: true,
     layerMin: 0,
     layerMax: Math.max(0, parsed.layer_count - 1),
     transform: DEFAULT_TRANSFORM,
@@ -191,7 +192,7 @@ export const useApp = create<AppState>((set, get) => ({
     ),
   })),
   clearLoaded: () => set((s) => ({
-    fileName: null, parsed: null, layerMin: 0, layerMax: 0,
+    fileName: null, parsed: null, layerMin: 0, layerMax: 0, projectDirty: true,
     structures: s.structures.map((st) =>
       st.id === s.activeId ? { ...st, fileName: null, parsed: null } : st,
     ),
@@ -200,9 +201,9 @@ export const useApp = create<AppState>((set, get) => ({
   showGrid:    true,
   showTravel:  false,
   brepPreview: false,
-  setShowGrid:    (v) => set({ showGrid:    v }),
-  setShowTravel:  (v) => set({ showTravel:  v }),
-  setBrepPreview: (v) => set({ brepPreview: v }),
+  setShowGrid:    (v) => set({ showGrid:    v, projectDirty: true }),
+  setShowTravel:  (v) => set({ showTravel:  v, projectDirty: true }),
+  setBrepPreview: (v) => set({ brepPreview: v, projectDirty: true }),
 
   material: cloneMaterial(_initialStructure.material),
   setMaterial: (m) => set((s) => {
@@ -213,6 +214,7 @@ export const useApp = create<AppState>((set, get) => ({
     }
     return {
       material,
+      projectDirty: true,
       structures: s.structures.map((st) =>
         st.id === s.activeId ? { ...st, material: cloneMaterial(material), thumbnail: null } : st,
       ),
@@ -221,37 +223,40 @@ export const useApp = create<AppState>((set, get) => ({
 
   render: DEFAULT_RENDER,
   renderStats: DEFAULT_RENDER_STATS,
-  setRender: (r) => set((s) => ({ render: { ...s.render, ...r } })),
+  setRender: (r) => set((s) => ({ render: { ...s.render, ...r }, projectDirty: true })),
   setRenderStats: (renderStats) => set({ renderStats }),
 
   layerMin: 0,
   layerMax: 0,
-  setLayerMin: (v) => set({ layerMin: v }),
-  setLayerMax: (v) => set({ layerMax: v }),
+  setLayerMin: (v) => set({ layerMin: v, projectDirty: true }),
+  setLayerMax: (v) => set({ layerMax: v, projectDirty: true }),
 
   sectionVisible: Object.fromEntries(
     SECTION_TYPE_BY_INDEX.map((s) => [s, true]),
   ) as Record<SectionType, boolean>,
   toggleSection: (sec) => set((s) => ({
     sectionVisible: { ...s.sectionVisible, [sec]: !s.sectionVisible[sec] },
+    projectDirty: true,
   })),
   setAllSections: (visible) => set({
     sectionVisible: Object.fromEntries(
       SECTION_TYPES.map((s) => [s, visible]),
     ) as Record<SectionType, boolean>,
+    projectDirty: true,
   }),
   invertSections: () => set((s) => ({
     sectionVisible: Object.fromEntries(
       SECTION_TYPES.map((sec) => [sec, !s.sectionVisible[sec]]),
     ) as Record<SectionType, boolean>,
+    projectDirty: true,
   })),
 
   tube: DEFAULT_TUBE,
-  setTube: (t) => set((s) => ({ tube: { ...s.tube, ...t } })),
+  setTube: (t) => set((s) => ({ tube: { ...s.tube, ...t }, projectDirty: true })),
 
   transform:    DEFAULT_TRANSFORM,
-  setTransform: (t) => set((s) => ({ transform: { ...s.transform, ...t } })),
-  resetTransform: () => set({ transform: DEFAULT_TRANSFORM }),
+  setTransform: (t) => set((s) => ({ transform: { ...s.transform, ...t }, projectDirty: true })),
+  resetTransform: () => set({ transform: DEFAULT_TRANSFORM, projectDirty: true }),
 
   sim: DEFAULT_SIM,
   setSim:   (s) => set((st) => ({ sim: { ...st.sim, ...s } })),
@@ -264,6 +269,7 @@ export const useApp = create<AppState>((set, get) => ({
     const scaffold = { ...s.scaffold, ...p };
     return {
       scaffold,
+      projectDirty: true,
       structures: s.structures.map((st) =>
         st.id === s.activeId ? { ...st, scaffold } : st,
       ),
@@ -271,6 +277,7 @@ export const useApp = create<AppState>((set, get) => ({
   }),
   resetScaffold: () => set((s) => ({
     scaffold: SCAFFOLD_DEFAULTS,
+    projectDirty: true,
     structures: s.structures.map((st) =>
       st.id === s.activeId ? { ...st, scaffold: SCAFFOLD_DEFAULTS } : st,
     ),
@@ -278,7 +285,16 @@ export const useApp = create<AppState>((set, get) => ({
 
   // ── Project: structures ─────────────────────────────────────────────────────
   projectName: "untitled",
-  setProjectName: (projectName) => set({ projectName }),
+  projectPath: null,
+  projectDirty: false,
+  autosaveEnabled: true,
+  setProjectName: (projectName) => set({ projectName, projectDirty: true }),
+  setAutosaveEnabled: (autosaveEnabled) => set({ autosaveEnabled, projectDirty: true }),
+  markProjectSaved: (projectPath, projectName) => set((s) => ({
+    projectPath,
+    projectName: projectName ?? s.projectName,
+    projectDirty: false,
+  })),
   structures: [_initialStructure],
   activeId:   _initialStructure.id,
 
@@ -294,6 +310,7 @@ export const useApp = create<AppState>((set, get) => ({
     );
     return {
       structures: [...s.structures, ns],
+      projectDirty: true,
       activeId:   ns.id,
       scaffold:   ns.scaffold,
       material:   cloneMaterial(ns.material),
@@ -318,6 +335,7 @@ export const useApp = create<AppState>((set, get) => ({
     structures.splice(idx + 1, 0, copy);
     return {
       structures,
+      projectDirty: true,
       activeId: copy.id,
       scaffold: copy.scaffold,
       material: cloneMaterial(copy.material ?? DEFAULT_MATERIAL),
@@ -361,10 +379,11 @@ export const useApp = create<AppState>((set, get) => ({
     }
     const idx = s.structures.findIndex((st) => st.id === id);
     const structures = s.structures.filter((st) => st.id !== id);
-    if (id !== s.activeId) return { structures };
+    if (id !== s.activeId) return { structures, projectDirty: true };
     const next = structures[Math.min(idx, structures.length - 1)];
     return {
       structures,
+      projectDirty: true,
       activeId: next.id,
       scaffold: next.scaffold,
       material: cloneMaterial(next.material ?? DEFAULT_MATERIAL),
@@ -380,6 +399,7 @@ export const useApp = create<AppState>((set, get) => ({
     structures: s.structures.map((st) =>
       st.id === id ? { ...st, name } : st,
     ),
+    projectDirty: true,
   })),
 
   // Move `dragId` to occupy `dropId`'s slot (drag-and-drop ranking).
@@ -391,13 +411,14 @@ export const useApp = create<AppState>((set, get) => ({
     const structures = [...s.structures];
     const [moved] = structures.splice(from, 1);
     structures.splice(to, 0, moved);
-    return { structures };
+    return { structures, projectDirty: true };
   }),
 
   setStructureThumbnail: (id, thumbnail) => set((s) => ({
     structures: s.structures.map((st) =>
       st.id === id ? { ...st, thumbnail } : st,
     ),
+    projectDirty: true,
   })),
 
   loadProject: (p) => set((s) => {
@@ -437,6 +458,7 @@ export const useApp = create<AppState>((set, get) => ({
       sectionVisible: settings?.sectionVisible ?? s.sectionVisible,
       userPresets: settings?.userPresets ?? s.userPresets,
       figure: settings?.figure ?? null,
+      projectDirty: false,
     };
   }),
 
@@ -469,8 +491,8 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   substrate:      DEFAULT_SUBSTRATE,
-  setSubstrate:   (s) => set((st) => ({ substrate: { ...st.substrate, ...s } })),
-  resetSubstrate: () => set({ substrate: DEFAULT_SUBSTRATE }),
+  setSubstrate:   (s) => set((st) => ({ substrate: { ...st.substrate, ...s }, projectDirty: true })),
+  resetSubstrate: () => set({ substrate: DEFAULT_SUBSTRATE, projectDirty: true }),
 
   userPresets: [],
   addUserPreset: (name, material) => set((s) => ({
@@ -478,18 +500,21 @@ export const useApp = create<AppState>((set, get) => ({
       ...s.userPresets,
       { id: `user-${Date.now()}`, name, isBuiltIn: false, material },
     ],
+    projectDirty: true,
   })),
   updateUserPreset: (id, material) => set((s) => ({
     userPresets: s.userPresets.map((p) =>
       p.id === id ? { ...p, material } : p
     ),
+    projectDirty: true,
   })),
   deleteUserPreset: (id) => set((s) => ({
     userPresets: s.userPresets.filter((p) => p.id !== id),
+    projectDirty: true,
   })),
 
   figure:    null,
-  setFigure: (figure) => set({ figure }),
+  setFigure: (figure) => set({ figure, projectDirty: true }),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),
