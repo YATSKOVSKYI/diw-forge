@@ -25,6 +25,33 @@ const PANEL_W = 60 + 320; // 380 px
  * • ThreeScene lives in a ref — the RAF loop never touches React state.
  * • The loading overlay is a pure CSS backdrop-filter; Loader2 spins via CSS
  *   animation.  The only JS cost is TWO state transitions per mesh build.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { invoke } from "@tauri-apps/api/core";
+import { FileText, Loader2, Move3d } from "lucide-react";
+import { ThreeScene } from "@/lib/threeScene";
+import { sceneRef } from "@/lib/sceneRef";
+import { SimBar } from "@/components/SimBar";
+import { ViewCube } from "@/components/ViewCube";
+// draggingMaterial is managed by MaterialCard pointer events — no import needed here
+import {
+  sectionVisibilityMask, type MeshData,
+} from "@/lib/types";
+import { useApp } from "@/store";
+import { cn } from "@/lib/utils";
+
+// Width of the floating glass panels (ActivityBar + Inspector).
+// Used to offset centred overlays so they appear centred in the *visible* 3D area.
+const PANEL_W = 60 + 320; // 380 px
+
+/**
+ * 3D viewport — Three.js scene + PBR + MSAA + OrbitControls.
+ *
+ * Performance notes
+ * ─────────────────
+ * • ThreeScene lives in a ref — the RAF loop never touches React state.
+ * • The loading overlay is a pure CSS backdrop-filter; Loader2 spins via CSS
+ *   animation.  The only JS cost is TWO state transitions per mesh build.
  * • Zustand selectors are identity-checked, so only genuinely changed slices
  *   trigger re-renders.
  */
@@ -33,6 +60,7 @@ export function Viewport() {
   const localScene = useRef<ThreeScene | null>(null);
   const cubeRef    = useRef<HTMLDivElement | null>(null);
   const axisRefs   = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
+  const lineRefs   = useRef<Array<SVGLineElement | null>>(Array(6).fill(null));
 
   // ── Local state: mesh build progress (two transitions per build, no RAF cost)
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
@@ -96,6 +124,7 @@ export function Viewport() {
     scene.attach(canvasRef.current);
     scene.setViewCubeEl(cubeRef.current);
     scene.setCubeAxisEls(axisRefs.current);
+    scene.setCubeLineEls(lineRefs.current);
     localScene.current = scene;
     sceneRef.set(scene);
     return () => {
@@ -135,6 +164,7 @@ export function Viewport() {
     localScene.current?.setTab(tab);
     localScene.current?.setViewCubeEl(tab === "figures" ? null : cubeRef.current);
     localScene.current?.setCubeAxisEls(tab === "figures" ? [] : axisRefs.current);
+    localScene.current?.setCubeLineEls(tab === "figures" ? [] : lineRefs.current);
   }, [tab]);
   useEffect(() => {
     if (!localScene.current) return;
@@ -541,6 +571,7 @@ export function Viewport() {
         <ViewCube
           cubeRef={cubeRef}
           axisRefs={axisRefs}
+          lineRefs={lineRefs}
           onSnapTo={(dir) => localScene.current?.snapToDirection(dir)}
         />
       )}
