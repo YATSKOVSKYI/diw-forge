@@ -1218,6 +1218,15 @@ export class ThreeScene {
     return [cx, cy];
   }
 
+  /** Returns the 3D bounding box min/max of the current model in world space, or null. */
+  getFigureBounds(): { min: [number, number, number]; max: [number, number, number] } | null {
+    if (!this.lastBounds) return null;
+    return {
+      min: [this.lastBounds.min.x, this.lastBounds.min.y, this.lastBounds.min.z],
+      max: [this.lastBounds.max.x, this.lastBounds.max.y, this.lastBounds.max.z],
+    };
+  }
+
   /** Retrieve real-time Three.js GPU local clipping and stencil capping diagnostics. */
   getThreeClippingDiagnostics() {
     return {

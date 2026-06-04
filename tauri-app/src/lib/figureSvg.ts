@@ -13,6 +13,7 @@ export interface FigStyle {
   axisLine?: number;
   /** Editable SVG text size in real points, matching Word/PowerPoint units. */
   font: number;
+  axisFont?: number;
 }
 
 export interface AxisDir extends Pt {
@@ -218,7 +219,7 @@ export function axisTriad(
 ): string {
   const axisMul = st.axisLine ?? st.line;
   const lw = 0.9 * axisMul;
-  const fs = Math.max(8, st.font * 0.85);
+  const fs = st.axisFont ?? Math.max(8, st.font * 0.85);
   const size = 34;
 
   const hasNormalAxis = Object.values(dirs).some((d) => {
