@@ -1370,6 +1370,10 @@ export class ThreeScene {
     view: "top" | "front" | "right" | "iso",
     w: number,
     h: number,
+    options?: {
+      layerCut?: number;
+      assemblyMode?: "exploded" | "trimmed" | "final";
+    },
   ): {
     png: string;
     width: number;
@@ -1382,96 +1386,304 @@ export class ThreeScene {
     const b = this.lastBounds;
     if (!b) return null;
 
-    const center = new THREE.Vector3().addVectors(b.min, b.max).multiplyScalar(0.5);
-    const size = new THREE.Vector3().subVectors(b.max, b.min);
-    const radius = Math.max(size.length() * 0.5, 1);
-    const axisProbe = Math.max(size.x, size.y, size.z) * 0.25 || 1;
+    const s = this.currentScaffold;
+    const oldClippingPlanes = this.material.clippingPlanes ? [...this.material.clippingPlanes] : null;
+    const oldEdgeClippingPlanes = this.edgeMaterial.clippingPlanes ? [...this.edgeMaterial.clippingPlanes] : null;
 
-    const dirs: Record<string, [number, number, number]> = {
-      top:   [0, 0, 1],
-      front: [0, -1, 0],
-      right: [1, 0, 0],
-      iso:   [1, -1, 0.85],
-    };
-    const ups: Record<string, [number, number, number]> = {
-      top:   [0, 1, 0],
-      front: [0, 0, 1],
-      right: [0, 0, 1],
-      iso:   [0, 0, 1],
-    };
-    const dir = new THREE.Vector3(...dirs[view]).normalize();
-    const up = new THREE.Vector3(...ups[view]).normalize();
-
-    const aspect = w / h;
-    let halfH = radius * 1.42; // extra margin so dimension lines fit in-frame
-    if (view === "top") {
-      const visW = size.x;
-      const visH = size.y;
-      const padX = visW * 0.26 + 6;
-      const padY = visH * 0.26 + 6;
-      halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
-    } else if (view === "front") {
-      const visW = size.x;
-      const visH = size.z;
-      const padX = visW * 0.26 + 6;
-      const padY = visH * 0.26 + 6;
-      halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
-    } else if (view === "right") {
-      const visW = size.y;
-      const visH = size.z;
-      const padX = visW * 0.26 + 6;
-      const padY = visH * 0.26 + 6;
-      halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
+    let oldDepthClippingPlanes: THREE.Plane[] | null = null;
+    let oldDistanceClippingPlanes: THREE.Plane[] | null = null;
+    if (this.mesh) {
+      if (this.mesh.customDepthMaterial) {
+        oldDepthClippingPlanes = this.mesh.customDepthMaterial.clippingPlanes ? [...this.mesh.customDepthMaterial.clippingPlanes] : null;
+      }
+      if (this.mesh.customDistanceMaterial) {
+        oldDistanceClippingPlanes = this.mesh.customDistanceMaterial.clippingPlanes ? [...this.mesh.customDistanceMaterial.clippingPlanes] : null;
+      }
     }
-    const standoff = radius * 4 + 10;
-    const cam = new THREE.OrthographicCamera(
-      -halfH * aspect, halfH * aspect, halfH, -halfH,
-      standoff - radius * 3, standoff + radius * 3,
-    );
-    cam.up.copy(up);
-    cam.position.copy(center).addScaledVector(dir, standoff);
-    cam.lookAt(center);
-    cam.updateMatrixWorld(true);
-    cam.updateProjectionMatrix();
 
-    const png = this.renderTransparent(cam, w, h);
+    const tempObjects: THREE.Object3D[] = [];
+    const tempMaterials: THREE.Material[] = [];
 
-    const project = (p: [number, number, number]) => {
-      const v = new THREE.Vector3(p[0], p[1], p[2]).project(cam);
-      return { x: (v.x * 0.5 + 0.5) * w, y: (1 - (v.y * 0.5 + 0.5)) * h };
-    };
-    const axisInfo = (axis: THREE.Vector3) => {
-      const a = project([center.x, center.y, center.z]);
-      const b = project([
-        center.x + axis.x * axisProbe,
-        center.y + axis.y * axisProbe,
-        center.z + axis.z * axisProbe,
-      ]);
-      const sx = b.x - a.x;
-      const sy = b.y - a.y;
-      const screenLen = Math.hypot(sx, sy) || 1;
-      return {
-        sx: sx / screenLen,
-        sy: sy / screenLen,
-        depth: axis.dot(dir),
+    try {
+      if (options?.layerCut !== undefined && s && this.baseBounds) {
+        const zMin = this.baseBounds.min.z;
+        const filament_diameter = s.filament_diameter;
+        const layer_spacing = s.layer_spacing;
+        const zMax = zMin + layer_spacing * (options.layerCut - 1) + filament_diameter * 1.05;
+        const zClipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), zMax);
+        zClipPlane.applyMatrix4(this.modelGroup.matrix);
+
+        const basePlanes = this.material.clippingPlanes || [];
+        const combinedPlanes = [...basePlanes, zClipPlane];
+
+        this.material.clippingPlanes = combinedPlanes;
+        this.material.needsUpdate = true;
+        this.edgeMaterial.clippingPlanes = combinedPlanes;
+        this.edgeMaterial.needsUpdate = true;
+
+        if (this.mesh) {
+          if (this.mesh.customDepthMaterial) {
+            this.mesh.customDepthMaterial.clippingPlanes = combinedPlanes;
+            this.mesh.customDepthMaterial.needsUpdate = true;
+          }
+          if (this.mesh.customDistanceMaterial) {
+            this.mesh.customDistanceMaterial.clippingPlanes = combinedPlanes;
+            this.mesh.customDistanceMaterial.needsUpdate = true;
+          }
+        }
+      }
+
+      if (options?.assemblyMode !== undefined && s) {
+        const tempScaffoldParams = { ...s };
+        if (!tempScaffoldParams.trim_enabled) {
+          tempScaffoldParams.trim_enabled = true;
+          if (tempScaffoldParams.trim_offset <= 1e-4) {
+            tempScaffoldParams.trim_offset = 2.0;
+          }
+        }
+
+        if (options.assemblyMode === "exploded") {
+          tempScaffoldParams.electrodes_enabled = false;
+          this.setScaffold(tempScaffoldParams);
+
+          if (this.mesh) {
+            const d = 12; // Shift distance in mm
+
+            const yStart = this.cleanYBounds ? this.cleanYBounds[0] : (this.baseBounds ? this.baseBounds.min.y : 0);
+            const yEnd = this.cleanYBounds ? this.cleanYBounds[1] : (this.baseBounds ? this.baseBounds.max.y : s.structure_width);
+            const xStart = this.cleanXBounds ? this.cleanXBounds[0] : (this.baseBounds ? this.baseBounds.min.x : 0);
+            const xEnd = this.cleanXBounds ? this.cleanXBounds[1] : (this.baseBounds ? this.baseBounds.max.x : s.structure_length);
+
+            const offset = tempScaffoldParams.trim_offset;
+            const yMin = yStart + offset;
+            const yMax = yEnd - offset;
+            const xMin = xStart + offset;
+            const xMax = xEnd - offset;
+
+            const trimSide = tempScaffoldParams.trim_side ?? "both";
+            const hasLeftY = trimSide === "both" || trimSide === "left" || trimSide === "all";
+            const hasRightY = trimSide === "both" || trimSide === "right" || trimSide === "all";
+            const hasFrontX = trimSide === "both_x" || trimSide === "front" || trimSide === "all";
+            const hasBackX = trimSide === "both_x" || trimSide === "back" || trimSide === "all";
+
+            const baseMat = this.material;
+            const baseEdgeMat = this.edgeMaterial;
+
+            const addBorder = (translation: THREE.Vector3, cutPlane: THREE.Plane, otherPlanes: THREE.Plane[]) => {
+              const mat = baseMat.clone();
+              const edgeMat = baseEdgeMat.clone();
+
+              const planes = [cutPlane, ...otherPlanes];
+              mat.clippingPlanes = planes;
+              edgeMat.clippingPlanes = planes;
+
+              tempMaterials.push(mat, edgeMat);
+
+              const bm = new THREE.Mesh(this.mesh!.geometry, mat);
+              bm.position.copy(translation);
+              bm.castShadow = true;
+              bm.receiveShadow = true;
+              this.modelGroup.add(bm);
+              tempObjects.push(bm);
+
+              if (this.edgeLines && this.edgeLines.visible) {
+                const bel = new THREE.LineSegments(this.edgeLines.geometry, edgeMat);
+                bel.position.copy(translation);
+                this.modelGroup.add(bel);
+                tempObjects.push(bel);
+              }
+            };
+
+            const corePlanesMap: Record<string, THREE.Plane> = {};
+            if (hasLeftY) {
+              const p = new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMin);
+              p.applyMatrix4(this.modelGroup.matrix);
+              corePlanesMap.left = p;
+            }
+            if (hasRightY) {
+              const p = new THREE.Plane(new THREE.Vector3(0, -1, 0), yMax);
+              p.applyMatrix4(this.modelGroup.matrix);
+              corePlanesMap.right = p;
+            }
+            if (hasFrontX) {
+              const p = new THREE.Plane(new THREE.Vector3(1, 0, 0), -xMin);
+              p.applyMatrix4(this.modelGroup.matrix);
+              corePlanesMap.front = p;
+            }
+            if (hasBackX) {
+              const p = new THREE.Plane(new THREE.Vector3(-1, 0, 0), xMax);
+              p.applyMatrix4(this.modelGroup.matrix);
+              corePlanesMap.back = p;
+            }
+
+            if (hasLeftY) {
+              const pCut = new THREE.Plane(new THREE.Vector3(0, -1, 0), yMin - d);
+              pCut.applyMatrix4(this.modelGroup.matrix);
+              const others: THREE.Plane[] = [];
+              if (hasFrontX) others.push(corePlanesMap.front);
+              if (hasBackX) others.push(corePlanesMap.back);
+              addBorder(new THREE.Vector3(0, -d, 0), pCut, others);
+            }
+
+            if (hasRightY) {
+              const pCut = new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMax - d);
+              pCut.applyMatrix4(this.modelGroup.matrix);
+              const others: THREE.Plane[] = [];
+              if (hasFrontX) others.push(corePlanesMap.front);
+              if (hasBackX) others.push(corePlanesMap.back);
+              addBorder(new THREE.Vector3(0, d, 0), pCut, others);
+            }
+
+            if (hasFrontX) {
+              const pCut = new THREE.Plane(new THREE.Vector3(-1, 0, 0), xMin - d);
+              pCut.applyMatrix4(this.modelGroup.matrix);
+              const others: THREE.Plane[] = [];
+              if (hasLeftY) others.push(corePlanesMap.left);
+              if (hasRightY) others.push(corePlanesMap.right);
+              addBorder(new THREE.Vector3(-d, 0, 0), pCut, others);
+            }
+
+            if (hasBackX) {
+              const pCut = new THREE.Plane(new THREE.Vector3(1, 0, 0), -xMax - d);
+              pCut.applyMatrix4(this.modelGroup.matrix);
+              const others: THREE.Plane[] = [];
+              if (hasLeftY) others.push(corePlanesMap.left);
+              if (hasRightY) others.push(corePlanesMap.right);
+              addBorder(new THREE.Vector3(d, 0, 0), pCut, others);
+            }
+          }
+        } else if (options.assemblyMode === "trimmed") {
+          tempScaffoldParams.electrodes_enabled = false;
+          this.setScaffold(tempScaffoldParams);
+        } else if (options.assemblyMode === "final") {
+          tempScaffoldParams.electrodes_enabled = true;
+          this.setScaffold(tempScaffoldParams);
+        }
+      }
+
+      const center = new THREE.Vector3().addVectors(b.min, b.max).multiplyScalar(0.5);
+      const size = new THREE.Vector3().subVectors(b.max, b.min);
+      const radius = Math.max(size.length() * 0.5, 1);
+      const axisProbe = Math.max(size.x, size.y, size.z) * 0.25 || 1;
+
+      const dirs: Record<string, [number, number, number]> = {
+        top:   [0, 0, 1],
+        front: [0, -1, 0],
+        right: [1, 0, 0],
+        iso:   [1, -1, 0.85],
       };
-    };
+      const ups: Record<string, [number, number, number]> = {
+        top:   [0, 1, 0],
+        front: [0, 0, 1],
+        right: [0, 0, 1],
+        iso:   [0, 0, 1],
+      };
+      const dir = new THREE.Vector3(...dirs[view]).normalize();
+      const up = new THREE.Vector3(...ups[view]).normalize();
 
-    return {
-      png,
-      width: w,
-      height: h,
-      bounds: {
-        min: [b.min.x, b.min.y, b.min.z],
-        max: [b.max.x, b.max.y, b.max.z],
-      },
-      project,
-      axes: {
-        x: axisInfo(new THREE.Vector3(1, 0, 0)),
-        y: axisInfo(new THREE.Vector3(0, 1, 0)),
-        z: axisInfo(new THREE.Vector3(0, 0, 1)),
-      },
-    };
+      const aspect = w / h;
+      let halfH = radius * 1.42; // extra margin so dimension lines fit in-frame
+      if (options?.assemblyMode === "exploded") {
+        halfH = radius * 1.85; // Extra margin for translated borders
+      } else if (view === "top") {
+        const visW = size.x;
+        const visH = size.y;
+        const padX = visW * 0.26 + 6;
+        const padY = visH * 0.26 + 6;
+        halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
+      } else if (view === "front") {
+        const visW = size.x;
+        const visH = size.z;
+        const padX = visW * 0.26 + 6;
+        const padY = visH * 0.26 + 6;
+        halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
+      } else if (view === "right") {
+        const visW = size.y;
+        const visH = size.z;
+        const padX = visW * 0.26 + 6;
+        const padY = visH * 0.26 + 6;
+        halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
+      }
+      const standoff = radius * 4 + 10;
+      const cam = new THREE.OrthographicCamera(
+        -halfH * aspect, halfH * aspect, halfH, -halfH,
+        standoff - radius * 3, standoff + radius * 3,
+      );
+      cam.up.copy(up);
+      cam.position.copy(center).addScaledVector(dir, standoff);
+      cam.lookAt(center);
+      cam.updateMatrixWorld(true);
+      cam.updateProjectionMatrix();
+
+      const png = this.renderTransparent(cam, w, h);
+
+      const project = (p: [number, number, number]) => {
+        const v = new THREE.Vector3(p[0], p[1], p[2]).project(cam);
+        return { x: (v.x * 0.5 + 0.5) * w, y: (1 - (v.y * 0.5 + 0.5)) * h };
+      };
+      const axisInfo = (axis: THREE.Vector3) => {
+        const a = project([center.x, center.y, center.z]);
+        const b = project([
+          center.x + axis.x * axisProbe,
+          center.y + axis.y * axisProbe,
+          center.z + axis.z * axisProbe,
+        ]);
+        const sx = b.x - a.x;
+        const sy = b.y - a.y;
+        const screenLen = Math.hypot(sx, sy) || 1;
+        return {
+          sx: sx / screenLen,
+          sy: sy / screenLen,
+          depth: axis.dot(dir),
+        };
+      };
+
+      return {
+        png,
+        width: w,
+        height: h,
+        bounds: {
+          min: [b.min.x, b.min.y, b.min.z],
+          max: [b.max.x, b.max.y, b.max.z],
+        },
+        project,
+        axes: {
+          x: axisInfo(new THREE.Vector3(1, 0, 0)),
+          y: axisInfo(new THREE.Vector3(0, 1, 0)),
+          z: axisInfo(new THREE.Vector3(0, 0, 1)),
+        },
+      };
+    } finally {
+      // Clean up temporary exploded border meshes
+      for (const obj of tempObjects) {
+        this.modelGroup.remove(obj);
+      }
+      // Dispose temporary cloned materials
+      for (const mat of tempMaterials) {
+        mat.dispose();
+      }
+
+      // Restore original scaffold parameters
+      if (s) {
+        this.setScaffold(s);
+      }
+
+      // Restore original clipping planes
+      this.material.clippingPlanes = oldClippingPlanes;
+      this.material.needsUpdate = true;
+      this.edgeMaterial.clippingPlanes = oldEdgeClippingPlanes;
+      this.edgeMaterial.needsUpdate = true;
+      if (this.mesh) {
+        if (this.mesh.customDepthMaterial) {
+          this.mesh.customDepthMaterial.clippingPlanes = oldDepthClippingPlanes;
+          this.mesh.customDepthMaterial.needsUpdate = true;
+        }
+        if (this.mesh.customDistanceMaterial) {
+          this.mesh.customDistanceMaterial.clippingPlanes = oldDistanceClippingPlanes;
+          this.mesh.customDistanceMaterial.needsUpdate = true;
+        }
+      }
+    }
   }
 
   /** Render the scene with `cam` at w×h onto a transparent background → PNG. */

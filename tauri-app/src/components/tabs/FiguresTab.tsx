@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
+  Layers, Scissors,
 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
@@ -14,13 +15,15 @@ import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
 import { type PShapeScaffoldParams } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type FigType = "top" | "front" | "iso" | "combined";
+type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly";
 
 const TYPES: { key: FigType; label: string; Icon: typeof Box; tip: string }[] = [
   { key: "top",      label: "Top - L, W, h_p",   Icon: Grid2x2,  tip: "Top view with L, W and pore spacing h_p" },
   { key: "front",    label: "Front - H, h_l, d", Icon: Rows3,    tip: "Front view with H, layer height h_l and strand diameter d" },
   { key: "iso",      label: "Isometric",         Icon: Box,      tip: "Isometric view with CAD axis triad" },
   { key: "combined", label: "Combined (a, b)",   Icon: Columns2, tip: "Two-panel figure: (a) top + (b) front" },
+  { key: "layer_by_layer", label: "Layer-by-Layer", Icon: Layers, tip: "Three-panel figure: (a) Layer 1, (b) Mid-print, (c) Full" },
+  { key: "assembly", label: "Assembly Sequence", Icon: Scissors, tip: "Three-panel figure: (a) Exploded, (b) Trimmed, (c) Final Stack" },
 ];
 
 const RES = [
@@ -95,7 +98,12 @@ export function FiguresTab() {
 
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
-  const activeViewKey = type === "combined" ? activeCombinedPanel : type;
+  const activeViewKey =
+    type === "combined"
+      ? activeCombinedPanel
+      : type === "layer_by_layer" || type === "assembly"
+      ? "iso"
+      : type;
   const currentAxisConfig = axisConfigs[activeViewKey as "top" | "front" | "iso"];
 
   const updateAxisConfig = (patch: Partial<AxisConfig>) => {
@@ -109,8 +117,9 @@ export function FiguresTab() {
   };
 
   const handlePreset = (preset: "BL" | "TL" | "BR" | "TR") => {
+    const isMulti3 = type === "layer_by_layer" || type === "assembly";
     const isCombined = type === "combined";
-    const panelW = isCombined ? 360 : 720;
+    const panelW = isMulti3 ? 240 : isCombined ? 360 : 720;
     let x = 40;
     let y = 36;
     if (preset === "TL") {
@@ -242,6 +251,8 @@ export function FiguresTab() {
       } else if (type === "combined") {
         const panelAspect = getPaddedAspect(sx, sy);
         figAspect = 2 * panelAspect;
+      } else if (type === "layer_by_layer" || type === "assembly") {
+        figAspect = 3 * 1.385;
       }
     }
 
@@ -300,6 +311,91 @@ export function FiguresTab() {
       return;
     }
 
+    if (type === "layer_by_layer") {
+      const rasterPanelW = r.w / 3;
+      const docPanelW = doc.w / 3;
+
+      const layer1 = 1;
+      const layerMid = Math.max(2, Math.ceil(params.layer_count / 2));
+
+      const a = scene.buildFigureView("iso", rasterPanelW, r.h, { layerCut: layer1 });
+      const b = scene.buildFigureView("iso", rasterPanelW, r.h, { layerCut: layerMid });
+      const c = scene.buildFigureView("iso", rasterPanelW, r.h);
+
+      if (!a || !b || !c) {
+        setFigure(null);
+        return;
+      }
+
+      const sx = docPanelW / rasterPanelW;
+      const sy = doc.h / r.h;
+      const projA = scaleProject(a.project, sx, sy);
+      const projB = scaleProject(b.project, sx, sy, docPanelW);
+      const projC = scaleProject(c.project, sx, sy, docPanelW * 2);
+
+      const images =
+        imagePanel(a.png, 0, 0, docPanelW, doc.h) +
+        imagePanel(b.png, docPanelW, 0, docPanelW, doc.h) +
+        imagePanel(c.png, docPanelW * 2, 0, docPanelW, doc.h);
+
+      let body =
+        panelLabel(labelOffsetX * st.k, labelOffsetY * st.k, "(a)", st, labelPt) +
+        panelLabel(docPanelW + labelOffsetX * st.k, labelOffsetY * st.k, "(b)", st, labelPt) +
+        panelLabel(docPanelW * 2 + labelOffsetX * st.k, labelOffsetY * st.k, "(c)", st, labelPt);
+
+      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt };
+
+      body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      body += annotate("iso", projC, scaleAxes(c.axes), c.bounds, params, docPanelW * 2, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+
+      const activeTitle = customTitle || "";
+      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
+      setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
+      return;
+    }
+
+    if (type === "assembly") {
+      const rasterPanelW = r.w / 3;
+      const docPanelW = doc.w / 3;
+
+      const a = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "exploded" });
+      const b = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "trimmed" });
+      const c = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "final" });
+
+      if (!a || !b || !c) {
+        setFigure(null);
+        return;
+      }
+
+      const sx = docPanelW / rasterPanelW;
+      const sy = doc.h / r.h;
+      const projA = scaleProject(a.project, sx, sy);
+      const projB = scaleProject(b.project, sx, sy, docPanelW);
+      const projC = scaleProject(c.project, sx, sy, docPanelW * 2);
+
+      const images =
+        imagePanel(a.png, 0, 0, docPanelW, doc.h) +
+        imagePanel(b.png, docPanelW, 0, docPanelW, doc.h) +
+        imagePanel(c.png, docPanelW * 2, 0, docPanelW, doc.h);
+
+      let body =
+        panelLabel(labelOffsetX * st.k, labelOffsetY * st.k, "(a)", st, labelPt) +
+        panelLabel(docPanelW + labelOffsetX * st.k, labelOffsetY * st.k, "(b)", st, labelPt) +
+        panelLabel(docPanelW * 2 + labelOffsetX * st.k, labelOffsetY * st.k, "(c)", st, labelPt);
+
+      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt };
+
+      body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      body += annotate("iso", projC, scaleAxes(c.axes), c.bounds, params, docPanelW * 2, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+
+      const activeTitle = customTitle || "";
+      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
+      setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
+      return;
+    }
+
     const fig = scene.buildFigureView(type, r.w, r.h);
     if (!fig) {
       setFigure(null);
@@ -309,15 +405,15 @@ export function FiguresTab() {
     const proj = scaleProject(fig.project, doc.w / r.w, doc.h / r.h);
     const images = imagePanel(fig.png, 0, 0, doc.w, doc.h);
 
-    const activeSt = { ...st, axisFont: axisConfigs[type].fontPt };
-    const body = annotate(type, proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, activeSt, axisConfigs[type].offsetX, axisConfigs[type].offsetY);
+    const activeSt = { ...st, axisFont: axisConfigs[type as "top" | "front" | "iso"].fontPt };
+    const body = annotate(type as "top" | "front" | "iso", proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, activeSt, axisConfigs[type as "top" | "front" | "iso"].offsetX, axisConfigs[type as "top" | "front" | "iso"].offsetY);
 
-    const titles: Record<Exclude<FigType, "combined">, string> = {
+    const titles: Record<Exclude<FigType, "combined" | "layer_by_layer" | "assembly">, string> = {
       top: `${name} - top view`,
       front: `${name} - front view`,
       iso: `${name} - isometric`,
     };
-    const activeTitle = customTitle || titles[type];
+    const activeTitle = customTitle || titles[type as Exclude<FigType, "combined" | "layer_by_layer" | "assembly">];
     const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
     setFigure({ svg, width: r.w, height: r.h, modelPng: fig.png });
   }
@@ -492,7 +588,17 @@ export function FiguresTab() {
         />
         <Slider
           label="Axis X position"
-          value={currentAxisConfig.offsetX} min={20} max={type === "combined" ? 340 : 700} step={1} digits={0}
+          value={currentAxisConfig.offsetX}
+          min={20}
+          max={
+            type === "layer_by_layer" || type === "assembly"
+              ? 220
+              : type === "combined"
+              ? 340
+              : 700
+          }
+          step={1}
+          digits={0}
           onChange={(v) => updateAxisConfig({ offsetX: v })}
         />
         <Slider
@@ -511,13 +617,13 @@ export function FiguresTab() {
             <input
               type="text"
               value={customTitle}
-              placeholder={type === "combined" ? "No title" : "Default title"}
+              placeholder={type === "combined" || type === "layer_by_layer" || type === "assembly" ? "No title" : "Default title"}
               onChange={(e) => setCustomTitle(e.target.value)}
               className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[12px] focus:outline-none focus:border-primary placeholder:text-muted-foreground/50 text-foreground"
             />
           </div>
 
-          {(customTitle || type !== "combined") && (
+          {(customTitle || (type !== "combined" && type !== "layer_by_layer" && type !== "assembly")) && (
             <Slider
               label="Title text size, pt"
               value={titlePt} min={8} max={20} step={0.5} digits={1}
@@ -525,10 +631,10 @@ export function FiguresTab() {
             />
           )}
 
-          {type === "combined" && (
+          {(type === "combined" || type === "layer_by_layer" || type === "assembly") && (
             <>
               <Slider
-                label="Panel label (a, b) size, pt"
+                label="Panel label (a, b, c) size, pt"
                 value={labelPt} min={10} max={22} step={0.5} digits={1}
                 onChange={setLabelPt}
               />
