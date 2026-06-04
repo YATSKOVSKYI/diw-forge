@@ -132,12 +132,12 @@ export function FiguresTab() {
       }
 
       s += dimension(
-        proj([x0 + r, cy, z0]),
-        proj([x0 + r, cy, Math.min(z1, z0 + d)]),
+        proj([x0, cy, z0]),
+        proj([x0, cy, Math.min(z1, z0 + d)]),
         c,
-        symTspan("d"),
+        "⌀" + symTspan("d"),
         st,
-        { gap: 34 * k },
+        { gap: 18 * k },
       );
     }
 
