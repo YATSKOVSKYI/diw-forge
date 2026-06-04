@@ -163,6 +163,7 @@ export function ViewCube({ cubeRef, axisRefs, lineRefs, onSnapTo }: Props) {
           height: S,
           transformStyle: "preserve-3d",
           transformOrigin: "center center",
+          zIndex: 10, // Create stacking context so it stays below labels and lines
         }}
       >
         {FACETS.map((f) => {
@@ -231,7 +232,7 @@ export function ViewCube({ cubeRef, axisRefs, lineRefs, onSnapTo }: Props) {
           width: BOX,
           height: BOX,
           pointerEvents: "none",
-          zIndex: 95, // between cube and billboarded labels
+          zIndex: 20, // Render above the cube
         }}
       >
         <defs>
@@ -246,11 +247,11 @@ export function ViewCube({ cubeRef, axisRefs, lineRefs, onSnapTo }: Props) {
           </marker>
         </defs>
         <line ref={(el) => { lineRefs.current[0] = el; }} stroke="#ef5b5b" strokeWidth="1.5" markerEnd="url(#arr-x)" />
-        <line ref={(el) => { lineRefs.current[1] = el; }} stroke="#ef5b5b" strokeWidth="1.5" strokeDasharray="3,2" />
+        <line ref={(el) => { lineRefs.current[1] = el; }} stroke="#ef5b5b" strokeWidth="1.5" strokeDasharray="3,2" markerEnd="url(#arr-x)" />
         <line ref={(el) => { lineRefs.current[2] = el; }} stroke="#54c06a" strokeWidth="1.5" markerEnd="url(#arr-y)" />
-        <line ref={(el) => { lineRefs.current[3] = el; }} stroke="#54c06a" strokeWidth="1.5" strokeDasharray="3,2" />
+        <line ref={(el) => { lineRefs.current[3] = el; }} stroke="#54c06a" strokeWidth="1.5" strokeDasharray="3,2" markerEnd="url(#arr-y)" />
         <line ref={(el) => { lineRefs.current[4] = el; }} stroke="#5b9bef" strokeWidth="1.5" markerEnd="url(#arr-z)" />
-        <line ref={(el) => { lineRefs.current[5] = el; }} stroke="#5b9bef" strokeWidth="1.5" strokeDasharray="3,2" />
+        <line ref={(el) => { lineRefs.current[5] = el; }} stroke="#5b9bef" strokeWidth="1.5" strokeDasharray="3,2" markerEnd="url(#arr-z)" />
       </svg>
 
       {/* Billboarded axis labels — positioned each frame by ThreeScene */}
@@ -272,7 +273,11 @@ export function ViewCube({ cubeRef, axisRefs, lineRefs, onSnapTo }: Props) {
             alignItems: "center",
             justifyContent: "center",
             borderRadius: "50%",
-            background: a.pos ? a.color : "transparent",
+            background: a.pos
+              ? a.color
+              : light
+              ? "rgba(255, 255, 255, 0.92)"
+              : "rgba(30, 30, 40, 0.92)",
             border: a.pos ? "none" : `1.5px solid ${a.color}`,
             color: a.pos ? "#fff" : a.color,
             fontSize: a.pos ? 11 : 9,

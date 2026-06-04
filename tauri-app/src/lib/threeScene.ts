@@ -86,6 +86,10 @@ export class ThreeScene {
    *  Keeps the model bottom flush with the substrate top surface. */
   private substrateLift = 0;
   private currentTab = "file";
+  private tempHatchColor?: string;
+  private tempHatchStripeColor?: string;
+  private tempHatchSpacing?: number;
+  private tempHatchThickness?: number;
   private stencilCapsGroup: THREE.Group | null = null;
   private activeMaterialColor = "#d7b48c";
   // Substrate surface normal map — cached across setSubstrate calls so the
@@ -1253,7 +1257,12 @@ export class ThreeScene {
   }
 
   /** Create an elegant procedural diagonal hatching texture for technical sliced view. */
-  private createHatchingTexture(colorHex: string): THREE.CanvasTexture {
+  private createHatchingTexture(
+    colorHex: string,
+    stripeColor?: string,
+    spacing = 16,
+    thickness = 3.5
+  ): THREE.CanvasTexture {
     const size = 128;
     const canvas = document.createElement("canvas");
     canvas.width = size;
@@ -1264,21 +1273,25 @@ export class ThreeScene {
     ctx.fillStyle = colorHex;
     ctx.fillRect(0, 0, size, size);
 
-    // Darken the base color to draw rich, premium CAD-style hatching lines
-    const baseColor = new THREE.Color(colorHex);
-    const stripeColor = `#${baseColor.clone().multiplyScalar(0.78).getHexString()}`;
+    if (stripeColor !== "none") {
+      // Darken the base color to draw rich, premium CAD-style hatching lines if stripeColor is not specified
+      let sColor = stripeColor;
+      if (!sColor) {
+        const baseColor = new THREE.Color(colorHex);
+        sColor = `#${baseColor.clone().multiplyScalar(0.78).getHexString()}`;
+      }
 
-    ctx.strokeStyle = stripeColor;
-    ctx.lineWidth = 3.5;
-    ctx.lineCap = "round";
+      ctx.strokeStyle = sColor;
+      ctx.lineWidth = thickness;
+      ctx.lineCap = "round";
 
-    // 45-degree diagonal stripes
-    const spacing = 16;
-    for (let i = -size; i < size * 2; i += spacing) {
-      ctx.beginPath();
-      ctx.moveTo(i, 0);
-      ctx.lineTo(i + size, size);
-      ctx.stroke();
+      // 45-degree diagonal stripes
+      for (let i = -size; i < size * 2; i += spacing) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i + size, size);
+        ctx.stroke();
+      }
     }
 
     const texture = new THREE.CanvasTexture(canvas);
@@ -1373,6 +1386,10 @@ export class ThreeScene {
     options?: {
       layerCut?: number;
       assemblyMode?: "exploded" | "trimmed" | "final";
+      hatchColor?: string;
+      hatchStripeColor?: string;
+      hatchSpacing?: number;
+      hatchThickness?: number;
     },
   ): {
     png: string;
@@ -1403,6 +1420,12 @@ export class ThreeScene {
 
     const tempObjects: THREE.Object3D[] = [];
     const tempMaterials: THREE.Material[] = [];
+    const tempGeometries: THREE.BufferGeometry[] = [];
+
+    this.tempHatchColor = options?.hatchColor;
+    this.tempHatchStripeColor = options?.hatchStripeColor;
+    this.tempHatchSpacing = options?.hatchSpacing;
+    this.tempHatchThickness = options?.hatchThickness;
 
     try {
       if (options?.layerCut !== undefined && s && this.baseBounds) {
@@ -1469,15 +1492,48 @@ export class ThreeScene {
             const baseMat = this.material;
             const baseEdgeMat = this.edgeMaterial;
 
-            const addBorder = (translation: THREE.Vector3, cutPlane: THREE.Plane, otherPlanes: THREE.Plane[]) => {
-              const mat = baseMat.clone();
-              const edgeMat = baseEdgeMat.clone();
+            const length = (this.baseBounds
+              ? (this.baseBounds.max.x - this.baseBounds.min.x)
+              : s.structure_length) + 10;
+            const width = (this.baseBounds
+              ? (this.baseBounds.max.y - this.baseBounds.min.y)
+              : s.structure_width) + 10;
+            const height = (this.baseBounds
+              ? (this.baseBounds.max.z - this.baseBounds.min.z)
+              : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter) + 5;
 
+            const centerX = this.baseBounds
+              ? (this.baseBounds.min.x + this.baseBounds.max.x) / 2
+              : length / 2;
+            const centerY = this.baseBounds
+              ? (this.baseBounds.min.y + this.baseBounds.max.y) / 2
+              : width / 2;
+            const centerZ = this.baseBounds
+              ? (this.baseBounds.min.z + this.baseBounds.max.z) / 2
+              : height / 2;
+
+            const planeGeomY = new THREE.PlaneGeometry(length, height);
+            const planeGeomX = new THREE.PlaneGeometry(width, height);
+            tempGeometries.push(planeGeomY, planeGeomX);
+
+            let baseOrder = 100;
+
+            const baseColor = this.tempHatchColor || this.activeMaterialColor;
+            const stripeColor = this.tempHatchStripeColor;
+            const spacing = this.tempHatchSpacing ?? 16;
+            const thickness = this.tempHatchThickness ?? 3.5;
+
+            const addBorderWithCaps = (
+              translation: THREE.Vector3,
+              cutPlane: THREE.Plane,
+              otherPlanes: THREE.Plane[],
+              geomType: "Y" | "X",
+              shiftedCapCoord: number
+            ) => {
+              const mat = baseMat.clone();
               const planes = [cutPlane, ...otherPlanes];
               mat.clippingPlanes = planes;
-              edgeMat.clippingPlanes = planes;
-
-              tempMaterials.push(mat, edgeMat);
+              tempMaterials.push(mat);
 
               const bm = new THREE.Mesh(this.mesh!.geometry, mat);
               bm.position.copy(translation);
@@ -1487,11 +1543,103 @@ export class ThreeScene {
               tempObjects.push(bm);
 
               if (this.edgeLines && this.edgeLines.visible) {
+                const edgeMat = baseEdgeMat.clone();
+                edgeMat.clippingPlanes = planes;
+                tempMaterials.push(edgeMat);
+
                 const bel = new THREE.LineSegments(this.edgeLines.geometry, edgeMat);
                 bel.position.copy(translation);
                 this.modelGroup.add(bel);
                 tempObjects.push(bel);
               }
+
+              // Stencil passes for caps
+              const matBack = new THREE.MeshBasicMaterial({
+                depthWrite: false,
+                depthTest: false,
+                colorWrite: false,
+                stencilWrite: true,
+                stencilFunc: THREE.AlwaysStencilFunc,
+                stencilFail: THREE.IncrementWrapStencilOp,
+                stencilZFail: THREE.IncrementWrapStencilOp,
+                stencilZPass: THREE.IncrementWrapStencilOp,
+                clippingPlanes: [cutPlane],
+                side: THREE.BackSide,
+              });
+
+              const matFront = new THREE.MeshBasicMaterial({
+                depthWrite: false,
+                depthTest: false,
+                colorWrite: false,
+                stencilWrite: true,
+                stencilFunc: THREE.AlwaysStencilFunc,
+                stencilFail: THREE.DecrementWrapStencilOp,
+                stencilZFail: THREE.DecrementWrapStencilOp,
+                stencilZPass: THREE.DecrementWrapStencilOp,
+                clippingPlanes: [cutPlane],
+                side: THREE.FrontSide,
+              });
+
+              tempMaterials.push(matBack, matFront);
+
+              const stencilMeshBack = new THREE.Mesh(this.mesh!.geometry, matBack);
+              stencilMeshBack.position.copy(translation);
+              stencilMeshBack.renderOrder = baseOrder;
+
+              const stencilMeshFront = new THREE.Mesh(this.mesh!.geometry, matFront);
+              stencilMeshFront.position.copy(translation);
+              stencilMeshFront.renderOrder = baseOrder;
+
+              this.modelGroup.add(stencilMeshBack);
+              this.modelGroup.add(stencilMeshFront);
+              tempObjects.push(stencilMeshBack, stencilMeshFront);
+
+              const hatchTex = this.createHatchingTexture(baseColor, stripeColor, spacing, thickness);
+              const textRepeatX = geomType === "Y" ? length * 0.15 : width * 0.15;
+              const textRepeatY = height * 0.15;
+              hatchTex.repeat.set(textRepeatX, textRepeatY);
+
+              const capMat = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color(baseColor),
+                map: hatchTex,
+                roughness: this.material.roughness,
+                metalness: this.material.metalness,
+                clearcoat: this.material.clearcoat,
+                clearcoatRoughness: this.material.clearcoatRoughness,
+                sheen: this.material.sheen,
+                sheenRoughness: this.material.sheenRoughness,
+                sheenColor: this.material.sheenColor ? this.material.sheenColor.clone() : undefined,
+                envMapIntensity: this.material.envMapIntensity,
+                side: THREE.DoubleSide,
+                clippingPlanes: otherPlanes,
+                stencilWrite: true,
+                stencilFunc: THREE.NotEqualStencilFunc,
+                stencilRef: 0,
+                stencilFail: THREE.ReplaceStencilOp,
+                stencilZFail: THREE.ReplaceStencilOp,
+                stencilZPass: THREE.ReplaceStencilOp,
+                polygonOffset: true,
+                polygonOffsetFactor: -1.0,
+                polygonOffsetUnits: -1.0,
+              });
+              tempMaterials.push(capMat);
+
+              let capMesh: THREE.Mesh;
+              if (geomType === "Y") {
+                capMesh = new THREE.Mesh(planeGeomY, capMat);
+                capMesh.rotation.x = Math.PI / 2;
+                capMesh.position.set(centerX, shiftedCapCoord, centerZ);
+              } else {
+                capMesh = new THREE.Mesh(planeGeomX, capMat);
+                capMesh.rotation.y = Math.PI / 2;
+                capMesh.position.set(shiftedCapCoord, centerY, centerZ);
+              }
+
+              capMesh.renderOrder = baseOrder + 1;
+              this.modelGroup.add(capMesh);
+              tempObjects.push(capMesh);
+
+              baseOrder += 2;
             };
 
             const corePlanesMap: Record<string, THREE.Plane> = {};
@@ -1522,7 +1670,7 @@ export class ThreeScene {
               const others: THREE.Plane[] = [];
               if (hasFrontX) others.push(corePlanesMap.front);
               if (hasBackX) others.push(corePlanesMap.back);
-              addBorder(new THREE.Vector3(0, -d, 0), pCut, others);
+              addBorderWithCaps(new THREE.Vector3(0, -d, 0), pCut, others, "Y", yMin - d);
             }
 
             if (hasRightY) {
@@ -1531,7 +1679,7 @@ export class ThreeScene {
               const others: THREE.Plane[] = [];
               if (hasFrontX) others.push(corePlanesMap.front);
               if (hasBackX) others.push(corePlanesMap.back);
-              addBorder(new THREE.Vector3(0, d, 0), pCut, others);
+              addBorderWithCaps(new THREE.Vector3(0, d, 0), pCut, others, "Y", yMax + d);
             }
 
             if (hasFrontX) {
@@ -1540,7 +1688,7 @@ export class ThreeScene {
               const others: THREE.Plane[] = [];
               if (hasLeftY) others.push(corePlanesMap.left);
               if (hasRightY) others.push(corePlanesMap.right);
-              addBorder(new THREE.Vector3(-d, 0, 0), pCut, others);
+              addBorderWithCaps(new THREE.Vector3(-d, 0, 0), pCut, others, "X", xMin - d);
             }
 
             if (hasBackX) {
@@ -1549,7 +1697,7 @@ export class ThreeScene {
               const others: THREE.Plane[] = [];
               if (hasLeftY) others.push(corePlanesMap.left);
               if (hasRightY) others.push(corePlanesMap.right);
-              addBorder(new THREE.Vector3(d, 0, 0), pCut, others);
+              addBorderWithCaps(new THREE.Vector3(d, 0, 0), pCut, others, "X", xMax + d);
             }
           }
         } else if (options.assemblyMode === "trimmed") {
@@ -1654,6 +1802,11 @@ export class ThreeScene {
         },
       };
     } finally {
+      this.tempHatchColor = undefined;
+      this.tempHatchStripeColor = undefined;
+      this.tempHatchSpacing = undefined;
+      this.tempHatchThickness = undefined;
+
       // Clean up temporary exploded border meshes
       for (const obj of tempObjects) {
         this.modelGroup.remove(obj);
@@ -1661,6 +1814,10 @@ export class ThreeScene {
       // Dispose temporary cloned materials
       for (const mat of tempMaterials) {
         mat.dispose();
+      }
+      // Dispose temporary geometries
+      for (const geom of tempGeometries) {
+        geom.dispose();
       }
 
       // Restore original scaffold parameters
@@ -2139,10 +2296,10 @@ export class ThreeScene {
     }
 
     const s = this.currentScaffold;
-    const isFem = this.currentTab === "fem";
+    const isFemOrFigures = this.currentTab === "fem" || this.currentTab === "figures";
     
-    // Stencil caps are ONLY active when in the FEM tab, trim is enabled, and we have a valid mesh
-    if (!s || !s.trim_enabled || !isFem || !this.mesh || !this.mesh.geometry) {
+    // Stencil caps are active when in the FEM/Figures tab, trim is enabled, and we have a valid mesh
+    if (!s || !s.trim_enabled || !isFemOrFigures || !this.mesh || !this.mesh.geometry) {
       return;
     }
 
@@ -2265,13 +2422,18 @@ export class ThreeScene {
 
       // Create physical material matching the filament settings
       // Generate a premium diagonal hatching texture matching the current color and scale it
-      const hatchTex = this.createHatchingTexture(this.activeMaterialColor);
+      const baseColor = this.tempHatchColor || this.activeMaterialColor;
+      const stripeColor = this.tempHatchStripeColor;
+      const spacing = this.tempHatchSpacing ?? 16;
+      const thickness = this.tempHatchThickness ?? 3.5;
+
+      const hatchTex = this.createHatchingTexture(baseColor, stripeColor, spacing, thickness);
       const textRepeatX = ap.geomType === 'Y' ? length * 0.15 : width * 0.15;
       const textRepeatY = height * 0.15;
       hatchTex.repeat.set(textRepeatX, textRepeatY);
 
       const capMat = new THREE.MeshPhysicalMaterial({
-        color:              new THREE.Color(this.activeMaterialColor),
+        color:              new THREE.Color(baseColor),
         map:                hatchTex,
         roughness:          this.material.roughness,
         metalness:          this.material.metalness,
