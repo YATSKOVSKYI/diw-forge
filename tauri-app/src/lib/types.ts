@@ -110,6 +110,39 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   fuse_layers:             false,
 };
 
+// ── Project / multi-structure model ─────────────────────────────────────────
+
+/**
+ * A single named scaffold structure inside a project.
+ *
+ * `scaffold` is the full parameter set, `parsed` is the (runtime-only) generated
+ * geometry cache, and `thumbnail` is a small JPEG data-URL preview captured from
+ * the viewport.  `parsed` is intentionally **not** persisted to disk — it is
+ * regenerated deterministically from `scaffold`, keeping project files tiny.
+ */
+export interface Structure {
+  id:           string;
+  name:         string;
+  scaffold:     PShapeScaffoldParams;
+  tubeDiameter: number;
+  parsed:       ParseResult | null; // runtime cache, never serialised
+  thumbnail:    string | null;      // data-URL (small), serialised
+  createdAt:    number;
+}
+
+/** A structure as written to a `.scaffoldproj` file (no runtime `parsed`). */
+export type PersistedStructure = Omit<Structure, "parsed">;
+
+/** Versioned on-disk project format. */
+export interface ProjectFileV1 {
+  version:    1;
+  app:        "gcode-studio";
+  activeId:   string;
+  structures: PersistedStructure[];
+}
+
+export const PROJECT_FILE_EXT = "scaffoldproj";
+
 export interface OrientationLayout {
   u_length:      number;
   u_count:       number;
@@ -188,7 +221,7 @@ export const SECTION_COLOR: Record<SectionType, string> = {
 
 export type Tab =
   | "file" | "material" | "render" | "model" | "layers"
-  | "export" | "scaffold" | "substrate" | "simulate" | "fem";
+  | "export" | "scaffold" | "substrate" | "simulate" | "fem" | "project" | "figures";
 
 /** A saved material configuration — either a built-in preset or a user creation. */
 export interface MaterialPreset {
@@ -350,6 +383,8 @@ export interface RenderState {
   shadow_strength: number;
   shadow_softness: number;
   studio_floor: boolean;
+  /** Reference grid spacing in mm (distance between grid lines on the Z=0 bed). */
+  grid_spacing: number;
 }
 
 export const DEFAULT_RENDER: RenderState = {
@@ -366,7 +401,8 @@ export const DEFAULT_RENDER: RenderState = {
   shadow_quality: "high",
   shadow_strength: 0.72,
   shadow_softness: 0.55,
-  studio_floor: true,
+  studio_floor: false,   // removed — the substrate plate is the print bed now
+  grid_spacing: 10,
 };
 
 export interface RenderStats {

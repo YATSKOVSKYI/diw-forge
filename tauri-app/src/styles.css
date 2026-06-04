@@ -126,4 +126,15 @@
     border-right: 1px solid var(--gp-border);
     box-shadow: 4px 0 36px var(--gp-shadow);
   }
+
+  /* Slim horizontal scrollbar — used by the structure strip */
+  .thin-scroll::-webkit-scrollbar { height: 6px; }
+  .thin-scroll::-webkit-scrollbar-track { background: transparent; }
+  .thin-scroll::-webkit-scrollbar-thumb {
+    background: hsl(var(--muted-foreground) / 0.25);
+    border-radius: 3px;
+  }
+  .thin-scroll::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--muted-foreground) / 0.4);
+  }
 }

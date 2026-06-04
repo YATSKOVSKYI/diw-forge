@@ -2,9 +2,11 @@ import { useEffect } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TopBar }      from "@/components/TopBar";
+import { StructureBar } from "@/components/StructureBar";
 import { ActivityBar } from "@/components/ActivityBar";
 import { Inspector }   from "@/components/Inspector";
 import { Viewport }    from "@/components/Viewport";
+import { ProjectView, ProjectEmpty } from "@/components/ProjectView";
 import { StatusBar }   from "@/components/StatusBar";
 import { useApp } from "@/store";
 import { type ParseResult } from "@/lib/types";
@@ -23,6 +25,8 @@ import { type ParseResult } from "@/lib/types";
 export default function App() {
   const setLoaded = useApp((s) => s.setLoaded);
   const setTab    = useApp((s) => s.setTab);
+  const tab       = useApp((s) => s.tab);
+  const structureCount = useApp((s) => s.structures.length);
 
   // ── Drag-and-drop a .gcode file onto the window to open it ────────────────
   useEffect(() => {
@@ -50,6 +54,7 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden text-foreground">
       <TopBar />
+      <StructureBar />
 
       {/*
        * Viewport fills the full area absolutely so the Three.js canvas extends
@@ -58,6 +63,11 @@ export default function App() {
        */}
       <div className="flex-1 min-h-0 relative">
         <Viewport />
+
+        {/* Project view — full-area parameter tables, overlaid above the canvas
+            but below the floating panels so the ActivityBar/Inspector stay usable. */}
+        {tab === "project" && (structureCount > 0 ? <ProjectView /> : <ProjectEmpty />)}
+
         {/* Panels float over the canvas — backdrop-filter blurs the 3D scene */}
         <div className="absolute inset-y-0 left-0 flex z-20 pointer-events-auto">
           <ActivityBar />

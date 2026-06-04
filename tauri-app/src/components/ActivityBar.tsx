@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import {
   FileText, Palette, SunMedium, Boxes, Layers3, Upload,
-  Wrench, GlassWater, PlayCircle, Sun, Moon, Cpu,
+  Wrench, GlassWater, PlayCircle, Sun, Moon, Cpu, Table2, Images,
 } from "lucide-react";
 import { type Tab } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -16,12 +16,14 @@ interface TabDef {
 
 const TABS: TabDef[] = [
   { key: "file",      label: "File",      Icon: FileText,    tip: "Open file · stats" },
+  { key: "project",   label: "Project",   Icon: Table2,      tip: "All structures · parameter tables · copy" },
   { key: "material",  label: "Material",  Icon: Palette,     tip: "Material editor · presets" },
   { key: "render",    label: "Render",    Icon: SunMedium,   tip: "Environment · shadows · tube mesh · display" },
   { key: "model",     label: "Model",     Icon: Boxes,       tip: "Orient and place the loaded model" },
   { key: "layers",    label: "Layers",    Icon: Layers3,     tip: "Range · section filters" },
   { key: "export",    label: "Export",    Icon: Upload,      tip: "STL · OBJ · STEP · B-Rep" },
   { key: "scaffold",  label: "Build",     Icon: Wrench,      tip: "Scaffold generator" },
+  { key: "figures",   label: "Figures",   Icon: Images,      tip: "Publication figures · dimensioned views · vector SVG export" },
   { key: "substrate", label: "Substrate", Icon: GlassWater,  tip: "Glass print plate" },
   { key: "simulate",  label: "Simulate",  Icon: PlayCircle,  tip: "DIW print simulation" },
   { key: "fem",       label: "FEM",       Icon: Cpu,         tip: "FEM simulation preparation" },

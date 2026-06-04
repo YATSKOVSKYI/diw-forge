@@ -55,6 +55,10 @@ pub fn run() {
             commands::export_gcode,
             commands::export_scaffold_gcode,
             commands::get_trim_diagnostics,
+            commands::save_project,
+            commands::open_project,
+            commands::save_text_file,
+            commands::save_binary_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running G-code Studio");

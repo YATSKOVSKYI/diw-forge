@@ -5,7 +5,7 @@ import { FileText, Loader2, Move3d } from "lucide-react";
 import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
 import { SimBar } from "@/components/SimBar";
-import { OrientationGizmo } from "@/components/OrientationGizmo";
+import { ViewCube } from "@/components/ViewCube";
 // draggingMaterial is managed by MaterialCard pointer events — no import needed here
 import {
   sectionVisibilityMask, type MeshData,
@@ -31,7 +31,8 @@ const PANEL_W = 60 + 320; // 380 px
 export function Viewport() {
   const canvasRef  = useRef<HTMLCanvasElement>(null);
   const localScene = useRef<ThreeScene | null>(null);
-  const gizmoRefs  = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
+  const cubeRef    = useRef<HTMLDivElement | null>(null);
+  const axisRefs   = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
 
   // ── Local state: mesh build progress (two transitions per build, no RAF cost)
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
@@ -79,13 +80,22 @@ export function Viewport() {
   // file or first-ever load should auto-fit).
   const fittedFileName = useRef<string | null>(null);
 
+  // Mesh cache — keyed by a signature of every input that affects the built
+  // mesh.  Lets switching back to an unchanged structure reuse its mesh with no
+  // IPC rebuild (instant).  `parsedIds` assigns a stable id to each parsed
+  // object so the signature changes exactly when geometry is re-generated.
+  const meshCache = useRef(new Map<string, MeshData>());
+  const parsedIds = useRef(new WeakMap<object, number>());
+  const parsedSeq = useRef(0);
+
   // ── Mount / unmount Three.js once ─────────────────────────────────────────
   useEffect(() => {
     if (!canvasRef.current) return;
     const scene = new ThreeScene(theme);
     scene.setStatsCallback(setStats);
-    scene.setGizmoRefs(gizmoRefs.current);
     scene.attach(canvasRef.current);
+    scene.setViewCubeEl(cubeRef.current);
+    scene.setCubeAxisEls(axisRefs.current);
     localScene.current = scene;
     sceneRef.set(scene);
     return () => {
@@ -99,6 +109,7 @@ export function Viewport() {
   // ── Push deltas into the scene (no re-render cost) ────────────────────────
   useEffect(() => { localScene.current?.setMaterial(material);  }, [material]);
   useEffect(() => { localScene.current?.setRender(render);      }, [render]);
+  useEffect(() => { localScene.current?.setGridSpacing(render.grid_spacing); }, [render.grid_spacing]);
   useEffect(() => { localScene.current?.setTransform(transform);}, [transform]);
   useEffect(() => { localScene.current?.setShowGrid(showGrid);  }, [showGrid]);
   useEffect(() => { localScene.current?.setSubstrate(substrate);}, [substrate]);
@@ -134,13 +145,55 @@ export function Viewport() {
       return;
     }
 
+    // ── Mesh cache key ────────────────────────────────────────────────────────
+    // Every input that changes the built mesh contributes to the signature.
+    // `parsedId` is a stable per-object id: a structure keeps the SAME parsed
+    // object until it is re-generated (which produces a new object), so the
+    // signature only changes when the geometry or a display parameter actually
+    // changes.  Switching back to an unchanged structure → identical signature
+    // → instant cache hit (no IPC, no overlay, no rebuild).
+    let parsedId = parsedIds.current.get(parsed as object);
+    if (parsedId === undefined) {
+      parsedId = ++parsedSeq.current;
+      parsedIds.current.set(parsed as object, parsedId);
+    }
+    const sig = JSON.stringify({
+      parsedId,
+      brep: brepPrev,
+      d: tube.diameter, s: tube.sides, m: tube.miter_limit,
+      showTravel,
+      sec: sectionVisibilityMask(secVis),
+      layerMin, layerMax,
+      trimActive, activeOffset, activeSide,
+      activeWidth, activeLength, activeArcRadius, activeFuse,
+    });
+
+    const applyMesh = (data: MeshData) => {
+      localScene.current?.setMesh(data);
+      if (fittedFileName.current !== fileName) {
+        localScene.current?.fitToBounds();
+        fittedFileName.current = fileName;
+      }
+    };
+
+    // Cache hit → apply synchronously. Instant switch, no spinner.
+    const cached = meshCache.current.get(sig);
+    if (cached) {
+      setBuildMsg(null);
+      applyMesh(cached);
+      return;
+    }
+
     let cancelled = false;
+    let overlayTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(async () => {
       if (cancelled) return;
 
-      // Show overlay only once the IPC call actually starts
       const cmd = brepPrev ? "build_brep_preview" : "build_mesh";
-      setBuildMsg(brepPrev ? "Building B-Rep preview…" : "Building mesh…");
+      // Only surface the overlay if the build is genuinely slow.
+      overlayTimer = setTimeout(() => {
+        if (!cancelled) setBuildMsg(brepPrev ? "Building B-Rep preview…" : "Building mesh…");
+      }, 300);
 
       try {
         const ipcArgs = {
@@ -158,26 +211,22 @@ export function Viewport() {
           linePathRadius:   activeArcRadius,
           fuseLayers:       activeFuse,
         };
-        // ── Trim diagnostics — remove after confirming trim works ──────────
-        console.log(`[viewport] ${cmd} →`, {
-          trimEnabled: ipcArgs.trimEnabled,
-          trimOffset:  ipcArgs.trimOffset,
-          trimSide:    ipcArgs.trimSide,
-          structureWidth: ipcArgs.structureWidth,
-          linePathRadius: ipcArgs.linePathRadius,
-        });
         const data = await invoke<MeshData>(cmd, ipcArgs);
-        console.log(`[viewport] ${cmd} ← vertex_count=${data.vertex_count}  index_count=${data.index_count}  clean_y=[${data.clean_y_bounds}]`);
+        if (overlayTimer) clearTimeout(overlayTimer);
         if (!cancelled) {
-          setBuildMsg(null);
-          localScene.current?.setMesh(data);
-          if (fittedFileName.current !== fileName) {
-            localScene.current?.fitToBounds();
-            fittedFileName.current = fileName;
+          // Store in the cache (cap the size so memory stays bounded).
+          const cache = meshCache.current;
+          cache.set(sig, data);
+          if (cache.size > 16) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) cache.delete(oldest);
           }
+          setBuildMsg(null);
+          applyMesh(data);
         }
       } catch (e) {
         console.error("mesh build failed:", e);
+        if (overlayTimer) clearTimeout(overlayTimer);
         if (!cancelled) setBuildMsg(null);
       }
     }, 120);
@@ -185,6 +234,7 @@ export function Viewport() {
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      if (overlayTimer) clearTimeout(overlayTimer);
       setBuildMsg(null);
     };
   }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, trimActive, activeOffset, activeSide, activeWidth, activeLength, activeArcRadius, activeFuse]);
@@ -465,10 +515,11 @@ export function Viewport() {
         )}
       </AnimatePresence>
 
-      {/* ── Orientation gizmo (position handled in OrientationGizmo.tsx) ─── */}
-      <OrientationGizmo
-        refsRef={gizmoRefs}
-        onSnapTo={(id) => localScene.current?.snapToAxis(id)}
+      {/* ── CAD ViewCube — camera-locked orientation widget (top-right) ──── */}
+      <ViewCube
+        cubeRef={cubeRef}
+        axisRefs={axisRefs}
+        onSnapTo={(dir) => localScene.current?.snapToDirection(dir)}
       />
 
       {/* ── Simulation playback bar ───────────────────────────────────────── */}
