@@ -2,8 +2,8 @@
 //
 // File I/O goes through the Rust `save_project` / `open_project` commands
 // (see src-tauri/src/commands.rs) so the frontend needs no broad fs scope.
-// The user picks the path with the dialog plugin; we serialise the Zustand
-// project snapshot to JSON and hand the path + contents to Rust.
+// The user picks paths with the dialog plugin. Plain saves reuse the known
+// project path; Save As always asks for a new path.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save, open } from "@tauri-apps/plugin-dialog";
@@ -17,8 +17,29 @@ export interface ProjectIoResult {
   error?: string;
 }
 
+async function writeProject(path: string, project: ProjectFileV1): Promise<ProjectIoResult> {
+  try {
+    const contents = JSON.stringify(project, null, 2);
+    await invoke("save_project", { path, contents });
+    return { path };
+  } catch (e) {
+    return { path: null, error: String(e) };
+  }
+}
+
+/** Serialise and write a project to a known path. */
+export async function saveProjectToPath(
+  path: string,
+  project: ProjectFileV1,
+): Promise<ProjectIoResult> {
+  if (!isTauri()) {
+    return { path: null, error: "Saving requires the desktop app." };
+  }
+  return writeProject(path, project);
+}
+
 /** Serialise and write a project. Prompts for a path with the save dialog. */
-export async function saveProjectToDisk(
+export async function saveProjectAsToDisk(
   project: ProjectFileV1,
   suggestedName = "untitled",
 ): Promise<ProjectIoResult> {
@@ -31,9 +52,7 @@ export async function saveProjectToDisk(
       filters: FILTERS,
     });
     if (!path) return { path: null };
-    const contents = JSON.stringify(project, null, 2);
-    await invoke("save_project", { path, contents });
-    return { path };
+    return writeProject(path, project);
   } catch (e) {
     return { path: null, error: String(e) };
   }

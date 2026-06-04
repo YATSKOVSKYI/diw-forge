@@ -107,7 +107,24 @@ export function Viewport() {
   }, []);
 
   // ── Push deltas into the scene (no re-render cost) ────────────────────────
-  useEffect(() => { localScene.current?.setMaterial(material);  }, [material]);
+  useEffect(() => {
+    const scene = localScene.current;
+    if (!scene) return;
+    let cancelled = false;
+    if (material.texture === "custom" && material.custom_texture_data_url) {
+      scene.loadCustomTexture(material.custom_texture_data_url)
+        .then(() => {
+          if (!cancelled) scene.setMaterial(material);
+        })
+        .catch((e) => {
+          console.error("custom material texture load failed:", e);
+          if (!cancelled) scene.setMaterial({ ...material, texture: "none" });
+        });
+      return () => { cancelled = true; };
+    }
+    scene.setMaterial(material);
+    return undefined;
+  }, [material]);
   useEffect(() => { localScene.current?.setRender(render);      }, [render]);
   useEffect(() => { localScene.current?.setGridSpacing(render.grid_spacing); }, [render.grid_spacing]);
   useEffect(() => { localScene.current?.setTransform(transform);}, [transform]);

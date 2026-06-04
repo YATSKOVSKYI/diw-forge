@@ -14,7 +14,7 @@
  *   matches an existing user preset.
  */
 
-import { useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { ImagePlus, Save, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -97,6 +97,10 @@ export function MaterialTab() {
   const [showSave,           setShowSave]           = useState(false);
   const [activeUserPresetId, setActiveUserPresetId] = useState<string | null>(null);
 
+  useEffect(() => {
+    setMatTexName(mat.texture === "custom" ? (mat.custom_texture_name ?? "custom height map") : null);
+  }, [mat.texture, mat.custom_texture_name]);
+
   // Built-in active: match by preset name
   const activeBuiltInId = BUILT_IN.find(
     (p) => p.material.preset === mat.preset
@@ -117,7 +121,12 @@ export function MaterialTab() {
         await sceneRef.get()?.loadCustomTexture(dataUrl);
         materialBallRenderer.setCustomTexture(dataUrl, bumpCustomTexVersion);
         setMatTexName(file.name);
-        setMaterial({ texture: "custom" });
+        setMaterial({
+          texture: "custom",
+          custom_texture_data_url: dataUrl,
+          custom_texture_name: file.name,
+          preset: "custom",
+        });
       } catch (e) {
         console.error("Height map load failed:", e);
       }
