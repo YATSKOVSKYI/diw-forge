@@ -108,18 +108,32 @@ export function dimension(
     const labelPad = Math.max(7, fs * 0.55);
     const aOut: Pt = { x: a2.x - lAx * out, y: a2.y - lAy * out };
     const bOut: Pt = { x: b2.x + lAx * out, y: b2.y + lAy * out };
-    const labelOffset = Math.max(fs * 1.25, arrowSz * 2.3) + labelPad;
-    const label: Pt = { x: mid.x + nx * labelOffset, y: mid.y + ny * labelOffset };
-    const leaderEnd: Pt = Math.abs(nx) > Math.abs(ny)
-      ? { x: label.x - nx * (textW / 2 + labelPad), y: label.y }
-      : { x: label.x, y: label.y - ny * (fs * 0.55 + labelPad * 0.5) };
-    const callout = seg(mid, leaderEnd);
-    const text =
-      `<text x="${f(label.x)}" y="${f(label.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
+
+    const isVertical = Math.abs(lAy) > Math.abs(lAx);
+    let text = "";
+    let callout = "";
+
+    if (isVertical) {
+      const isA2Upper = a2.y < b2.y;
+      const pTop = isA2Upper ? a2 : b2;
+      const uTopY = isA2Upper ? -lAy : lAy;
+      const labelX = pTop.x + nx * (textW / 2 + labelPad);
+      const labelY = pTop.y + uTopY * 4 * k;
+      text = `<text x="${f(labelX)}" y="${f(labelY)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
+    } else {
+      const labelOffset = Math.max(fs * 1.25, arrowSz * 2.3) + labelPad;
+      const label: Pt = { x: mid.x + nx * labelOffset, y: mid.y + ny * labelOffset };
+      const leaderEnd: Pt = Math.abs(nx) > Math.abs(ny)
+        ? { x: label.x - nx * (textW / 2 + labelPad), y: label.y }
+        : { x: label.x, y: label.y - ny * (fs * 0.55 + labelPad * 0.5) };
+      callout = seg(mid, leaderEnd);
+      text = `<text x="${f(label.x)}" y="${f(label.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
+    }
+
     return `<g>${ext(pa, a2)}${ext(pb, b2)}${seg(aOut, a2)}${seg(b2, bOut)}${arrow(a2, -lAx, -lAy)}${arrow(b2, lAx, lAy)}${callout}${text}</g>`;
   }
 
-  const half = Math.min(textW * 0.62 + 3, len * 0.4);
+  const half = Math.min(textW * 0.5 + fs * 0.4, len * 0.4);
   const p1: Pt = { x: mid.x - lAx * half, y: mid.y - lAy * half };
   const p2: Pt = { x: mid.x + lAx * half, y: mid.y + lAy * half };
   const text =
@@ -152,6 +166,11 @@ export function axisTriad(
   const fs = Math.max(8, st.font * 0.85);
   const size = 34;
 
+  const hasNormalAxis = Object.values(dirs).some((d) => {
+    const screenLen = Math.hypot(d.x, d.y);
+    return screenLen < 0.18 || Math.abs(d.depth) > 0.86;
+  });
+
   const axis = (d: AxisDir, label: string) => {
     const screenLen = Math.hypot(d.x, d.y);
     if (screenLen < 0.18 || Math.abs(d.depth) > 0.86) {
@@ -174,17 +193,22 @@ export function axisTriad(
     const hy = ey - d.y * ah + py * aw;
     const hx2 = ex - d.x * ah - px * aw;
     const hy2 = ey - d.y * ah - py * aw;
+
+    let sx = anchor.x;
+    let sy = anchor.y;
+    if (hasNormalAxis && screenLen > 0.01) {
+      const r = 5.1;
+      sx += (d.x / screenLen) * r;
+      sy += (d.y / screenLen) * r;
+    }
+
     return (
-      `<line x1="${f(anchor.x)}" y1="${f(anchor.y)}" x2="${f(ex)}" y2="${f(ey)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>` +
+      `<line x1="${f(sx)}" y1="${f(sy)}" x2="${f(ex)}" y2="${f(ey)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>` +
       `<polygon points="${f(ex)},${f(ey)} ${f(hx)},${f(hy)} ${f(hx2)},${f(hy2)}" fill="${COLOR}"/>` +
       `<text x="${f(ex + d.x * 9)}" y="${f(ey + d.y * 9 + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-style="italic" font-family="${SERIF}" text-anchor="middle">${label}</text>`
     );
   };
 
-  const hasNormalAxis = Object.values(dirs).some((d) => {
-    const screenLen = Math.hypot(d.x, d.y);
-    return screenLen < 0.18 || Math.abs(d.depth) > 0.86;
-  });
   const origin = hasNormalAxis
     ? ""
     : `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="1.8" fill="${COLOR}"/>`;
