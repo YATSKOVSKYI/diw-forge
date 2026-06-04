@@ -170,8 +170,8 @@ export function Viewport() {
     if (!localScene.current) return;
     const modifiedScaffold = {
       ...scaffold,
-      trim_enabled: false,
-      trim_applied: false,
+      trim_enabled: tab === "fem" && scaffold.trim_enabled,
+      trim_applied: tab === "fem" && scaffold.trim_enabled && scaffold.trim_applied,
       fuse_layers: false,
       electrodes_enabled: tab === "fem" && scaffold.electrodes_enabled,
     };
@@ -179,7 +179,7 @@ export function Viewport() {
   }, [scaffold, tab]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
-  const trimActive      = false;
+  const trimActive      = tab === "fem" && scaffold.trim_enabled && scaffold.trim_applied;
   const activeOffset    = trimActive ? (scaffold.applied_trim_offset ?? scaffold.trim_offset) : 0;
   const activeSide      = trimActive ? scaffold.trim_side         : "";
   const isScaffold      = fileName?.startsWith("Scaffold") ?? false;
