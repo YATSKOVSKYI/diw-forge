@@ -123,15 +123,36 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
 export interface Structure {
   id:           string;
   name:         string;
+  fileName:     string | null;
   scaffold:     PShapeScaffoldParams;
+  material:     MaterialState;
   tubeDiameter: number;
-  parsed:       ParseResult | null; // runtime cache, never serialised
+  parsed:       ParseResult | null;
   thumbnail:    string | null;      // data-URL (small), serialised
   createdAt:    number;
 }
 
-/** A structure as written to a `.scaffoldproj` file (no runtime `parsed`). */
-export type PersistedStructure = Omit<Structure, "parsed">;
+/** A structure as written to a `.scaffoldproj` file, including warm caches. */
+export type PersistedStructure = Structure;
+
+export interface ProjectSettingsV1 {
+  projectName: string;
+  material: MaterialState;
+  tube: TubeState;
+  render: RenderState;
+  transform: TransformState;
+  substrate: SubstrateState;
+  tab: Tab;
+  theme: Theme;
+  showGrid: boolean;
+  showTravel: boolean;
+  brepPreview: boolean;
+  layerMin: number;
+  layerMax: number;
+  sectionVisible: Record<SectionType, boolean>;
+  userPresets: MaterialPreset[];
+  figure: FigureResult | null;
+}
 
 /** Versioned on-disk project format. */
 export interface ProjectFileV1 {
@@ -139,6 +160,7 @@ export interface ProjectFileV1 {
   app:        "gcode-studio";
   activeId:   string;
   structures: PersistedStructure[];
+  settings?:  ProjectSettingsV1;
 }
 
 export const PROJECT_FILE_EXT = "scaffoldproj";
@@ -359,6 +381,10 @@ export interface MaterialState {
   texture_invert:   boolean;
   /** Rotate the texture pattern 0–360 degrees (in-place, no canvas re-bake). */
   texture_rotation: number;
+  /** Persisted source image for a custom height-map texture. */
+  custom_texture_data_url?: string;
+  /** Display name for the custom height-map source. */
+  custom_texture_name?: string;
 }
 
 export const DEFAULT_MATERIAL: MaterialState = {

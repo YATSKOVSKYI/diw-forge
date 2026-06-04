@@ -26,11 +26,21 @@ export function MaterialBall({ material, size = 56, className, customTexVersion 
   const rafRef = useRef<number>(0);
 
   useEffect(() => {
+    let cancelled = false;
     cancelAnimationFrame(rafRef.current);
     rafRef.current = requestAnimationFrame(() => {
-      setDataUrl(materialBallRenderer.render(material));
+      if (material.texture === "custom" && material.custom_texture_data_url) {
+        materialBallRenderer.setCustomTexture(material.custom_texture_data_url, () => {
+          if (!cancelled) setDataUrl(materialBallRenderer.render(material));
+        });
+        return;
+      }
+      if (!cancelled) setDataUrl(materialBallRenderer.render(material));
     });
-    return () => cancelAnimationFrame(rafRef.current);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafRef.current);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     material.override_color,
@@ -46,6 +56,8 @@ export function MaterialBall({ material, size = 56, className, customTexVersion 
     material.texture_scale,
     material.texture_strength,
     material.texture_invert,
+    material.texture_rotation,
+    material.custom_texture_data_url,
     customTexVersion,
   ]);
 

@@ -27,15 +27,22 @@ function scaffoldTag(p: PShapeScaffoldParams): string {
   return `Scaffold ${p.structure_length}×${p.structure_width} mm`;
 }
 
+function cloneMaterial(m: MaterialState = DEFAULT_MATERIAL): MaterialState {
+  return { ...m };
+}
+
 function makeStructure(
   name: string,
   scaffold: PShapeScaffoldParams = SCAFFOLD_DEFAULTS,
   tubeDiameter = DEFAULT_TUBE.diameter,
+  material: MaterialState = DEFAULT_MATERIAL,
 ): Structure {
   return {
     id: genId(),
     name,
+    fileName: null,
     scaffold,
+    material: cloneMaterial(material),
     tubeDiameter,
     parsed: null,
     thumbnail: null,
@@ -108,7 +115,12 @@ interface AppState {
 
   // ── Project: multiple named structures ──────────────────────────────────────
   projectName: string;
+  projectPath: string | null;
+  projectDirty: boolean;
+  autosaveEnabled: boolean;
   setProjectName: (n: string) => void;
+  setAutosaveEnabled: (v: boolean) => void;
+  markProjectSaved: (path: string | null, name?: string) => void;
   structures: Structure[];
   activeId:   string;
   addStructure:       () => void;
@@ -174,14 +186,14 @@ export const useApp = create<AppState>((set, get) => ({
     transform: DEFAULT_TRANSFORM,
     structures: s.structures.map((st) =>
       st.id === s.activeId
-        ? { ...st, parsed, tubeDiameter: s.scaffold.filament_diameter, thumbnail: null }
+        ? { ...st, fileName, parsed, tubeDiameter: s.scaffold.filament_diameter, thumbnail: null }
         : st,
     ),
   })),
   clearLoaded: () => set((s) => ({
     fileName: null, parsed: null, layerMin: 0, layerMax: 0,
     structures: s.structures.map((st) =>
-      st.id === s.activeId ? { ...st, parsed: null } : st,
+      st.id === s.activeId ? { ...st, fileName: null, parsed: null } : st,
     ),
   })),
 
@@ -192,8 +204,20 @@ export const useApp = create<AppState>((set, get) => ({
   setShowTravel:  (v) => set({ showTravel:  v }),
   setBrepPreview: (v) => set({ brepPreview: v }),
 
-  material: DEFAULT_MATERIAL,
-  setMaterial: (m) => set((s) => ({ material: { ...s.material, ...m } })),
+  material: cloneMaterial(_initialStructure.material),
+  setMaterial: (m) => set((s) => {
+    const material = { ...s.material, ...m };
+    if (material.texture !== "custom") {
+      delete material.custom_texture_data_url;
+      delete material.custom_texture_name;
+    }
+    return {
+      material,
+      structures: s.structures.map((st) =>
+        st.id === s.activeId ? { ...st, material: cloneMaterial(material), thumbnail: null } : st,
+      ),
+    };
+  }),
 
   render: DEFAULT_RENDER,
   renderStats: DEFAULT_RENDER_STATS,
@@ -266,11 +290,13 @@ export const useApp = create<AppState>((set, get) => ({
       `Structure ${s.structures.length + 1}`,
       { ...(base?.scaffold ?? SCAFFOLD_DEFAULTS) },
       base?.tubeDiameter ?? DEFAULT_TUBE.diameter,
+      cloneMaterial(base?.material ?? s.material),
     );
     return {
       structures: [...s.structures, ns],
       activeId:   ns.id,
       scaffold:   ns.scaffold,
+      material:   cloneMaterial(ns.material),
       parsed:     null,
       fileName:   null,
       layerMin: 0, layerMax: 0,
@@ -294,8 +320,9 @@ export const useApp = create<AppState>((set, get) => ({
       structures,
       activeId: copy.id,
       scaffold: copy.scaffold,
+      material: cloneMaterial(copy.material ?? DEFAULT_MATERIAL),
       parsed:   copy.parsed,
-      fileName: copy.parsed ? scaffoldTag(copy.scaffold) : null,
+      fileName: copy.fileName ?? (copy.parsed ? scaffoldTag(copy.scaffold) : null),
       layerMin: 0,
       layerMax: copy.parsed ? Math.max(0, copy.parsed.layer_count - 1) : 0,
       tube: { ...s.tube, diameter: copy.tubeDiameter },
@@ -309,8 +336,9 @@ export const useApp = create<AppState>((set, get) => ({
     return {
       activeId: id,
       scaffold: t.scaffold,
+      material: cloneMaterial(t.material ?? DEFAULT_MATERIAL),
       parsed:   t.parsed,
-      fileName: t.parsed ? scaffoldTag(t.scaffold) : null,
+      fileName: t.fileName ?? (t.parsed ? scaffoldTag(t.scaffold) : null),
       layerMin: 0,
       layerMax: t.parsed ? Math.max(0, t.parsed.layer_count - 1) : 0,
       tube: { ...s.tube, diameter: t.tubeDiameter },
@@ -324,6 +352,7 @@ export const useApp = create<AppState>((set, get) => ({
         structures: [fresh],
         activeId:   fresh.id,
         scaffold:   fresh.scaffold,
+        material:   cloneMaterial(fresh.material),
         parsed:     null,
         fileName:   null,
         layerMin: 0, layerMax: 0,
@@ -338,8 +367,9 @@ export const useApp = create<AppState>((set, get) => ({
       structures,
       activeId: next.id,
       scaffold: next.scaffold,
+      material: cloneMaterial(next.material ?? DEFAULT_MATERIAL),
       parsed:   next.parsed,
-      fileName: next.parsed ? scaffoldTag(next.scaffold) : null,
+      fileName: next.fileName ?? (next.parsed ? scaffoldTag(next.scaffold) : null),
       layerMin: 0,
       layerMax: next.parsed ? Math.max(0, next.parsed.layer_count - 1) : 0,
       tube: { ...s.tube, diameter: next.tubeDiameter },
@@ -373,19 +403,40 @@ export const useApp = create<AppState>((set, get) => ({
   loadProject: (p) => set((s) => {
     const structures: Structure[] = p.structures.map((st) => ({
       ...st,
-      parsed: null,
+      fileName: st.fileName ?? null,
+      material: cloneMaterial(st.material ?? DEFAULT_MATERIAL),
+      parsed: st.parsed ?? null,
+      thumbnail: st.thumbnail ?? null,
     }));
     if (structures.length === 0) return {};
     const active =
       structures.find((st) => st.id === p.activeId) ?? structures[0];
+    const settings = p.settings;
+    if (settings?.theme) {
+      document.documentElement.classList.toggle("dark", settings.theme === "dark");
+    }
     return {
       structures,
       activeId: active.id,
       scaffold: active.scaffold,
-      parsed:   null,
-      fileName: null,
-      layerMin: 0, layerMax: 0,
-      tube: { ...s.tube, diameter: active.tubeDiameter },
+      material: cloneMaterial(settings?.material ?? active.material ?? DEFAULT_MATERIAL),
+      parsed:   active.parsed ?? null,
+      fileName: active.fileName ?? (active.parsed ? scaffoldTag(active.scaffold) : null),
+      layerMin: settings?.layerMin ?? 0,
+      layerMax: settings?.layerMax ?? (active.parsed ? Math.max(0, active.parsed.layer_count - 1) : 0),
+      tube: settings?.tube ?? { ...s.tube, diameter: active.tubeDiameter },
+      render: settings?.render ?? s.render,
+      transform: settings?.transform ?? s.transform,
+      substrate: settings?.substrate ?? s.substrate,
+      tab: settings?.tab ?? s.tab,
+      theme: settings?.theme ?? s.theme,
+      projectName: settings?.projectName ?? s.projectName,
+      showGrid: settings?.showGrid ?? s.showGrid,
+      showTravel: settings?.showTravel ?? s.showTravel,
+      brepPreview: settings?.brepPreview ?? s.brepPreview,
+      sectionVisible: settings?.sectionVisible ?? s.sectionVisible,
+      userPresets: settings?.userPresets ?? s.userPresets,
+      figure: settings?.figure ?? null,
     };
   }),
 
@@ -395,7 +446,25 @@ export const useApp = create<AppState>((set, get) => ({
       version: 1,
       app: "gcode-studio",
       activeId: s.activeId,
-      structures: s.structures.map(({ parsed: _parsed, ...rest }) => rest),
+      structures: s.structures,
+      settings: {
+        projectName: s.projectName,
+        material: s.material,
+        tube: s.tube,
+        render: s.render,
+        transform: s.transform,
+        substrate: s.substrate,
+        tab: s.tab,
+        theme: s.theme,
+        showGrid: s.showGrid,
+        showTravel: s.showTravel,
+        brepPreview: s.brepPreview,
+        layerMin: s.layerMin,
+        layerMax: s.layerMax,
+        sectionVisible: s.sectionVisible,
+        userPresets: s.userPresets,
+        figure: s.figure,
+      },
     };
   },
 

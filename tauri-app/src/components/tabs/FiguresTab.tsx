@@ -56,6 +56,7 @@ function scaleAxes(axes: Record<"x" | "y" | "z", { sx: number; sy: number; depth
 
 export function FiguresTab() {
   const params = useApp((s) => s.scaffold);
+  const material = useApp((s) => s.material);
   const parsed = useApp((s) => s.parsed);
   const structures = useApp((s) => s.structures);
   const activeId = useApp((s) => s.activeId);
@@ -74,7 +75,7 @@ export function FiguresTab() {
     const id = setTimeout(() => build(), 90);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, resIdx, lineW, axisW, fontW, params, parsed]);
+  }, [type, resIdx, lineW, axisW, fontW, params, material, parsed]);
 
   function annotate(
     view: "top" | "front" | "iso",
