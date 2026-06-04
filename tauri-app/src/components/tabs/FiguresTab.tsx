@@ -35,9 +35,7 @@ type Proj = (p: [number, number, number]) => Pt;
 type Bounds = { min: [number, number, number]; max: [number, number, number] };
 type Axes = Record<"x" | "y" | "z", AxisDir>;
 
-function docSize(r: { w: number; h: number }) {
-  return { w: FIGURE_WIDTH_PT, h: FIGURE_WIDTH_PT * (r.h / r.w) };
-}
+
 
 function scaleProject(project: Proj, sx: number, sy: number, ox = 0): Proj {
   return (p) => {
@@ -69,16 +67,74 @@ export function FiguresTab() {
   const [lineW, setLineW] = useState(1);
   const [axisW, setAxisW] = useState(1);
   const [fontPt, setFontPt] = useState(12);
-  const [axisFontPt, setAxisFontPt] = useState(10);
-  const [axisOffsetX, setAxisOffsetX] = useState(40);
-  const [axisOffsetY, setAxisOffsetY] = useState(36);
+
+  // Independent axis settings per view (top, front, iso)
+  interface AxisConfig {
+    fontPt: number;
+    offsetX: number;
+    offsetY: number;
+  }
+  const [axisConfigs, setAxisConfigs] = useState<Record<"top" | "front" | "iso", AxisConfig>>({
+    top: { fontPt: 10, offsetX: 40, offsetY: 36 },
+    front: { fontPt: 10, offsetX: 40, offsetY: 36 },
+    iso: { fontPt: 10, offsetX: 40, offsetY: 36 },
+  });
+
+  // Active panel being edited in combined view ("top" or "front")
+  const [activeCombinedPanel, setActiveCombinedPanel] = useState<"top" | "front">("top");
+
+  // Titles and labels customization
+  const [customTitle, setCustomTitle] = useState("");
+  const [titlePt, setTitlePt] = useState(12);
+  const [labelPt, setLabelPt] = useState(14);
+  const [labelOffsetX, setLabelOffsetX] = useState(16);
+  const [labelOffsetY, setLabelOffsetY] = useState(27);
+  const [diameterLayer, setDiameterLayer] = useState(2);
+  const [arrowSize, setArrowSize] = useState(1.0);
+  const [axisArrowSize, setAxisArrowSize] = useState(1.0);
+
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const activeViewKey = type === "combined" ? activeCombinedPanel : type;
+  const currentAxisConfig = axisConfigs[activeViewKey as "top" | "front" | "iso"];
+
+  const updateAxisConfig = (patch: Partial<AxisConfig>) => {
+    setAxisConfigs((prev) => ({
+      ...prev,
+      [activeViewKey]: {
+        ...prev[activeViewKey as "top" | "front" | "iso"],
+        ...patch,
+      },
+    }));
+  };
+
+  const handlePreset = (preset: "BL" | "TL" | "BR" | "TR") => {
+    const isCombined = type === "combined";
+    const panelW = isCombined ? 360 : 720;
+    let x = 40;
+    let y = 36;
+    if (preset === "TL") {
+      x = 40;
+      y = 480;
+    } else if (preset === "BR") {
+      x = panelW - 40;
+      y = 36;
+    } else if (preset === "TR") {
+      x = panelW - 40;
+      y = 480;
+    }
+    updateAxisConfig({ offsetX: x, offsetY: y });
+  };
 
   useEffect(() => {
     const id = setTimeout(() => build(), 90);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, resIdx, lineW, axisW, fontPt, axisFontPt, axisOffsetX, axisOffsetY, params, material, parsed]);
+  }, [
+    type, resIdx, lineW, axisW, fontPt, arrowSize, axisArrowSize,
+    axisConfigs, customTitle, titlePt, labelPt, labelOffsetX, labelOffsetY,
+    diameterLayer, params, material, parsed
+  ]);
 
   function annotate(
     view: "top" | "front" | "iso",
@@ -136,13 +192,13 @@ export function FiguresTab() {
         );
       }
 
-      // Draw diameter d as a leader with a shelf on the right side pointing to the transverse layer circle (Layer 3 or 1)
-      const targetLayer = p.layer_count > 3 ? 3 : 1;
-      const circleCenter = proj([x1 - r, cy, z0 + r + targetLayer * p.layer_spacing]);
-      const circleBottom = proj([x1 - r, cy, z0 + targetLayer * p.layer_spacing]);
+      // Draw diameter d as a leader with a shelf on the right side pointing to the user-selected layer
+      const targetLayerIdx = Math.max(0, Math.min(p.layer_count - 1, diameterLayer - 1));
+      const circleCenter = proj([x1 - r, cy, z0 + r + targetLayerIdx * p.layer_spacing]);
+      const circleBottom = proj([x1 - r, cy, z0 + targetLayerIdx * p.layer_spacing]);
       const circleRadius = Math.abs(circleBottom.y - circleCenter.y);
       const labelD = "⌀" + symTspan("d");
-      const shelfLen = 14 * k + labelWidth(labelD, st.font);
+      const shelfLen = 14 * k + labelWidth(labelD, st.font * k);
       s += leaderWithShelf(
         circleCenter,
         circleRadius,
@@ -206,7 +262,8 @@ export function FiguresTab() {
       line: lineW,
       axisLine: axisW,
       font: fontPt,
-      axisFont: axisFontPt,
+      arrowSize: arrowSize,
+      axisArrowSize: axisArrowSize,
     };
 
     if (type === "combined") {
@@ -228,12 +285,17 @@ export function FiguresTab() {
         imagePanel(b.png, docPanelW, 0, docPanelW, doc.h);
 
       let body =
-        panelLabel(16 * st.k, 27 * st.k, "(a)", st) +
-        panelLabel(docPanelW + 16 * st.k, 27 * st.k, "(b)", st);
-      body += annotate("top", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, st, axisOffsetX, axisOffsetY);
-      body += annotate("front", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, st, axisOffsetX, axisOffsetY);
+        panelLabel(labelOffsetX * st.k, labelOffsetY * st.k, "(a)", st, labelPt) +
+        panelLabel(docPanelW + labelOffsetX * st.k, labelOffsetY * st.k, "(b)", st, labelPt);
 
-      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body });
+      const stTop: FigStyle = { ...st, axisFont: axisConfigs.top.fontPt };
+      const stFront: FigStyle = { ...st, axisFont: axisConfigs.front.fontPt };
+
+      body += annotate("top", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stTop, axisConfigs.top.offsetX, axisConfigs.top.offsetY);
+      body += annotate("front", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stFront, axisConfigs.front.offsetX, axisConfigs.front.offsetY);
+
+      const activeTitle = customTitle || "";
+      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
       setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
       return;
     }
@@ -246,13 +308,17 @@ export function FiguresTab() {
 
     const proj = scaleProject(fig.project, doc.w / r.w, doc.h / r.h);
     const images = imagePanel(fig.png, 0, 0, doc.w, doc.h);
-    const body = annotate(type, proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, st, axisOffsetX, axisOffsetY);
+
+    const activeSt = { ...st, axisFont: axisConfigs[type].fontPt };
+    const body = annotate(type, proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, activeSt, axisConfigs[type].offsetX, axisConfigs[type].offsetY);
+
     const titles: Record<Exclude<FigType, "combined">, string> = {
       top: `${name} - top view`,
       front: `${name} - front view`,
       iso: `${name} - isometric`,
     };
-    const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: titles[type] });
+    const activeTitle = customTitle || titles[type];
+    const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
     setFigure({ svg, width: r.w, height: r.h, modelPng: fig.png });
   }
 
@@ -333,30 +399,152 @@ export function FiguresTab() {
           onChange={setLineW}
         />
         <Slider
-          label="Axis thickness"
-          value={axisW} min={0.5} max={3.5} step={0.1} digits={1}
-          onChange={setAxisW}
-        />
-        <Slider
           label="Text size, pt"
           value={fontPt} min={8} max={18} step={0.5} digits={1}
           onChange={setFontPt}
         />
         <Slider
+          label="Arrowhead size"
+          value={arrowSize} min={0.5} max={2.5} step={0.1} digits={1}
+          onChange={setArrowSize}
+        />
+        <Slider
+          label="Diameter annotation layer"
+          value={Math.min(diameterLayer, params.layer_count)}
+          min={1}
+          max={params.layer_count}
+          step={1}
+          digits={0}
+          onChange={setDiameterLayer}
+        />
+      </Section>
+
+      <Section title="Axis Triad Layout">
+        {type === "combined" && (
+          <div className="grid grid-cols-2 gap-1.5 mb-2.5">
+            <button
+              type="button"
+              onClick={() => setActiveCombinedPanel("top")}
+              className={cn(
+                "h-8 rounded-md text-[11px] font-medium border transition-colors",
+                activeCombinedPanel === "top"
+                  ? "bg-primary text-primary-foreground border-primary"
+                  : "bg-card/40 border-border/60 text-muted-foreground hover:bg-accent/40",
+              )}
+            >
+              Panel A (Top view)
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCombinedPanel("front")}
+              className={cn(
+                "h-8 rounded-md text-[11px] font-medium border transition-colors",
+                activeCombinedPanel === "front"
+                  ? "bg-primary text-primary-foreground border-primary"
+                  : "bg-card/40 border-border/60 text-muted-foreground hover:bg-accent/40",
+              )}
+            >
+              Panel B (Front view)
+            </button>
+          </div>
+        )}
+
+        <div className="mb-2">
+          <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
+            Quick Corner Presets
+          </label>
+          <div className="grid grid-cols-4 gap-1">
+            {(["BL", "TL", "TR", "BR"] as const).map((p) => {
+              const labels: Record<string, string> = {
+                BL: "↙️ BL",
+                TL: "↖️ TL",
+                TR: "↗️ TR",
+                BR: "↘️ BR",
+              };
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => handlePreset(p)}
+                  className="h-8 rounded-md border border-border/50 bg-card/40 hover:bg-accent/40 text-[11px] font-medium transition-colors"
+                >
+                  {labels[p]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <Slider
+          label="Axis thickness"
+          value={axisW} min={0.5} max={3.5} step={0.1} digits={1}
+          onChange={setAxisW}
+        />
+        <Slider
+          label="Axis arrowhead size"
+          value={axisArrowSize} min={0.5} max={2.5} step={0.1} digits={1}
+          onChange={setAxisArrowSize}
+        />
+        <Slider
           label="Axis text size, pt"
-          value={axisFontPt} min={6} max={16} step={0.5} digits={1}
-          onChange={setAxisFontPt}
+          value={currentAxisConfig.fontPt} min={6} max={16} step={0.5} digits={1}
+          onChange={(v) => updateAxisConfig({ fontPt: v })}
         />
         <Slider
           label="Axis X position"
-          value={axisOffsetX} min={20} max={150} step={1} digits={0}
-          onChange={setAxisOffsetX}
+          value={currentAxisConfig.offsetX} min={20} max={type === "combined" ? 340 : 700} step={1} digits={0}
+          onChange={(v) => updateAxisConfig({ offsetX: v })}
         />
         <Slider
           label="Axis Y position"
-          value={axisOffsetY} min={20} max={150} step={1} digits={0}
-          onChange={setAxisOffsetY}
+          value={currentAxisConfig.offsetY} min={20} max={490} step={1} digits={0}
+          onChange={(v) => updateAxisConfig({ offsetY: v })}
         />
+      </Section>
+
+      <Section title="Titles & Labels">
+        <div className="flex flex-col gap-2">
+          <div>
+            <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
+              Custom Figure Title
+            </label>
+            <input
+              type="text"
+              value={customTitle}
+              placeholder={type === "combined" ? "No title" : "Default title"}
+              onChange={(e) => setCustomTitle(e.target.value)}
+              className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[12px] focus:outline-none focus:border-primary placeholder:text-muted-foreground/50 text-foreground"
+            />
+          </div>
+
+          {(customTitle || type !== "combined") && (
+            <Slider
+              label="Title text size, pt"
+              value={titlePt} min={8} max={20} step={0.5} digits={1}
+              onChange={setTitlePt}
+            />
+          )}
+
+          {type === "combined" && (
+            <>
+              <Slider
+                label="Panel label (a, b) size, pt"
+                value={labelPt} min={10} max={22} step={0.5} digits={1}
+                onChange={setLabelPt}
+              />
+              <Slider
+                label="Panel labels X position"
+                value={labelOffsetX} min={5} max={100} step={1} digits={0}
+                onChange={setLabelOffsetX}
+              />
+              <Slider
+                label="Panel labels Y position"
+                value={labelOffsetY} min={10} max={120} step={1} digits={0}
+                onChange={setLabelOffsetY}
+              />
+            </>
+          )}
+        </div>
       </Section>
 
       <Section title="Export">

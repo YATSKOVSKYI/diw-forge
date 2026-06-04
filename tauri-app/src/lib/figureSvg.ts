@@ -14,6 +14,8 @@ export interface FigStyle {
   /** Editable SVG text size in real points, matching Word/PowerPoint units. */
   font: number;
   axisFont?: number;
+  arrowSize?: number;
+  axisArrowSize?: number;
 }
 
 export interface AxisDir extends Pt {
@@ -60,9 +62,9 @@ export function dimension(
   opts: { gap?: number } = {},
 ): string {
   const k = st.k;
-  const lw = 0.85 * st.line;
-  const ew = 0.65 * st.line;
-  const fs = st.font;
+  const lw = 0.85 * st.line * k;
+  const ew = 0.65 * st.line * k;
+  const fs = st.font * k;
   const gap = opts.gap ?? 27 * k;
 
   const dx = pb.x - pa.x;
@@ -86,12 +88,13 @@ export function dimension(
   const lAy = uy;
 
   const textW = labelWidth(labelSvg, fs);
-  const arrowSz = 5.6 * Math.sqrt(st.line);
-  const arrowWd = 2.1 * Math.sqrt(st.line);
-  const insideNeeded = textW + arrowSz * 3 + 10;
+  const arrowMul = st.arrowSize ?? 1.0;
+  const arrowSz = 5.6 * Math.sqrt(st.line) * k * arrowMul;
+  const arrowWd = 2.1 * Math.sqrt(st.line) * k * arrowMul;
+  const insideNeeded = textW + arrowSz * 3 + 10 * k;
 
   const ext = (p: Pt, q: Pt) =>
-    `<line x1="${f(p.x + nx * 3)}" y1="${f(p.y + ny * 3)}" x2="${f(q.x + nx * 3)}" y2="${f(q.y + ny * 3)}" stroke="${COLOR}" stroke-width="${ew.toFixed(2)}"/>`;
+    `<line x1="${f(p.x + nx * 3 * k)}" y1="${f(p.y + ny * 3 * k)}" x2="${f(q.x + nx * 3 * k)}" y2="${f(q.y + ny * 3 * k)}" stroke="${COLOR}" stroke-width="${ew.toFixed(2)}"/>`;
 
   const seg = (p: Pt, q: Pt) =>
     `<line x1="${f(p.x)}" y1="${f(p.y)}" x2="${f(q.x)}" y2="${f(q.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
@@ -105,8 +108,8 @@ export function dimension(
   };
 
   if (len < insideNeeded) {
-    const out = Math.max(14, arrowSz * 2.4);
-    const labelPad = Math.max(7, fs * 0.55);
+    const out = Math.max(14 * k, arrowSz * 2.4);
+    const labelPad = Math.max(7 * k, fs * 0.55);
     const aOut: Pt = { x: a2.x - lAx * out, y: a2.y - lAy * out };
     const bOut: Pt = { x: b2.x + lAx * out, y: b2.y + lAy * out };
 
@@ -145,11 +148,11 @@ export function dimension(
 /** A simple leader line from a model point to a label. */
 export function leader(from: Pt, to: Pt, labelSvg: string, st: FigStyle): string {
   const k = st.k;
-  const lw = 0.75 * st.line;
-  const fs = st.font;
+  const lw = 0.75 * st.line * k;
+  const fs = st.font * k;
   const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${(1.8 * k).toFixed(1)}" fill="${COLOR}"/>`;
   const line = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
-  const text = `<text x="${f(to.x + 4)}" y="${f(to.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}">${labelSvg}</text>`;
+  const text = `<text x="${f(to.x + 4 * k)}" y="${f(to.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}">${labelSvg}</text>`;
   return `<g>${line}${dot}${text}</g>`;
 }
 
@@ -163,12 +166,13 @@ export function leaderWithShelf(
   st: FigStyle,
 ): string {
   const k = st.k;
-  const lw = 0.75 * st.line;
-  const fs = st.font;
+  const lw = 0.75 * st.line * k;
+  const fs = st.font * k;
 
   // Arrowhead size
-  const arrowSz = 4.5 * Math.sqrt(st.line);
-  const arrowWd = 1.8 * Math.sqrt(st.line);
+  const arrowMul = st.arrowSize ?? 1.0;
+  const arrowSz = 4.5 * Math.sqrt(st.line) * k * arrowMul;
+  const arrowWd = 1.8 * Math.sqrt(st.line) * k * arrowMul;
 
   // Boundary point on the circle
   const cos = Math.cos(angleRad);
@@ -201,7 +205,7 @@ export function leaderWithShelf(
   const arrow = `<polygon points="${f(from.x)},${f(from.y)} ${f(bx + px * arrowWd)},${f(by + py * arrowWd)} ${f(bx - px * arrowWd)},${f(by - py * arrowWd)}" fill="${COLOR}"/>`;
 
   // Text label placed above the shelf
-  const textX = to.x + (isRight ? 2 : -shelfLength + 2); // left-aligned relative to the shelf
+  const textX = to.x + (isRight ? 2 * k : -shelfLength + 2 * k); // left-aligned relative to the shelf
   const textY = to.y - 2.5 * k; // slightly above the shelf line
   const text = `<text x="${f(textX)}" y="${f(textY)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="start">${labelSvg}</text>`;
 
@@ -217,10 +221,12 @@ export function axisTriad(
   dirs: { x: AxisDir; y: AxisDir; z: AxisDir },
   st: FigStyle,
 ): string {
+  const k = st.k;
   const axisMul = st.axisLine ?? st.line;
-  const lw = 0.9 * axisMul;
-  const fs = st.axisFont ?? Math.max(8, st.font * 0.85);
-  const size = 34;
+  const lw = 0.9 * axisMul * k;
+  const fs = (st.axisFont ?? Math.max(8, st.font * 0.85)) * k;
+  const size = 34 * k;
+  const arrowMul = st.axisArrowSize ?? st.arrowSize ?? 1.0;
 
   const hasNormalAxis = Object.values(dirs).some((d) => {
     const screenLen = Math.hypot(d.x, d.y);
@@ -230,12 +236,12 @@ export function axisTriad(
   const axis = (d: AxisDir, label: string) => {
     const screenLen = Math.hypot(d.x, d.y);
     if (screenLen < 0.18 || Math.abs(d.depth) > 0.86) {
-      const r = 5.1;
+      const r = 5.1 * k * arrowMul;
       const circle = `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${r.toFixed(1)}" fill="none" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
       const mark = d.depth >= 0
-        ? `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="1.7" fill="${COLOR}"/>`
+        ? `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${(1.7 * k * arrowMul).toFixed(1)}" fill="${COLOR}"/>`
         : `<path d="M ${f(anchor.x - r * 0.58)} ${f(anchor.y - r * 0.58)} L ${f(anchor.x + r * 0.58)} ${f(anchor.y + r * 0.58)} M ${f(anchor.x + r * 0.58)} ${f(anchor.y - r * 0.58)} L ${f(anchor.x - r * 0.58)} ${f(anchor.y + r * 0.58)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}" fill="none"/>`;
-      const text = `<text x="${f(anchor.x - r - 4)}" y="${f(anchor.y + r + fs * 0.75)}" fill="${COLOR}" font-size="${pt(fs)}" font-style="italic" font-family="${SERIF}" text-anchor="end">${label}</text>`;
+      const text = `<text x="${f(anchor.x - r - 4 * k)}" y="${f(anchor.y + r + fs * 0.75)}" fill="${COLOR}" font-size="${pt(fs)}" font-style="italic" font-family="${SERIF}" text-anchor="end">${label}</text>`;
       return circle + mark + text;
     }
 
@@ -243,8 +249,8 @@ export function axisTriad(
     const ey = anchor.y + d.y * size;
     const px = -d.y;
     const py = d.x;
-    const ah = 5.4 * Math.sqrt(axisMul);
-    const aw = 2.2 * Math.sqrt(axisMul);
+    const ah = 5.4 * Math.sqrt(axisMul) * k * arrowMul;
+    const aw = 2.2 * Math.sqrt(axisMul) * k * arrowMul;
     const hx = ex - d.x * ah + px * aw;
     const hy = ey - d.y * ah + py * aw;
     const hx2 = ex - d.x * ah - px * aw;
@@ -253,7 +259,7 @@ export function axisTriad(
     let sx = anchor.x;
     let sy = anchor.y;
     if (hasNormalAxis && screenLen > 0.01) {
-      const r = 5.1;
+      const r = 5.1 * k * arrowMul;
       sx += (d.x / screenLen) * r;
       sy += (d.y / screenLen) * r;
     }
@@ -265,19 +271,19 @@ export function axisTriad(
     return (
       `<line x1="${f(sx)}" y1="${f(sy)}" x2="${f(lx)}" y2="${f(ly)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>` +
       `<polygon points="${f(ex)},${f(ey)} ${f(hx)},${f(hy)} ${f(hx2)},${f(hy2)}" fill="${COLOR}"/>` +
-      `<text x="${f(ex + d.x * 9)}" y="${f(ey + d.y * 9 + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-style="italic" font-family="${SERIF}" text-anchor="middle">${label}</text>`
+      `<text x="${f(ex + d.x * 9 * k)}" y="${f(ey + d.y * 9 * k + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-style="italic" font-family="${SERIF}" text-anchor="middle">${label}</text>`
     );
   };
 
   const origin = hasNormalAxis
     ? ""
-    : `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="1.8" fill="${COLOR}"/>`;
+    : `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${1.8 * k}" fill="${COLOR}"/>`;
   return `<g>${axis(dirs.z, "z")}${axis(dirs.y, "y")}${axis(dirs.x, "x")}${origin}</g>`;
 }
 
 /** A bold panel label like "(a)" placed at the panel's top-left. */
-export function panelLabel(x: number, y: number, text: string, st: FigStyle): string {
-  const fs = Math.max(st.font, st.font * 1.15);
+export function panelLabel(x: number, y: number, text: string, st: FigStyle, customFs?: number): string {
+  const fs = (customFs ?? Math.max(st.font, st.font * 1.15)) * st.k;
   return `<text x="${f(x)}" y="${f(y)}" font-family="${SERIF}" font-size="${pt(fs)}" font-weight="700" fill="${COLOR}">${esc(text)}</text>`;
 }
 
@@ -293,9 +299,11 @@ export function assembleFigureSvg(o: {
   images: string;
   body: string;
   title?: string;
+  titlePt?: number;
 }): string {
+  const tPt = o.titlePt ?? 12;
   const title = o.title
-    ? `<text x="${f(o.w / 2)}" y="24" text-anchor="middle" font-family="${SERIF}" font-size="12pt" font-weight="600" fill="${COLOR}">${esc(o.title)}</text>`
+    ? `<text x="${f(o.w / 2)}" y="${f(tPt * 1.8)}" text-anchor="middle" font-family="${SERIF}" font-size="${pt(tPt)}" font-weight="600" fill="${COLOR}">${esc(o.title)}</text>`
     : "";
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
