@@ -8,7 +8,7 @@ import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import {
   type Pt, type FigStyle, type AxisDir, symTspan, dimension, axisTriad,
-  assembleFigureSvg, imagePanel, panelLabel,
+  assembleFigureSvg, imagePanel, panelLabel, leaderWithShelf, labelWidth,
 } from "@/lib/figureSvg";
 import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
 import { type PShapeScaffoldParams } from "@/lib/types";
@@ -131,13 +131,20 @@ export function FiguresTab() {
         );
       }
 
-      s += dimension(
-        proj([x0, cy, z0]),
-        proj([x0, cy, Math.min(z1, z0 + d)]),
-        c,
-        "⌀" + symTspan("d"),
+      // Draw diameter d as a leader with a shelf on the right side pointing to the transverse layer circle (Layer 3 or 1)
+      const targetLayer = p.layer_count > 3 ? 3 : 1;
+      const circleCenter = proj([x1 - r, cy, z0 + r + targetLayer * p.layer_spacing]);
+      const circleBottom = proj([x1 - r, cy, z0 + targetLayer * p.layer_spacing]);
+      const circleRadius = Math.abs(circleBottom.y - circleCenter.y);
+      const labelD = "⌀" + symTspan("d");
+      const shelfLen = 14 * k + labelWidth(labelD, st.font);
+      s += leaderWithShelf(
+        circleCenter,
+        circleRadius,
+        -Math.PI / 4, // point up-right (45 degrees)
+        shelfLen,
+        labelD,
         st,
-        { gap: 18 * k },
       );
     }
 

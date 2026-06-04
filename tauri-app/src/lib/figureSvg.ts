@@ -30,7 +30,7 @@ function esc(s: string): string {
 const f = (n: number) => n.toFixed(1);
 const stripTags = (s: string) => s.replace(/<[^>]*>/g, "").replace(/&[^;]+;/g, "x");
 
-function labelWidth(labelSvg: string, fs: number): number {
+export function labelWidth(labelSvg: string, fs: number): number {
   const plain = stripTags(labelSvg).trim();
   return Math.max(fs * 0.9, plain.length * fs * 0.58);
 }
@@ -152,6 +152,61 @@ export function leader(from: Pt, to: Pt, labelSvg: string, st: FigStyle): string
   return `<g>${line}${dot}${text}</g>`;
 }
 
+/** A leader line with an arrowhead pointing to a circle, a diagonal line, a horizontal shelf, and a label. */
+export function leaderWithShelf(
+  circleCenter: Pt,
+  circleRadius: number,
+  angleRad: number,
+  shelfLength: number,
+  labelSvg: string,
+  st: FigStyle,
+): string {
+  const k = st.k;
+  const lw = 0.75 * st.line;
+  const fs = st.font;
+
+  // Arrowhead size
+  const arrowSz = 4.5 * Math.sqrt(st.line);
+  const arrowWd = 1.8 * Math.sqrt(st.line);
+
+  // Boundary point on the circle
+  const cos = Math.cos(angleRad);
+  const sin = Math.sin(angleRad);
+  const from: Pt = {
+    x: circleCenter.x + circleRadius * cos,
+    y: circleCenter.y + circleRadius * sin,
+  };
+
+  // Leader line destination (end of diagonal part)
+  const diagLen = 18 * k;
+  const to: Pt = {
+    x: from.x + cos * diagLen,
+    y: from.y + sin * diagLen,
+  };
+
+  // Horizontal shelf. We extend it in the direction of the horizontal component of the angle
+  const isRight = cos >= 0;
+  const shelfEndX = to.x + (isRight ? shelfLength : -shelfLength);
+  const shelfLine = `<line x1="${f(to.x)}" y1="${f(to.y)}" x2="${f(shelfEndX)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
+
+  // Diagonal leader line
+  const diagLine = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
+
+  // Arrowhead pointing towards the circle center
+  const bx = from.x + cos * arrowSz;
+  const by = from.y + sin * arrowSz;
+  const px = -sin;
+  const py = cos;
+  const arrow = `<polygon points="${f(from.x)},${f(from.y)} ${f(bx + px * arrowWd)},${f(by + py * arrowWd)} ${f(bx - px * arrowWd)},${f(by - py * arrowWd)}" fill="${COLOR}"/>`;
+
+  // Text label placed above the shelf
+  const textX = to.x + (isRight ? 2 : -shelfLength + 2); // left-aligned relative to the shelf
+  const textY = to.y - 2.5 * k; // slightly above the shelf line
+  const text = `<text x="${f(textX)}" y="${f(textY)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="start">${labelSvg}</text>`;
+
+  return `<g>${diagLine}${shelfLine}${arrow}${text}</g>`;
+}
+
 /**
  * Monochrome CAD axis triad. In-plane axes are arrows; axes normal to the
  * page use dot (toward viewer) and cross (away from viewer) notation.
@@ -202,8 +257,12 @@ export function axisTriad(
       sy += (d.y / screenLen) * r;
     }
 
+    // End line halfway into the arrowhead to join cleanly without poking through the tip
+    const lx = ex - d.x * (ah * 0.5);
+    const ly = ey - d.y * (ah * 0.5);
+
     return (
-      `<line x1="${f(sx)}" y1="${f(sy)}" x2="${f(ex)}" y2="${f(ey)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>` +
+      `<line x1="${f(sx)}" y1="${f(sy)}" x2="${f(lx)}" y2="${f(ly)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>` +
       `<polygon points="${f(ex)},${f(ey)} ${f(hx)},${f(hy)} ${f(hx2)},${f(hy2)}" fill="${COLOR}"/>` +
       `<text x="${f(ex + d.x * 9)}" y="${f(ey + d.y * 9 + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-style="italic" font-family="${SERIF}" text-anchor="middle">${label}</text>`
     );

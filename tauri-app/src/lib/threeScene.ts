@@ -1393,7 +1393,26 @@ export class ThreeScene {
     const up = new THREE.Vector3(...ups[view]).normalize();
 
     const aspect = w / h;
-    const halfH = radius * 1.42; // extra margin so dimension lines fit in-frame
+    let halfH = radius * 1.42; // extra margin so dimension lines fit in-frame
+    if (view === "top") {
+      const visW = size.x;
+      const visH = size.y;
+      const padX = visW * 0.26 + 6;
+      const padY = visH * 0.26 + 6;
+      halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
+    } else if (view === "front") {
+      const visW = size.x;
+      const visH = size.z;
+      const padX = visW * 0.26 + 6;
+      const padY = visH * 0.26 + 6;
+      halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
+    } else if (view === "right") {
+      const visW = size.y;
+      const visH = size.z;
+      const padX = visW * 0.26 + 6;
+      const padY = visH * 0.26 + 6;
+      halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
+    }
     const standoff = radius * 4 + 10;
     const cam = new THREE.OrthographicCamera(
       -halfH * aspect, halfH * aspect, halfH, -halfH,
