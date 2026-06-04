@@ -40,7 +40,7 @@ type View = "iso" | "top" | "front" | "right";
 
 const SCENE_BACKGROUND: Record<"light" | "dark", number> = {
   light: 0xf8f8fa,
-  dark:  0x08080b,
+  dark:  0x1b1c22,   // softened — pure-black viewport read too harsh
 };
 
 const SHADOW_MAP_SIZE: Record<ShadowQuality, number> = {
@@ -1366,6 +1366,8 @@ export class ThreeScene {
     height: number;
     bounds: { min: [number, number, number]; max: [number, number, number] };
     project: (p: [number, number, number]) => { x: number; y: number };
+    /** Screen direction + depth of each world axis (depth>0 = toward viewer). */
+    axes: Record<"x" | "y" | "z", { sx: number; sy: number; depth: number }>;
   } | null {
     const b = this.lastBounds;
     if (!b) return null;

@@ -127,6 +127,15 @@
     box-shadow: 4px 0 36px var(--gp-shadow);
   }
 
+  /* Inline figure SVG — scale to fit the paper card while keeping aspect */
+  .figure-host svg {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 220px);
+    width: auto;
+    height: auto;
+  }
+
   /* Slim horizontal scrollbar — used by the structure strip */
   .thin-scroll::-webkit-scrollbar { height: 6px; }
   .thin-scroll::-webkit-scrollbar-track { background: transparent; }

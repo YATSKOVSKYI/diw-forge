@@ -143,6 +143,16 @@ export interface ProjectFileV1 {
 
 export const PROJECT_FILE_EXT = "scaffoldproj";
 
+/** A built publication figure: a self-contained vector SVG + its raster sources. */
+export interface FigureResult {
+  /** Full vector SVG document (embedded model raster + vector annotations). */
+  svg:      string;
+  width:    number;
+  height:   number;
+  /** Transparent model raster(s) data-URL (first panel) for PNG export. */
+  modelPng: string;
+}
+
 export interface OrientationLayout {
   u_length:      number;
   u_count:       number;

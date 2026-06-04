@@ -1,132 +1,156 @@
 import { useEffect, useState } from "react";
 import {
-  Grid2x2, Rows3, Box, Download, FileImage, AlertCircle, CheckCircle2,
+  Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
+import { Slider } from "@/components/ui/Slider";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
-import { scaffoldMetrics } from "@/lib/scaffoldMetrics";
 import {
-  type Pt, symTspan, dimension, leader, axisTriad, assembleFigureSvg,
+  type Pt, type FigStyle, symTspan, dimension, leader, axisTriad, assembleFigureSvg,
+  imagePanel, panelLabel,
 } from "@/lib/figureSvg";
-import { saveSvgFile, savePngFile } from "@/lib/figureExport";
+import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
+import { type PShapeScaffoldParams } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type FigType = "top" | "front" | "iso";
+type FigType = "top" | "front" | "iso" | "combined";
 
 const TYPES: { key: FigType; label: string; Icon: typeof Box; tip: string }[] = [
-  { key: "top",   label: "Top · L,W,hₚ",  Icon: Grid2x2, tip: "Top view with L, W and pore spacing hₚ" },
-  { key: "front", label: "Front · H,hₗ,d", Icon: Rows3,   tip: "Front view with H, layer height hₗ and strand d" },
-  { key: "iso",   label: "Isometric",      Icon: Box,     tip: "Isometric view with an axis triad" },
+  { key: "top",      label: "Top — L, W, hₚ",   Icon: Grid2x2,  tip: "Top view with L, W and pore spacing hₚ" },
+  { key: "front",    label: "Front — H, hₗ, d", Icon: Rows3,    tip: "Front view with H, layer height hₗ and strand d" },
+  { key: "iso",      label: "Isometric",         Icon: Box,      tip: "Isometric view with axis triad" },
+  { key: "combined", label: "Combined (a, b)",   Icon: Columns2, tip: "Two-panel figure: (a) top + (b) front" },
 ];
 
 const RES = [
-  { key: 1, label: "1×", w: 1500, h: 1100 },
-  { key: 2, label: "2×", w: 3000, h: 2200 },
-  { key: 3, label: "3×", w: 4500, h: 3300 },
+  { key: 1, label: "1×", w: 1800, h: 1300 },
+  { key: 2, label: "2×", w: 3200, h: 2300 },
+  { key: 3, label: "3×", w: 4800, h: 3400 },
 ];
 
-function norm2(a: Pt): Pt {
+const sub = (a: Pt, b: Pt): Pt => ({ x: a.x - b.x, y: a.y - b.y });
+const norm2 = (a: Pt): Pt => {
   const l = Math.hypot(a.x, a.y) || 1;
   return { x: a.x / l, y: a.y / l };
-}
+};
+
+type Proj = (p: [number, number, number]) => Pt;
+type Bounds = { min: [number, number, number]; max: [number, number, number] };
 
 export function FiguresTab() {
-  const params      = useApp((s) => s.scaffold);
-  const parsed      = useApp((s) => s.parsed);
-  const structures  = useApp((s) => s.structures);
-  const activeId    = useApp((s) => s.activeId);
+  const params     = useApp((s) => s.scaffold);
+  const parsed     = useApp((s) => s.parsed);
+  const structures = useApp((s) => s.structures);
+  const activeId   = useApp((s) => s.activeId);
+  const setFigure  = useApp((s) => s.setFigure);
 
   const name = structures.find((s) => s.id === activeId)?.name ?? "structure";
 
-  const [type, setType] = useState<FigType>("top");
-  const [resIdx, setResIdx] = useState(0);
-  const [svg, setSvg] = useState<string | null>(null);
-  const [png, setPng] = useState<string | null>(null);
+  const [type, setType] = useState<FigType>("combined");
+  const [resIdx, setResIdx] = useState(1);
+  const [lineW, setLineW] = useState(1);
+  const [fontW, setFontW] = useState(1);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
-  // ── Build the figure whenever inputs change ────────────────────────────────
   useEffect(() => {
-    const id = setTimeout(() => buildFigure(), 80);
+    const id = setTimeout(() => build(), 90);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, resIdx, params, parsed]);
+  }, [type, resIdx, lineW, fontW, params, parsed]);
 
-  function buildFigure() {
-    const scene = sceneRef.get();
-    if (!scene || !parsed) {
-      setSvg(null); setPng(null);
-      return;
-    }
-    const r = RES[resIdx];
-    const view = type === "iso" ? "iso" : type;
-    const fig = scene.buildFigureView(view as "top" | "front" | "iso", r.w, r.h);
-    if (!fig) { setSvg(null); setPng(null); return; }
-
-    const { project, bounds, png: pngUrl } = fig;
+  // ── Per-view vector annotations (dims + axis triad) ────────────────────────
+  function annotate(
+    view: "top" | "front" | "iso",
+    proj: Proj,
+    bounds: Bounds,
+    p: PShapeScaffoldParams,
+    originX: number,
+    h: number,
+    st: FigStyle,
+  ): string {
     const [x0, y0, z0] = bounds.min;
     const [x1, y1, z1] = bounds.max;
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
-    const centerPx = project([cx, cy, cz]);
+    const c = proj([cx, cy, cz]);
+    const k = st.k;
+    let s = "";
 
-    const m = scaffoldMetrics(params);
-    let body = "";
-
-    if (type === "top") {
-      // L along X (front edge), W along Y (left edge), hₚ = one pitch in Y.
-      const L_a = project([x0, y0, z1]); const L_b = project([x1, y0, z1]);
-      const W_a = project([x0, y0, z1]); const W_b = project([x0, y1, z1]);
-      const hp_a = project([x1, y0, z1]);
-      const hp_b = project([x1, Math.min(y1, y0 + params.filament_spacing), z1]);
-      body += dimension(L_a, L_b, centerPx, symTspan("L"), { value: `${params.structure_length} mm` });
-      body += dimension(W_a, W_b, centerPx, symTspan("W"), { value: `${params.structure_width} mm` });
-      body += dimension(hp_a, hp_b, centerPx, symTspan("h", "p"), { gap: 26, value: `${params.filament_spacing.toFixed(2)} mm` });
-    } else if (type === "front") {
-      // H along Z (left edge), hₗ = one layer pitch in Z, d = strand leader.
-      const H_a = project([x0, cy, z0]); const H_b = project([x0, cy, z1]);
-      const hl_a = project([x1, cy, z0]);
-      const hl_b = project([x1, cy, Math.min(z1, z0 + params.layer_spacing)]);
-      body += dimension(H_a, H_b, centerPx, symTspan("H"), { value: `${m.H.toFixed(2)} mm` });
-      body += dimension(hl_a, hl_b, centerPx, symTspan("h", "ℓ"), { gap: 26, value: `${params.layer_spacing.toFixed(2)} mm` });
-      const dPt = project([(x0 + x1) / 2, cy, z0]);
-      body += leader(dPt, { x: dPt.x, y: dPt.y + 70 }, `${symTspan("d")}<tspan font-style="normal" font-size="0.74em" fill="#5a6675"> = ${params.filament_diameter.toFixed(2)} mm</tspan>`);
+    if (view === "top") {
+      s += dimension(proj([x0, y0, z1]), proj([x1, y0, z1]), c, symTspan("L"), st);
+      s += dimension(proj([x0, y0, z1]), proj([x0, y1, z1]), c, symTspan("W"), st);
+      s += dimension(
+        proj([x1, y0, z1]),
+        proj([x1, Math.min(y1, y0 + p.filament_spacing), z1]),
+        c, symTspan("h", "p"), st, { gap: 30 * k },
+      );
+    } else if (view === "front") {
+      s += dimension(proj([x0, cy, z0]), proj([x0, cy, z1]), c, symTspan("H"), st);
+      s += dimension(
+        proj([x1, cy, z0]),
+        proj([x1, cy, Math.min(z1, z0 + p.layer_spacing)]),
+        c, symTspan("h", "ℓ"), st, { gap: 30 * k },
+      );
+      const d = proj([cx, cy, z0]);
+      s += leader(d, { x: d.x, y: d.y + 66 * k }, symTspan("d"), st);
     }
 
-    // Axis triad (vector) — bottom-left, oriented from the live projection.
-    const u = Math.max(...[x1 - x0, y1 - y0, z1 - z0]) * 0.25 || 1;
-    const dirX = norm2(sub(project([cx + u, cy, cz]), centerPx));
-    const dirY = norm2(sub(project([cx, cy + u, cz]), centerPx));
-    const dirZ = norm2(sub(project([cx, cy, cz + u]), centerPx));
-    body += axisTriad({ x: 86, y: r.h - 86 }, { x: dirX, y: dirY, z: dirZ });
-
-    const titleMap: Record<FigType, string> = {
-      top: `${name} — top view`,
-      front: `${name} — front view`,
-      iso: `${name} — isometric`,
-    };
-    const out = assembleFigureSvg({ w: r.w, h: r.h, pngHref: pngUrl, body, title: titleMap[type] });
-    setSvg(out);
-    setPng(pngUrl);
+    // Axis triad — oriented by the live projection of the world axes.
+    const u = Math.max(x1 - x0, y1 - y0, z1 - z0) * 0.25 || 1;
+    const dx = norm2(sub(proj([cx + u, cy, cz]), c));
+    const dy = norm2(sub(proj([cx, cy + u, cz]), c));
+    const dz = norm2(sub(proj([cx, cy, cz + u]), c));
+    s += axisTriad({ x: originX + 86 * k, y: h - 86 * k }, { x: dx, y: dy, z: dz }, st);
+    return s;
   }
 
-  function sub(a: Pt, b: Pt): Pt { return { x: a.x - b.x, y: a.y - b.y }; }
+  function build() {
+    const scene = sceneRef.get();
+    if (!scene || !parsed) { setFigure(null); return; }
+    const r = RES[resIdx];
+    const st: FigStyle = { k: r.h / 1100, line: lineW, font: fontW };
 
-  const previewSrc = svg
-    ? `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
-    : null;
+    if (type === "combined") {
+      const pw = r.w / 2;
+      const a = scene.buildFigureView("top", pw, r.h);
+      const b = scene.buildFigureView("front", pw, r.h);
+      if (!a || !b) { setFigure(null); return; }
+      const projB: Proj = (p) => { const q = b.project(p); return { x: q.x + pw, y: q.y }; };
+      const images = imagePanel(a.png, 0, 0, pw, r.h) + imagePanel(b.png, pw, 0, pw, r.h);
+      let body = panelLabel(34 * st.k, 60 * st.k, "(a)", st) + panelLabel(pw + 34 * st.k, 60 * st.k, "(b)", st);
+      body += annotate("top", a.project, a.bounds, params, 0, r.h, st);
+      body += annotate("front", projB, b.bounds, params, pw, r.h, st);
+      const svg = assembleFigureSvg({ w: r.w, h: r.h, images, body });
+      setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
+      return;
+    }
+
+    const fig = scene.buildFigureView(type, r.w, r.h);
+    if (!fig) { setFigure(null); return; }
+    const images = imagePanel(fig.png, 0, 0, r.w, r.h);
+    const body = annotate(type, fig.project, fig.bounds, params, 0, r.h, st);
+    const titles: Record<string, string> = {
+      top: `${name} — top view`, front: `${name} — front view`, iso: `${name} — isometric`,
+    };
+    const svg = assembleFigureSvg({ w: r.w, h: r.h, images, body, title: titles[type] });
+    setFigure({ svg, width: r.w, height: r.h, modelPng: fig.png });
+  }
 
   async function dlSvg() {
-    if (!svg) return;
+    const fig = useApp.getState().figure;
+    if (!fig) return;
     try {
-      const p = await saveSvgFile(svg, `${name}_${type}`);
+      const p = await saveSvgFile(fig.svg, `${name}_${type}`);
       if (p) setStatus({ ok: true, msg: "Saved vector SVG" });
     } catch (e) { setStatus({ ok: false, msg: String(e) }); }
   }
   async function dlPng() {
-    if (!png) return;
+    const fig = useApp.getState().figure;
+    if (!fig) return;
     try {
-      const p = await savePngFile(png, `${name}_${type}_model`);
-      if (p) setStatus({ ok: true, msg: "Saved transparent PNG" });
+      const png = await rasterizeSvg(fig.svg, fig.width, fig.height);
+      const p = await savePngFile(png, `${name}_${type}`);
+      if (p) setStatus({ ok: true, msg: "Saved figure PNG (transparent)" });
     } catch (e) { setStatus({ ok: false, msg: String(e) }); }
   }
 
@@ -173,51 +197,51 @@ export function FiguresTab() {
           ))}
         </div>
         <p className="text-[11px] text-muted-foreground">
-          {RES[resIdx].w}×{RES[resIdx].h}px · model raster is transparent, annotations are vector
+          {RES[resIdx].w}×{RES[resIdx].h}px · model raster transparent, dimensions & axes vector
         </p>
       </Section>
 
-      <Section title="Preview">
-        {previewSrc ? (
-          <div className="rounded-xl border border-border/50 bg-[repeating-conic-gradient(#2a2a30_0%_25%,#1e1e24_0%_50%)_50%/16px_16px] overflow-hidden">
-            <img src={previewSrc} alt="figure preview" className="w-full h-auto block" />
-          </div>
-        ) : (
-          <div className="rounded-xl border border-dashed border-border/50 p-6 text-center text-[12px] text-muted-foreground flex flex-col items-center gap-2">
-            <FileImage className="w-6 h-6 opacity-40" />
-            Generate or open a model first — then a figure renders here.
-          </div>
-        )}
+      <Section title="Annotation style">
+        <Slider
+          label="Line thickness"
+          value={lineW} min={0.5} max={3.5} step={0.1} digits={1}
+          onChange={setLineW}
+        />
+        <Slider
+          label="Text size"
+          value={fontW} min={0.6} max={2.5} step={0.1} digits={1}
+          onChange={setFontW}
+        />
       </Section>
 
       <Section title="Export">
         <button
           type="button"
           onClick={dlSvg}
-          disabled={!svg}
+          disabled={!parsed}
           className={cn(
             "w-full h-9 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-primary bg-primary/10 text-foreground hover:bg-primary/20 disabled:opacity-40",
           )}
         >
           <Download className="w-3.5 h-3.5" />
-          Download SVG (Illustrator / PowerPoint)
+          Download SVG (Illustrator / vector)
         </button>
         <button
           type="button"
           onClick={dlPng}
-          disabled={!png}
+          disabled={!parsed}
           className={cn(
             "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",
           )}
         >
           <FileImage className="w-3.5 h-3.5" />
-          Download model PNG (transparent)
+          Download PNG (figure, transparent)
         </button>
         <p className="text-[11px] text-muted-foreground mt-1">
-          The SVG embeds the high-res model and keeps dimensions, labels and axes
-          as editable vectors.
+          SVG keeps dimensions, labels and axes editable in Illustrator. PNG bakes
+          the whole figure for PowerPoint / quick paste.
         </p>
         {status && (
           <p className={cn(

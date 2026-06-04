@@ -7,6 +7,7 @@ import { ActivityBar } from "@/components/ActivityBar";
 import { Inspector }   from "@/components/Inspector";
 import { Viewport }    from "@/components/Viewport";
 import { ProjectView, ProjectEmpty } from "@/components/ProjectView";
+import { FiguresView } from "@/components/FiguresView";
 import { StatusBar }   from "@/components/StatusBar";
 import { useApp } from "@/store";
 import { type ParseResult } from "@/lib/types";
@@ -67,6 +68,9 @@ export default function App() {
         {/* Project view — full-area parameter tables, overlaid above the canvas
             but below the floating panels so the ActivityBar/Inspector stay usable. */}
         {tab === "project" && (structureCount > 0 ? <ProjectView /> : <ProjectEmpty />)}
+
+        {/* Figures view — the composed publication figure, full-area. */}
+        {tab === "figures" && <FiguresView />}
 
         {/* Panels float over the canvas — backdrop-filter blurs the 3D scene */}
         <div className="absolute inset-y-0 left-0 flex z-20 pointer-events-auto">
