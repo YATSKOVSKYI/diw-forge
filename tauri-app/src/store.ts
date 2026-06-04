@@ -7,10 +7,41 @@ import {
   type MaterialState, type TubeState, type TransformState,
   type SectionType, type RenderState, type RenderStats,
   type SimState, type SubstrateState, type MaterialPreset,
+  type Structure, type ProjectFileV1,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
 } from "@/lib/types";
+
+// ── Structure / project helpers ──────────────────────────────────────────────
+
+let _structureSeq = 0;
+function genId(): string {
+  _structureSeq += 1;
+  return `s-${Date.now().toString(36)}-${_structureSeq}`;
+}
+
+/** Viewport label for a generated scaffold — keep the "Scaffold" prefix because
+ *  Viewport.tsx keys trim/structure logic off `fileName.startsWith("Scaffold")`. */
+function scaffoldTag(p: PShapeScaffoldParams): string {
+  return `Scaffold ${p.structure_length}×${p.structure_width} mm`;
+}
+
+function makeStructure(
+  name: string,
+  scaffold: PShapeScaffoldParams = SCAFFOLD_DEFAULTS,
+  tubeDiameter = DEFAULT_TUBE.diameter,
+): Structure {
+  return {
+    id: genId(),
+    name,
+    scaffold,
+    tubeDiameter,
+    parsed: null,
+    thumbnail: null,
+    createdAt: Date.now(),
+  };
+}
 
 interface AppState {
   // UI
@@ -70,10 +101,25 @@ interface AppState {
   setSim:   (s: Partial<SimState>) => void;
   resetSim: () => void;
 
-  // Scaffold params
+  // Scaffold params (mirror of the active structure's params)
   scaffold:    PShapeScaffoldParams;
   setScaffold: (p: Partial<PShapeScaffoldParams>) => void;
   resetScaffold: () => void;
+
+  // ── Project: multiple named structures ──────────────────────────────────────
+  projectName: string;
+  setProjectName: (n: string) => void;
+  structures: Structure[];
+  activeId:   string;
+  addStructure:       () => void;
+  duplicateStructure: (id: string) => void;
+  selectStructure:    (id: string) => void;
+  removeStructure:    (id: string) => void;
+  renameStructure:    (id: string, name: string) => void;
+  reorderStructure:   (dragId: string, dropId: string) => void;
+  setStructureThumbnail: (id: string, dataUrl: string) => void;
+  loadProject:        (p: ProjectFileV1) => void;
+  getProject:         () => ProjectFileV1;
 
   // Substrate / print-plate
   substrate:      SubstrateState;
@@ -96,7 +142,9 @@ interface AppState {
 const initialTheme: Theme =
   document.documentElement.classList.contains("dark") ? "dark" : "light";
 
-export const useApp = create<AppState>((set) => ({
+const _initialStructure = makeStructure("Structure 1");
+
+export const useApp = create<AppState>((set, get) => ({
   tab:   "file",
   theme: initialTheme,
   setTab:   (tab)   => set({ tab }),
@@ -112,14 +160,26 @@ export const useApp = create<AppState>((set) => ({
 
   fileName: null,
   parsed:   null,
-  // Setting a new file also resets the visible layer range to the full extent.
-  setLoaded: (fileName, parsed) => set({
+  // Setting a new file also resets the visible layer range to the full extent,
+  // and caches the geometry into the active structure so switching back to it
+  // is instant (no re-generation needed).
+  setLoaded: (fileName, parsed) => set((s) => ({
     fileName, parsed,
     layerMin: 0,
     layerMax: Math.max(0, parsed.layer_count - 1),
     transform: DEFAULT_TRANSFORM,
-  }),
-  clearLoaded: () => set({ fileName: null, parsed: null, layerMin: 0, layerMax: 0 }),
+    structures: s.structures.map((st) =>
+      st.id === s.activeId
+        ? { ...st, parsed, tubeDiameter: s.scaffold.filament_diameter, thumbnail: null }
+        : st,
+    ),
+  })),
+  clearLoaded: () => set((s) => ({
+    fileName: null, parsed: null, layerMin: 0, layerMax: 0,
+    structures: s.structures.map((st) =>
+      st.id === s.activeId ? { ...st, parsed: null } : st,
+    ),
+  })),
 
   showGrid:    true,
   showTravel:  false,
@@ -169,9 +229,171 @@ export const useApp = create<AppState>((set) => ({
   setSim:   (s) => set((st) => ({ sim: { ...st.sim, ...s } })),
   resetSim: ()  => set({ sim: DEFAULT_SIM }),
 
-  scaffold:    SCAFFOLD_DEFAULTS,
-  setScaffold: (p) => set((s) => ({ scaffold: { ...s.scaffold, ...p } })),
-  resetScaffold: () => set({ scaffold: SCAFFOLD_DEFAULTS }),
+  scaffold:    _initialStructure.scaffold,
+  // Edits flow into BOTH the live mirror and the active structure so they
+  // persist when the user switches between structures.
+  setScaffold: (p) => set((s) => {
+    const scaffold = { ...s.scaffold, ...p };
+    return {
+      scaffold,
+      structures: s.structures.map((st) =>
+        st.id === s.activeId ? { ...st, scaffold } : st,
+      ),
+    };
+  }),
+  resetScaffold: () => set((s) => ({
+    scaffold: SCAFFOLD_DEFAULTS,
+    structures: s.structures.map((st) =>
+      st.id === s.activeId ? { ...st, scaffold: SCAFFOLD_DEFAULTS } : st,
+    ),
+  })),
+
+  // ── Project: structures ─────────────────────────────────────────────────────
+  projectName: "untitled",
+  setProjectName: (projectName) => set({ projectName }),
+  structures: [_initialStructure],
+  activeId:   _initialStructure.id,
+
+  // Add a new variant seeded from the current active structure's parameters
+  // (most common workflow: branch a design, then tweak).  Starts ungenerated.
+  addStructure: () => set((s) => {
+    const base = s.structures.find((st) => st.id === s.activeId);
+    const ns = makeStructure(
+      `Structure ${s.structures.length + 1}`,
+      { ...(base?.scaffold ?? SCAFFOLD_DEFAULTS) },
+      base?.tubeDiameter ?? DEFAULT_TUBE.diameter,
+    );
+    return {
+      structures: [...s.structures, ns],
+      activeId:   ns.id,
+      scaffold:   ns.scaffold,
+      parsed:     null,
+      fileName:   null,
+      layerMin: 0, layerMax: 0,
+      tube: { ...s.tube, diameter: ns.tubeDiameter },
+    };
+  }),
+
+  duplicateStructure: (id) => set((s) => {
+    const src = s.structures.find((st) => st.id === id);
+    if (!src) return {};
+    const copy: Structure = {
+      ...src,
+      id: genId(),
+      name: `${src.name} copy`,
+      createdAt: Date.now(),
+    };
+    const idx = s.structures.findIndex((st) => st.id === id);
+    const structures = [...s.structures];
+    structures.splice(idx + 1, 0, copy);
+    return {
+      structures,
+      activeId: copy.id,
+      scaffold: copy.scaffold,
+      parsed:   copy.parsed,
+      fileName: copy.parsed ? scaffoldTag(copy.scaffold) : null,
+      layerMin: 0,
+      layerMax: copy.parsed ? Math.max(0, copy.parsed.layer_count - 1) : 0,
+      tube: { ...s.tube, diameter: copy.tubeDiameter },
+    };
+  }),
+
+  selectStructure: (id) => set((s) => {
+    if (id === s.activeId) return {};
+    const t = s.structures.find((st) => st.id === id);
+    if (!t) return {};
+    return {
+      activeId: id,
+      scaffold: t.scaffold,
+      parsed:   t.parsed,
+      fileName: t.parsed ? scaffoldTag(t.scaffold) : null,
+      layerMin: 0,
+      layerMax: t.parsed ? Math.max(0, t.parsed.layer_count - 1) : 0,
+      tube: { ...s.tube, diameter: t.tubeDiameter },
+    };
+  }),
+
+  removeStructure: (id) => set((s) => {
+    if (s.structures.length <= 1) {
+      const fresh = makeStructure("Structure 1");
+      return {
+        structures: [fresh],
+        activeId:   fresh.id,
+        scaffold:   fresh.scaffold,
+        parsed:     null,
+        fileName:   null,
+        layerMin: 0, layerMax: 0,
+        tube: { ...s.tube, diameter: fresh.tubeDiameter },
+      };
+    }
+    const idx = s.structures.findIndex((st) => st.id === id);
+    const structures = s.structures.filter((st) => st.id !== id);
+    if (id !== s.activeId) return { structures };
+    const next = structures[Math.min(idx, structures.length - 1)];
+    return {
+      structures,
+      activeId: next.id,
+      scaffold: next.scaffold,
+      parsed:   next.parsed,
+      fileName: next.parsed ? scaffoldTag(next.scaffold) : null,
+      layerMin: 0,
+      layerMax: next.parsed ? Math.max(0, next.parsed.layer_count - 1) : 0,
+      tube: { ...s.tube, diameter: next.tubeDiameter },
+    };
+  }),
+
+  renameStructure: (id, name) => set((s) => ({
+    structures: s.structures.map((st) =>
+      st.id === id ? { ...st, name } : st,
+    ),
+  })),
+
+  // Move `dragId` to occupy `dropId`'s slot (drag-and-drop ranking).
+  reorderStructure: (dragId, dropId) => set((s) => {
+    if (dragId === dropId) return {};
+    const from = s.structures.findIndex((st) => st.id === dragId);
+    const to   = s.structures.findIndex((st) => st.id === dropId);
+    if (from < 0 || to < 0) return {};
+    const structures = [...s.structures];
+    const [moved] = structures.splice(from, 1);
+    structures.splice(to, 0, moved);
+    return { structures };
+  }),
+
+  setStructureThumbnail: (id, thumbnail) => set((s) => ({
+    structures: s.structures.map((st) =>
+      st.id === id ? { ...st, thumbnail } : st,
+    ),
+  })),
+
+  loadProject: (p) => set((s) => {
+    const structures: Structure[] = p.structures.map((st) => ({
+      ...st,
+      parsed: null,
+    }));
+    if (structures.length === 0) return {};
+    const active =
+      structures.find((st) => st.id === p.activeId) ?? structures[0];
+    return {
+      structures,
+      activeId: active.id,
+      scaffold: active.scaffold,
+      parsed:   null,
+      fileName: null,
+      layerMin: 0, layerMax: 0,
+      tube: { ...s.tube, diameter: active.tubeDiameter },
+    };
+  }),
+
+  getProject: () => {
+    const s = get();
+    return {
+      version: 1,
+      app: "gcode-studio",
+      activeId: s.activeId,
+      structures: s.structures.map(({ parsed: _parsed, ...rest }) => rest),
+    };
+  },
 
   substrate:      DEFAULT_SUBSTRATE,
   setSubstrate:   (s) => set((st) => ({ substrate: { ...st.substrate, ...s } })),

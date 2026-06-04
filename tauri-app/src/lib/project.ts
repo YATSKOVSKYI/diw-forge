@@ -1,0 +1,80 @@
+// Project file save / open helpers.
+//
+// File I/O goes through the Rust `save_project` / `open_project` commands
+// (see src-tauri/src/commands.rs) so the frontend needs no broad fs scope.
+// The user picks the path with the dialog plugin; we serialise the Zustand
+// project snapshot to JSON and hand the path + contents to Rust.
+
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { save, open } from "@tauri-apps/plugin-dialog";
+import { type ProjectFileV1, PROJECT_FILE_EXT } from "@/lib/types";
+
+const FILTERS = [{ name: "Scaffold Project", extensions: [PROJECT_FILE_EXT] }];
+
+/** Result of a save/open attempt. `null` path means the user cancelled. */
+export interface ProjectIoResult {
+  path: string | null;
+  error?: string;
+}
+
+/** Serialise and write a project. Prompts for a path with the save dialog. */
+export async function saveProjectToDisk(
+  project: ProjectFileV1,
+  suggestedName = "untitled",
+): Promise<ProjectIoResult> {
+  if (!isTauri()) {
+    return { path: null, error: "Saving requires the desktop app." };
+  }
+  try {
+    const path = await save({
+      defaultPath: `${suggestedName}.${PROJECT_FILE_EXT}`,
+      filters: FILTERS,
+    });
+    if (!path) return { path: null };
+    const contents = JSON.stringify(project, null, 2);
+    await invoke("save_project", { path, contents });
+    return { path };
+  } catch (e) {
+    return { path: null, error: String(e) };
+  }
+}
+
+/** Open a project file with the open dialog and parse it. */
+export async function openProjectFromDisk(): Promise<
+  ProjectIoResult & { project?: ProjectFileV1 }
+> {
+  if (!isTauri()) {
+    return { path: null, error: "Opening requires the desktop app." };
+  }
+  try {
+    const picked = await open({ multiple: false, filters: FILTERS });
+    const path = typeof picked === "string" ? picked : null;
+    if (!path) return { path: null };
+    const contents = await invoke<string>("open_project", { path });
+    const project = parseProject(contents);
+    return { path, project };
+  } catch (e) {
+    return { path: null, error: String(e) };
+  }
+}
+
+/** Validate + migrate a raw JSON string into a `ProjectFileV1`. */
+export function parseProject(text: string): ProjectFileV1 {
+  const raw = JSON.parse(text) as Partial<ProjectFileV1>;
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.structures)) {
+    throw new Error("Not a valid scaffold project file.");
+  }
+  // Only v1 exists today; future versions migrate here.
+  return {
+    version: 1,
+    app: "gcode-studio",
+    activeId: raw.activeId ?? raw.structures[0]?.id ?? "",
+    structures: raw.structures,
+  };
+}
+
+/** Derive a file-name stem from a full path (for the save-as default name). */
+export function pathStem(path: string): string {
+  const base = path.split(/[\\/]/).pop() ?? path;
+  return base.replace(/\.[^.]+$/, "");
+}

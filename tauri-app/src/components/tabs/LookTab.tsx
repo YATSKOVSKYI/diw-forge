@@ -112,12 +112,6 @@ export function LookTab() {
       {/* ── Shadows ────────────────────────────────────────────────────── */}
       <Section title="Shadows">
         <Switch label="High-quality shadows" checked={render.shadows} onChange={(v) => setRender({ shadows: v })} />
-        <Switch
-          label="Studio floor"
-          hint="Receives model shadows below the grid"
-          checked={render.studio_floor}
-          onChange={(v) => setRender({ studio_floor: v })}
-        />
         <div>
           <p className="text-[11px] text-muted-foreground mb-1.5">Shadow quality</p>
           <div className="grid grid-cols-4 gap-1">
@@ -145,9 +139,28 @@ export function LookTab() {
         <Slider label="Softness" value={render.shadow_softness} min={0} max={1} step={0.01} digits={2} disabled={!render.shadows} onChange={(v) => setRender({ shadow_softness: v })} />
       </Section>
 
+      {/* ── Grid ───────────────────────────────────────────────────────── */}
+      <Section title="Grid">
+        <Switch
+          label="Show grid"
+          hint="Reference grid on the Z = 0 print bed"
+          checked={showGrid}
+          onChange={setShowGrid}
+        />
+        <Slider
+          label="Spacing" unit="mm"
+          value={render.grid_spacing}
+          min={1} max={50} step={1} digits={0}
+          disabled={!showGrid}
+          onChange={(v) => setRender({ grid_spacing: Math.max(1, Math.round(v)) })}
+        />
+        <p className="text-[11px] text-muted-foreground">
+          Bound to the Z = 0 bed · {Math.round(600 / Math.max(1, render.grid_spacing))} divisions across 600 mm
+        </p>
+      </Section>
+
       {/* ── Display ────────────────────────────────────────────────────── */}
       <Section title="Display">
-        <Switch label="Show grid"   checked={showGrid}    onChange={setShowGrid} />
         <Switch
           label="CAD edge lines"
           hint="Shows silhouette and hard joins like a CAD viewport"
@@ -178,26 +191,12 @@ export function LookTab() {
       {/* ── Tube mesh ──────────────────────────────────────────────────── */}
       <Section title="Tube mesh">
         <Slider
-          label="Diameter" unit="mm"
-          value={tube.diameter} min={0.05} max={3.0} step={0.05} digits={2}
-          onChange={(v) => setTube({ diameter: v })}
-        />
-        <Slider
           label="Sides"
           value={tube.sides} min={3} max={64} step={1} digits={0}
           onChange={(v) => setTube({ sides: Math.round(v) })}
         />
-        {!brepPreview && (
-          <Slider
-            label="Corner sharpness"
-            value={tube.miter_limit} min={1.0} max={5.0} step={0.1} digits={1}
-            onChange={(v) => setTube({ miter_limit: v })}
-          />
-        )}
         <p className="text-[11px] text-muted-foreground">
-          {brepPreview
-            ? "Preview uses continuous tube rings; STEP export uses cadcore analytic surfaces"
-            : "Corner: 1 = bevel  ·  5 = sharp miter"}
+          Cross-section resolution of the rendered filament tubes.
         </p>
       </Section>
 

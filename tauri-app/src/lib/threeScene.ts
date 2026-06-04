@@ -53,7 +53,10 @@ const SHADOW_MAP_SIZE: Record<ShadowQuality, number> = {
 export class ThreeScene {
   private renderer: THREE.WebGLRenderer;
   private scene:    THREE.Scene;
-  private camera:   THREE.PerspectiveCamera;
+  // Pure-CAD orthographic projection (parallel, no perspective distortion).
+  private camera:   THREE.OrthographicCamera;
+  /** Half the visible world height (world units) — drives the ortho frustum. */
+  private orthoHalfH = 90;
   private controls?: OrbitControls;
 
   private modelGroup: THREE.Group;
@@ -95,6 +98,8 @@ export class ThreeScene {
   private customSubstrateNormalMap: THREE.CanvasTexture | null = null;
   private grid:     THREE.GridHelper;
   private gridGroup: THREE.Group;
+  private gridSpacing = 10;          // mm between grid lines (rebuilt on change)
+  private static readonly GRID_SIZE = 600;
   private ground:   THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
   private keyLight: THREE.DirectionalLight;
   private fillLight: THREE.DirectionalLight;
@@ -120,6 +125,15 @@ export class ThreeScene {
   private gizmoRefs: Array<HTMLElement | null> = [];
   private readonly _gizmoM = new THREE.Matrix4();   // scratch — extractRotation
   private readonly _gizmoV = new THREE.Vector3();   // scratch — per-axis vec
+  // Professional CAD ViewCube: a CSS-3D cube whose container is driven by the
+  // camera orientation each frame (see updateViewCube).
+  private viewCubeEl: HTMLElement | null = null;
+  private cubeAxisEls: Array<HTMLElement | null> = [];   // 6 billboarded X/Y/Z ± labels
+  private readonly _cubeM = new THREE.Matrix4();    // scratch — cube rotation
+  private readonly _clipCenter = new THREE.Vector3(); // scratch — clip-plane fit
+  // ViewCube widget geometry (must match ViewCube.tsx).
+  private static readonly CUBE_BOX = 104;   // widget box (px)
+  private static readonly CUBE_AXIS_R = 46; // axis-label orbit radius (px)
   // Container px, projection radii for +/- axes, and 6 axis directions.
   private static readonly GZ_SZ  = 90;
   private static readonly GZ_R_P = 29;   // radius to positive-axis ball centre
@@ -149,7 +163,9 @@ export class ThreeScene {
     this.theme = theme;
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
-      alpha:     false,
+      // alpha buffer enables transparent-background figure capture (see
+      // captureFigurePng).  On-screen the opaque scene.background still fills.
+      alpha:     true,
       premultipliedAlpha: false,
       powerPreference: "high-performance",
       stencil: true,
@@ -172,7 +188,11 @@ export class ThreeScene {
     this.modelGroup.matrixAutoUpdate = false;
     this.scene.add(this.modelGroup);
 
-    this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
+    // Orthographic = "pure CAD": parallel projection, zero perspective warp.
+    // Frustum is set from the canvas aspect + orthoHalfH in resize(); near/far
+    // are tightened every frame around the model (updateClipPlanes) so thin
+    // coplanar faces don't z-fight.
+    this.camera = new THREE.OrthographicCamera(-90, 90, 90, -90, 0.1, 5000);
     // G-code uses Z = up.  Tell OrbitControls so orbit feels natural.
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(120, -120, 90);
@@ -282,7 +302,7 @@ export class ThreeScene {
       this.renderer = new THREE.WebGLRenderer({
         canvas,
         antialias: true,
-        alpha: false,
+        alpha: true,
         premultipliedAlpha: false,
         powerPreference: "high-performance",
         stencil: true,
@@ -305,8 +325,9 @@ export class ThreeScene {
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.minDistance = 1;
-    this.controls.maxDistance = 2000;
+    // For an orthographic camera, OrbitControls dollies via camera.zoom.
+    this.controls.minZoom = 0.05;
+    this.controls.maxZoom = 200;
     this.controls.mouseButtons = {
       LEFT:   THREE.MOUSE.ROTATE,
       MIDDLE: THREE.MOUSE.PAN,
@@ -322,8 +343,10 @@ export class ThreeScene {
       if (!this.running) return;
       this.advanceSnapAnim();
       this.controls?.update();
+      this.updateClipPlanes();
       this.renderer.render(this.scene, this.camera);
       this.updateGizmoAxesDom();
+      this.updateViewCube();
       this.updateStats(now);
       this.rafId = requestAnimationFrame(loop);
     };
@@ -336,7 +359,17 @@ export class ThreeScene {
     const w = parent.clientWidth, h = parent.clientHeight;
     if (w === 0 || h === 0) return;
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
+    this.updateOrthoFrustum(w / h);
+  }
+
+  /** Recompute the orthographic frustum from the canvas aspect + orthoHalfH. */
+  private updateOrthoFrustum(aspect: number) {
+    const halfH = this.orthoHalfH;
+    const halfW = halfH * aspect;
+    this.camera.left = -halfW;
+    this.camera.right = halfW;
+    this.camera.top = halfH;
+    this.camera.bottom = -halfH;
     this.camera.updateProjectionMatrix();
   }
 
@@ -536,6 +569,8 @@ export class ThreeScene {
     this.keyLight.castShadow = r.shadows;
     this.ground.visible = r.studio_floor;
     this.ground.receiveShadow = r.shadows;
+
+    if (r.grid_spacing) this.setGridSpacing(r.grid_spacing);
     this.keyLight.shadow.intensity = r.shadow_strength;
     this.keyLight.shadow.radius = 1 + r.shadow_softness * 6;
     this.keyLight.shadow.blurSamples = Math.round(4 + r.shadow_softness * 16);
@@ -1130,6 +1165,34 @@ export class ThreeScene {
     this.gridGroup.visible = visible;
   }
 
+  /** Set the reference grid line spacing (mm) — rebuilds only when it changes. */
+  setGridSpacing(spacing: number) {
+    if (Math.abs(spacing - this.gridSpacing) > 1e-6) this.rebuildGrid(spacing);
+  }
+
+  /** Rebuild the reference grid with a new line spacing (mm). */
+  private rebuildGrid(spacing: number) {
+    const clamped = Math.max(0.5, spacing);
+    this.gridSpacing = clamped;
+    const size = ThreeScene.GRID_SIZE;
+    const divisions = Math.max(2, Math.round(size / clamped));
+
+    this.gridGroup.remove(this.grid);
+    this.grid.geometry.dispose();
+    (this.grid.material as THREE.Material).dispose();
+
+    this.grid = new THREE.GridHelper(
+      size, divisions,
+      this.theme === "dark" ? 0x3a4760 : 0x9aaac0,
+      this.theme === "dark" ? 0x232a3a : 0xcad5e3,
+    );
+    (this.grid.material as THREE.Material).transparent = true;
+    (this.grid.material as THREE.Material).opacity = 0.55;
+    this.grid.rotation.x = Math.PI / 2; // XZ → XY (bed at Z = 0)
+    this.grid.renderOrder = -1;
+    this.gridGroup.add(this.grid);
+  }
+
   setTheme(theme: "light" | "dark") {
     this.theme = theme;
     this.scene.background = new THREE.Color(SCENE_BACKGROUND[theme]);
@@ -1219,15 +1282,178 @@ export class ThreeScene {
     if (!this.lastBounds) return;
     const center = new THREE.Vector3().addVectors(this.lastBounds.min, this.lastBounds.max).multiplyScalar(0.5);
     const size   = new THREE.Vector3().subVectors(this.lastBounds.max, this.lastBounds.min);
-    const radius = Math.max(size.x, size.y, size.z) * 0.6;
-    const dist   = radius / Math.tan((this.camera.fov / 2) * Math.PI / 180) * 1.7;
+    // Half the bounding-sphere radius drives the ortho view height (+ padding).
+    const radius = size.length() * 0.5;
 
-    // ISO-ish direction from current camera angle
+    // Orthographic: the on-screen size is the frustum, not the distance.  We set
+    // orthoHalfH to frame the model, reset zoom, and place the camera at a fixed
+    // stand-off (only used for orbit pivot + near/far ordering).
+    this.orthoHalfH = Math.max(radius * 1.15, 1);
+    this.camera.zoom = 1;
+    const aspect =
+      this.canvas && this.canvas.parentElement
+        ? this.canvas.parentElement.clientWidth / this.canvas.parentElement.clientHeight
+        : 1;
+    this.updateOrthoFrustum(aspect);
+
+    // Keep the current viewing direction (or default to ISO).
     const dir = new THREE.Vector3().subVectors(this.camera.position, this.controls?.target ?? new THREE.Vector3()).normalize();
-    if (dir.lengthSq() === 0) dir.set(1, 1, 1).normalize();
-    this.camera.position.copy(center).addScaledVector(dir, dist);
+    if (dir.lengthSq() === 0) dir.set(1, -1, 1).normalize();
+    const standoff = radius * 3 + 10;
+    this.camera.position.copy(center).addScaledVector(dir, standoff);
     this.controls?.target.copy(center);
     this.controls?.update();
+  }
+
+  /**
+   * Render one frame and capture a small JPEG data-URL preview of the current
+   * viewport.  Must render synchronously immediately before reading the canvas
+   * because the WebGL context is created without `preserveDrawingBuffer`, so the
+   * back-buffer is only valid right after a `render()` call (before compositing).
+   */
+  captureThumbnail(outW = 192, outH = 120): string | null {
+    try {
+      this.renderer.render(this.scene, this.camera);
+      const src = this.renderer.domElement;
+      const sw = src.width;
+      const sh = src.height;
+      if (!sw || !sh) return null;
+
+      // Center-crop the (wide) viewport to the thumbnail's aspect ratio so the
+      // model — framed/centred by fitToBounds — fills the card cleanly without
+      // being sliced by the card's object-fit.  The full model stays visible
+      // because it occupies the centre of the framed view.
+      const targetAspect = outW / outH;
+      let cropW = sw;
+      let cropH = Math.round(sw / targetAspect);
+      if (cropH > sh) {
+        cropH = sh;
+        cropW = Math.round(sh * targetAspect);
+      }
+      const cropX = Math.round((sw - cropW) / 2);
+      const cropY = Math.round((sh - cropH) / 2);
+
+      const off = document.createElement("canvas");
+      off.width = outW;
+      off.height = outH;
+      const ctx = off.getContext("2d");
+      if (!ctx) return null;
+      // Fill with the scene background so transparent areas aren't black.
+      ctx.fillStyle = this.theme === "dark" ? "#0b0b0f" : "#f5f5f7";
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(src, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
+      return off.toDataURL("image/jpeg", 0.78);
+    } catch {
+      return null;
+    }
+  }
+
+  // ── Publication figures ─────────────────────────────────────────────────────
+
+  /**
+   * Render the model to a transparent high-resolution PNG from a canonical
+   * figure view, and return a projection function so the caller can overlay
+   * vector SVG dimensions exactly on top of the raster.  Decorations (grid,
+   * ground, substrate) are hidden so the figure shows only the part.
+   */
+  buildFigureView(
+    view: "top" | "front" | "right" | "iso",
+    w: number,
+    h: number,
+  ): {
+    png: string;
+    width: number;
+    height: number;
+    bounds: { min: [number, number, number]; max: [number, number, number] };
+    project: (p: [number, number, number]) => { x: number; y: number };
+  } | null {
+    const b = this.lastBounds;
+    if (!b) return null;
+
+    const center = new THREE.Vector3().addVectors(b.min, b.max).multiplyScalar(0.5);
+    const size = new THREE.Vector3().subVectors(b.max, b.min);
+    const radius = Math.max(size.length() * 0.5, 1);
+
+    const dirs: Record<string, [number, number, number]> = {
+      top:   [0, 0, 1],
+      front: [0, -1, 0],
+      right: [1, 0, 0],
+      iso:   [1, -1, 0.85],
+    };
+    const ups: Record<string, [number, number, number]> = {
+      top:   [0, 1, 0],
+      front: [0, 0, 1],
+      right: [0, 0, 1],
+      iso:   [0, 0, 1],
+    };
+    const dir = new THREE.Vector3(...dirs[view]).normalize();
+    const up = new THREE.Vector3(...ups[view]).normalize();
+
+    const aspect = w / h;
+    const halfH = radius * 1.42; // extra margin so dimension lines fit in-frame
+    const standoff = radius * 4 + 10;
+    const cam = new THREE.OrthographicCamera(
+      -halfH * aspect, halfH * aspect, halfH, -halfH,
+      standoff - radius * 3, standoff + radius * 3,
+    );
+    cam.up.copy(up);
+    cam.position.copy(center).addScaledVector(dir, standoff);
+    cam.lookAt(center);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const png = this.renderTransparent(cam, w, h);
+
+    const project = (p: [number, number, number]) => {
+      const v = new THREE.Vector3(p[0], p[1], p[2]).project(cam);
+      return { x: (v.x * 0.5 + 0.5) * w, y: (1 - (v.y * 0.5 + 0.5)) * h };
+    };
+
+    return {
+      png,
+      width: w,
+      height: h,
+      bounds: {
+        min: [b.min.x, b.min.y, b.min.z],
+        max: [b.max.x, b.max.y, b.max.z],
+      },
+      project,
+    };
+  }
+
+  /** Render the scene with `cam` at w×h onto a transparent background → PNG. */
+  private renderTransparent(cam: THREE.Camera, w: number, h: number): string {
+    const oldBg = this.scene.background;
+    const gV = this.gridGroup.visible;
+    const grV = this.ground.visible;
+    const subV = this.substrateMesh ? this.substrateMesh.visible : false;
+
+    this.gridGroup.visible = false;
+    this.ground.visible = false;
+    if (this.substrateMesh) this.substrateMesh.visible = false;
+    this.scene.background = null;
+
+    const oldRatio = this.renderer.getPixelRatio();
+    const oldSize = new THREE.Vector2();
+    this.renderer.getSize(oldSize);
+
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(w, h, false);
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.clear();
+    this.renderer.render(this.scene, cam);
+    const url = this.renderer.domElement.toDataURL("image/png");
+
+    // Restore live rendering state.
+    this.renderer.setClearColor(SCENE_BACKGROUND[this.theme], 1);
+    this.renderer.setPixelRatio(oldRatio);
+    this.renderer.setSize(oldSize.x, oldSize.y, false);
+    this.scene.background = oldBg;
+    this.gridGroup.visible = gV;
+    this.ground.visible = grV;
+    if (this.substrateMesh) this.substrateMesh.visible = subV;
+    this.resize();
+    return url;
   }
 
   /** Snap the camera to a canonical view (Z-up world) with smooth animation. */
@@ -1266,6 +1492,134 @@ export class ThreeScene {
     const target = this.controls?.target ?? new THREE.Vector3();
     const r = this.camera.position.distanceTo(target) || 200;
     this.startSnapAnim(target.clone(), v[0], v[1], r);
+  }
+
+  /**
+   * Snap the camera to look from an arbitrary direction (ViewCube faces, edges
+   * and corners).  `dir` points FROM the target TOWARD the camera in world
+   * space; it does not need to be normalised.  World-Z stays up unless the
+   * direction is (anti)parallel to Z (top/bottom), where Y is used instead so
+   * the up vector is well-defined.
+   */
+  snapToDirection(dir: readonly [number, number, number]) {
+    const d = new THREE.Vector3(dir[0], dir[1], dir[2]);
+    if (d.lengthSq() < 1e-9) return;
+    d.normalize();
+    const worldUp = new THREE.Vector3(0, 0, 1);
+    const up =
+      Math.abs(d.dot(worldUp)) > 0.999
+        ? new THREE.Vector3(0, 1, 0)
+        : worldUp.clone();
+    const target = this.controls?.target ?? new THREE.Vector3();
+    const r = this.camera.position.distanceTo(target) || 200;
+    this.startSnapAnim(target.clone(), d, up, r);
+  }
+
+  /**
+   * Adaptive near/far clip planes — the single biggest win for "geometry not
+   * breaking".  Each frame we wrap the planes tightly around the model: a large
+   * near (just in front of the part) concentrates depth-buffer precision where
+   * the geometry is, so thin coplanar faces (electrode plates, filament
+   * tangencies) stop z-fighting.  `far` still clears the reference grid.
+   *
+   * Old fixed 0.1 / 5000 gave a near:far ratio of 50 000 → visible flicker;
+   * this keeps it around 10.
+   */
+  private updateClipPlanes() {
+    // Orthographic depth is LINEAR, so a wide near/far range costs almost no
+    // precision (no z-fighting like a perspective camera would have).  We
+    // therefore use a *generous* slab that always contains both the model and
+    // the 600 mm reference grid — tight planes were clipping the grid (and
+    // sometimes the model when zoomed in).  A negative `near` is valid for an
+    // orthographic camera, so the near edge of the grid is never sliced off.
+    const b = this.lastBounds;
+    if (b) {
+      this._clipCenter.addVectors(b.min, b.max).multiplyScalar(0.5);
+    } else {
+      this._clipCenter.set(0, 0, 0);
+    }
+    const radius = b ? b.max.distanceTo(b.min) * 0.5 : 50;
+
+    const camDist = this.camera.position.distanceTo(this._clipCenter);
+    // Farthest grid corner from the view centre (grid half-diagonal ≈ 425),
+    // offset by how far the model centre sits from the world origin.
+    const gridReach = Math.hypot(this._clipCenter.x, this._clipCenter.y) + 425;
+    const reach = Math.max(radius * 1.5, gridReach) + 80;
+
+    const near = camDist - reach;
+    const far = camDist + reach;
+    if (Math.abs(this.camera.near - near) > 1 || Math.abs(this.camera.far - far) > 1) {
+      this.camera.near = near;
+      this.camera.far = far;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  // ── CAD ViewCube ────────────────────────────────────────────────────────────
+
+  /** Register the rotating CSS-3D cube element produced by <ViewCube>. */
+  setViewCubeEl(el: HTMLElement | null) {
+    this.viewCubeEl = el;
+  }
+
+  /** Register the 6 billboarded axis-label elements (order = GZ_DIRS). */
+  setCubeAxisEls(els: Array<HTMLElement | null>) {
+    this.cubeAxisEls = els;
+  }
+
+  /**
+   * Drive the ViewCube: rotate it to match the camera so the face currently
+   * pointing at the viewer is the world face the camera is looking at.
+   *
+   * The transform is `FlipY · R`, where `R` is the world→eye rotation (same
+   * projection the axis gizmo uses) and `FlipY` converts eye-space (+Y up) to
+   * CSS-space (+Y down).  Three's `Matrix4.elements` is column-major, matching
+   * CSS `matrix3d(...)` argument order, so we negate the Y output row in place.
+   */
+  private updateViewCube() {
+    const el = this.viewCubeEl;
+    if (!el && this.cubeAxisEls.length === 0) return;
+
+    this._cubeM.extractRotation(this.camera.matrixWorldInverse);
+    const e = this._cubeM.elements;
+
+    if (el) {
+      // Negate the Y output row (indices 1,5,9,13) → FlipY · R.
+      const m = [
+        e[0],  -e[1],  e[2],  e[3],
+        e[4],  -e[5],  e[6],  e[7],
+        e[8],  -e[9],  e[10], e[11],
+        e[12], -e[13], e[14], e[15],
+      ];
+      el.style.transform = `matrix3d(${m.map((n) => n.toFixed(6)).join(",")})`;
+    }
+
+    // Billboarded axis labels: project each world axis to the widget plane so
+    // the letters always stay upright and just orbit the cube.
+    if (this.cubeAxisEls.length > 0) {
+      const HW = ThreeScene.CUBE_BOX / 2;
+      const R = ThreeScene.CUBE_AXIS_R;
+      for (let i = 0; i < 6; i++) {
+        const lbl = this.cubeAxisEls[i];
+        if (!lbl) continue;
+        const [ax, ay, az] = ThreeScene.GZ_DIRS[i];
+        this._gizmoV.set(ax, ay, az).applyMatrix4(this._cubeM);
+        const sx = this._gizmoV.x * R;
+        const sy = -this._gizmoV.y * R; // CSS Y is down
+        const depth = this._gizmoV.z;   // +1 = toward viewer
+        const half = 9;
+        const cx = HW + sx - half;
+        const cy = HW + sy - half;
+        const sc = 0.82 + depth * 0.18;
+        lbl.style.transform = `translate(${cx.toFixed(1)}px,${cy.toFixed(1)}px) scale(${sc.toFixed(3)})`;
+        lbl.style.zIndex = String(Math.round((depth + 1) * 500 + 10));
+        const isPos = i % 2 === 0;
+        lbl.style.opacity = (isPos
+          ? Math.max(0.45, 0.6 + depth * 0.4)
+          : Math.max(0.18, 0.3 + depth * 0.35)
+        ).toFixed(3);
+      }
+    }
   }
 
   /**
@@ -1387,6 +1741,8 @@ export class ThreeScene {
     this.resizeObs?.disconnect();
     this.controls?.dispose();
     this.gizmoRefs = [];
+    this.viewCubeEl = null;
+    this.cubeAxisEls = [];
     this.clearSim();
     this.normalMap?.dispose();
     this.substrateNormalMap?.dispose();

@@ -5,7 +5,7 @@ import { ChevronUp, ChevronDown, Lock, Unlock } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface Props {
-  label?:   string;
+  label?:   React.ReactNode;
   unit?:    string;
   value:    number;
   min:      number;

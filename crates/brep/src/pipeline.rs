@@ -310,28 +310,39 @@ pub fn write_brep_step(
         // faces, so electrodes sit flush against the outermost trim plane.
         let (y_lo, y_hi) = electrode_y_bounds(params, &capped_tps);
 
-        let xmin = if params.structure_length > 0.0 {
-            0.0
-        } else {
-            capped_tps
-                .iter()
-                .flat_map(|tp| tp.points.iter())
-                .map(|p| p[0])
-                .fold(f64::MAX, f64::min)
-        };
-        let xmax = if params.structure_length > 0.0 {
-            params.structure_length
-        } else {
-            capped_tps
-                .iter()
-                .flat_map(|tp| tp.points.iter())
-                .map(|p| p[0])
-                .fold(f64::MIN, f64::max)
-        };
-        let zmin = 0.0;
-        let zmax = params.layer_spacing
-            * capped_tps.iter().map(|tp| tp.layer).max().unwrap_or(0) as f64
-            + params.radius * 2.0;
+        // ── Electrode XZ footprint: flush with the scaffold filament envelope ──
+        //
+        // The plate must sit flush with the scaffold on all four XZ sides
+        // (top, bottom, left, right).  Each swept filament is a tube of
+        // `params.radius` around its centreline, so the physical envelope
+        // extends exactly one radius past the extreme centreline points.
+        //
+        // Deriving the box straight from the ACTUAL swept toolpath points
+        // (not from structure_length / layer-index math, which is offset by
+        // the first-layer height and the terminal hemispheres) guarantees the
+        // plate is flush with the geometry that is really exported:
+        //   * layer k sits at z = (k+1)·layer_spacing  → z_lo = layer_spacing
+        //   * tube surface adds ±radius on every side.
+        let r = params.radius;
+        let mut x_lo = f64::MAX;
+        let mut x_hi = f64::MIN;
+        let mut z_lo = f64::MAX;
+        let mut z_hi = f64::MIN;
+        for tp in &capped_tps {
+            for p in &tp.points {
+                x_lo = x_lo.min(p[0]);
+                x_hi = x_hi.max(p[0]);
+                z_lo = z_lo.min(p[2]);
+                z_hi = z_hi.max(p[2]);
+            }
+        }
+        // Guard against an empty point set (degenerate scaffold): skip the
+        // electrodes rather than emit a box with garbage f64::MAX extents.
+        if x_lo.is_finite() && z_lo.is_finite() {
+        let xmin = x_lo - r;
+        let xmax = x_hi + r;
+        let zmin = z_lo - r;
+        let zmax = z_hi + r;
 
         let th = params.electrode_thickness;
         let trim_side = params.trim_side.as_deref().unwrap_or("both");
@@ -373,6 +384,7 @@ pub fn write_brep_step(
 
         if has_left  { build_electrode!(y_lo - th, y_lo,       "electrode_left"); }
         if has_right { build_electrode!(y_hi,       y_hi + th, "electrode_right"); }
+        } // end flush-envelope guard
     }
 
     // в”Ђв”Ђ Fuse (geometric Boolean union) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -1356,6 +1368,102 @@ mod tests {
     use gcode_parser::SectionType;
     use scaffold_gen::{generate_p_shape_scaffold, PShapeScaffoldParams};
     use std::sync::atomic::AtomicUsize;
+
+    /// Parse the XZ bounding box of the real B-Rep **vertices** in the export.
+    ///
+    /// Only `CARTESIAN_POINT('v',…)` points are counted — those are the actual
+    /// VERTEX_POINT positions on the solid boundary.  Carrier-surface reference
+    /// points (a face's infinite-plane origin, circle centres, line origins —
+    /// e.g. the electrode cap plane origin at (0, y, 0)) are NOT part of the
+    /// visible solid and would pollute the bounds with off-geometry values.
+    fn step_xz_bounds(step: &str) -> (f64, f64, f64, f64) {
+        let (mut x_lo, mut x_hi, mut z_lo, mut z_hi) =
+            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for line in step.lines() {
+            if !line.contains("CARTESIAN_POINT('v',") {
+                continue;
+            }
+            let Some(open) = line.find("CARTESIAN_POINT") else { continue };
+            // coordinates live in the last (...) tuple on the line
+            let tail = &line[open..];
+            // The coordinate tuple is the LAST '(' … ')' pair; `rfind('(')`
+            // lands on the tuple's own opening paren, then the very next ')'
+            // closes it (must use the inner ')' — the outer one belongs to the
+            // enclosing CARTESIAN_POINT(...) call).
+            let Some(lp) = tail.rfind('(') else { continue };
+            let inner = &tail[lp + 1..];
+            let Some(rp) = inner.find(')') else { continue };
+            let nums: Vec<f64> = inner[..rp]
+                .split(',')
+                .filter_map(|s| s.trim().parse::<f64>().ok())
+                .collect();
+            if nums.len() != 3 { continue; }
+            x_lo = x_lo.min(nums[0]); x_hi = x_hi.max(nums[0]);
+            z_lo = z_lo.min(nums[2]); z_hi = z_hi.max(nums[2]);
+        }
+        (x_lo, x_hi, z_lo, z_hi)
+    }
+
+    /// The silver electrode plate must sit **flush** with the scaffold filament
+    /// envelope on all four XZ sides (top, bottom, left, right).  The envelope
+    /// is the centreline bounding box expanded by one filament radius (the tube
+    /// surface).  Before the fix the plate used `zmin = 0` / layer-index math,
+    /// so it hung below the scaffold and fell short on top.
+    #[test]
+    fn electrode_is_flush_with_scaffold_envelope() {
+        let mut scaffold = PShapeScaffoldParams::default();
+        scaffold.layer_count = 4;
+        scaffold.skirt_loops = 0;
+
+        let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
+        let toolpaths =
+            crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
+        assert!(!toolpaths.is_empty(), "scaffold produced no toolpaths");
+
+        let r = scaffold.filament_diameter as f64 * 0.5;
+
+        // Centreline XZ bbox of the actual swept filaments.
+        let (mut cx_lo, mut cx_hi, mut cz_lo, mut cz_hi) =
+            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for tp in &toolpaths {
+            for p in &tp.points {
+                cx_lo = cx_lo.min(p[0]); cx_hi = cx_hi.max(p[0]);
+                cz_lo = cz_lo.min(p[2]); cz_hi = cz_hi.max(p[2]);
+            }
+        }
+        // Expected flush plate extents = envelope = centreline bbox ± radius.
+        let (ex_lo, ex_hi, ez_lo, ez_hi) =
+            (cx_lo - r, cx_hi + r, cz_lo - r, cz_hi + r);
+
+        let params = BrepParams {
+            radius: r,
+            structure_length: scaffold.structure_length as f64,
+            structure_width: scaffold.structure_width as f64,
+            layer_spacing: scaffold.layer_spacing as f64,
+            electrodes_enabled: true,
+            electrode_thickness: 0.5,
+            electrode_corner_radius: 0.1,
+            ..BrepParams::default()
+        };
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step = String::from_utf8(out).unwrap();
+
+        let (gx_lo, gx_hi, gz_lo, gz_hi) = step_xz_bounds(&step);
+
+        // The exported geometry's outermost XZ extents must equal the flush
+        // envelope: the electrode reaches exactly these, nothing exceeds them.
+        let tol = 1.0e-4;
+        assert!((gz_lo - ez_lo).abs() < tol,
+            "plate not flush at bottom: export z_min={gz_lo:.4}, expected {ez_lo:.4}");
+        assert!((gz_hi - ez_hi).abs() < tol,
+            "plate not flush at top: export z_max={gz_hi:.4}, expected {ez_hi:.4}");
+        assert!((gx_lo - ex_lo).abs() < tol,
+            "plate not flush at left: export x_min={gx_lo:.4}, expected {ex_lo:.4}");
+        assert!((gx_hi - ex_hi).abs() < tol,
+            "plate not flush at right: export x_max={gx_hi:.4}, expected {ex_hi:.4}");
+    }
 
     #[test]
     fn sharp_corner_exports_miter_ellipse() {

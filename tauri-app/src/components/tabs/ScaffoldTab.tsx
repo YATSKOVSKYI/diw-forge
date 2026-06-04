@@ -6,6 +6,7 @@ import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Button }   from "@/components/ui/Button";
 import { Switch }   from "@/components/ui/Toggle";
+import { SciLabel, SYM } from "@/lib/sci";
 import { useApp }   from "@/store";
 import {
   type GcodeExportResult, type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
@@ -629,7 +630,7 @@ export function ScaffoldTab() {
       {/* ── Structure ───────────────────────────────────────────────────────── */}
       <Section title="Structure">
         <Slider
-          label="Length" unit="mm"
+          label={<SciLabel sym={SYM.L} desc="Length" />} unit="mm"
           value={params.structure_length}
           min={0.5} max={200} step={0.5} digits={1}
           locked={lockedParams.length}
@@ -637,7 +638,7 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ structure_length: v })}
         />
         <Slider
-          label="Width" unit="mm"
+          label={<SciLabel sym={SYM.W} desc="Width" />} unit="mm"
           value={params.structure_width}
           min={0.5} max={200} step={0.5} digits={1}
           locked={lockedParams.width}
@@ -655,7 +656,7 @@ export function ScaffoldTab() {
       {/* ── Filament ────────────────────────────────────────────────────────── */}
       <Section title="Filament">
         <Slider
-          label="Diameter" unit="mm"
+          label={<SciLabel sym={SYM.d} desc="Diameter" />} unit="mm"
           value={params.filament_diameter}
           min={0.05} max={5} step={0.01} digits={2}
           locked={lockedParams.diameter}
@@ -663,7 +664,7 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ filament_diameter: v })}
         />
         <Slider
-          label="Spacing" unit="mm"
+          label={<SciLabel sym={SYM.hp} desc="Filament spacing" />} unit="mm"
           value={params.filament_spacing}
           min={0.05} max={20} step={0.05} digits={2}
           locked={lockedParams.spacing}
@@ -678,7 +679,7 @@ export function ScaffoldTab() {
         />
         {params.line_path_radius > 0 && linePathAvailable && (
           <Slider
-            label="Path radius" unit="mm"
+            label={<SciLabel sym={SYM.Rp} desc="Path radius" />} unit="mm"
             value={clamp(params.line_path_radius, minLinePathRadius, maxLinePathRadius)}
             min={minLinePathRadius} max={maxLinePathRadius} step={PATH_RADIUS_STEP} digits={2}
             onChange={(v) => commitScaffold({ line_path_radius: v })}
@@ -714,7 +715,7 @@ export function ScaffoldTab() {
       {/* ── Layers ──────────────────────────────────────────────────────────── */}
       <Section title="Layers">
         <Slider
-          label="Count"
+          label={<SciLabel sym={SYM.N} desc="Layer count" />}
           value={params.layer_count}
           min={1} max={100} step={1} digits={0}
           locked={lockedParams.layers}
@@ -722,7 +723,7 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ layer_count: Math.max(1, Math.round(v)) })}
         />
         <Slider
-          label="Spacing" unit="mm"
+          label={<SciLabel sym={SYM.hl} desc="Layer height" />} unit="mm"
           value={params.layer_spacing}
           min={0.01} max={5} step={0.01} digits={2}
           onChange={(v) => commitScaffold({ layer_spacing: v })}

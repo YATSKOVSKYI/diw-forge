@@ -119,6 +119,37 @@ pub fn export_scaffold_gcode(
     Ok(GcodeExportResult { path, extrude_moves, travel_moves, total_segments })
 }
 
+// ── Project file I/O ──────────────────────────────────────────────────────────
+//
+// A project is just a JSON document produced by the frontend store
+// (`ProjectFileV1`).  We keep file I/O in Rust — matching the rest of this app —
+// so the frontend never needs broad `fs` scope permissions: the user picks the
+// path via the dialog plugin, then we read/write it here.
+
+/// Persist a project JSON document to `path`.
+#[tauri::command]
+pub fn save_project(path: String, contents: String) -> Result<(), String> {
+    fs::write(&path, contents).map_err(|e| format!("save failed: {e}"))
+}
+
+/// Read a project JSON document from `path`.
+#[tauri::command]
+pub fn open_project(path: String) -> Result<String, String> {
+    fs::read_to_string(&path).map_err(|e| format!("open failed: {e}"))
+}
+
+/// Write a UTF-8 text file (used for SVG figure export).
+#[tauri::command]
+pub fn save_text_file(path: String, contents: String) -> Result<(), String> {
+    fs::write(&path, contents).map_err(|e| format!("save failed: {e}"))
+}
+
+/// Write a binary file from raw bytes (used for PNG figure export).
+#[tauri::command]
+pub fn save_binary_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
+    fs::write(&path, bytes).map_err(|e| format!("save failed: {e}"))
+}
+
 // ── Mesh building ───────────────────────────────────────────────────────────
 
 /// SoA mesh representation sent to the Three.js viewport.  Each array holds

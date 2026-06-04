@@ -11,11 +11,15 @@ import { ExportTab }   from "@/components/tabs/ExportTab";
 import { ScaffoldTab } from "@/components/tabs/ScaffoldTab";
 import { SimulateTab } from "@/components/tabs/SimulateTab";
 import { FemTab }      from "@/components/tabs/FemTab";
+import { ProjectTab }  from "@/components/tabs/ProjectTab";
+import { FiguresTab }  from "@/components/tabs/FiguresTab";
 import { MaterialBall } from "@/components/ui/MaterialBall";
 import { PRESET_COLORS } from "@/lib/materialBallRenderer";
 
 const TITLES: Record<Tab, { title: string; sub: string }> = {
   file:      { title: "File",      sub: "Open and inspect G-code" },
+  project:   { title: "Project",   sub: "Structures · parameters · copy tables" },
+  figures:   { title: "Figures",   sub: "Dimensioned views · vector SVG export" },
   material:  { title: "Material",  sub: "Presets · fine-tune · save" },
   render:    { title: "Render",    sub: "Environment · shadows · tube mesh · display" },
   model:     { title: "Model",     sub: "Transform · orient · place" },
@@ -111,6 +115,8 @@ function TabContent({ tab }: { tab: Tab }) {
     case "substrate": return <SubstrateTab />;
     case "simulate":  return <SimulateTab />;
     case "fem":       return <FemTab />;
+    case "project":   return <ProjectTab />;
+    case "figures":   return <FiguresTab />;
   }
 }
 
