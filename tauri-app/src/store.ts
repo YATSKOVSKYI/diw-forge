@@ -7,7 +7,7 @@ import {
   type MaterialState, type TubeState, type TransformState,
   type SectionType, type RenderState, type RenderStats,
   type SimState, type SubstrateState, type MaterialPreset,
-  type Structure, type ProjectFileV1,
+  type Structure, type ProjectFileV1, type FigureResult,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
@@ -131,6 +131,10 @@ interface AppState {
   addUserPreset:    (name: string, material: MaterialState) => void;
   updateUserPreset: (id: string, material: MaterialState) => void;
   deleteUserPreset: (id: string) => void;
+
+  // Current built publication figure (shown full-area on the Figures tab).
+  figure:    FigureResult | null;
+  setFigure: (f: FigureResult | null) => void;
 
   // Incremented when a custom height-map texture is uploaded, so the live
   // preview ball in the Inspector knows to re-render.
@@ -414,6 +418,9 @@ export const useApp = create<AppState>((set, get) => ({
   deleteUserPreset: (id) => set((s) => ({
     userPresets: s.userPresets.filter((p) => p.id !== id),
   })),
+
+  figure:    null,
+  setFigure: (figure) => set({ figure }),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),
