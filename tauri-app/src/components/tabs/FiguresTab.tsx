@@ -69,13 +69,16 @@ export function FiguresTab() {
   const [lineW, setLineW] = useState(1);
   const [axisW, setAxisW] = useState(1);
   const [fontPt, setFontPt] = useState(12);
+  const [axisFontPt, setAxisFontPt] = useState(10);
+  const [axisOffsetX, setAxisOffsetX] = useState(40);
+  const [axisOffsetY, setAxisOffsetY] = useState(36);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   useEffect(() => {
     const id = setTimeout(() => build(), 90);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, resIdx, lineW, axisW, fontPt, params, material, parsed]);
+  }, [type, resIdx, lineW, axisW, fontPt, axisFontPt, axisOffsetX, axisOffsetY, params, material, parsed]);
 
   function annotate(
     view: "top" | "front" | "iso",
@@ -86,6 +89,8 @@ export function FiguresTab() {
     originX: number,
     h: number,
     st: FigStyle,
+    axisOffsetX: number,
+    axisOffsetY: number,
   ): string {
     const [x0, y0, z0] = bounds.min;
     const [x1, y1, z1] = bounds.max;
@@ -148,7 +153,7 @@ export function FiguresTab() {
       );
     }
 
-    s += axisTriad({ x: originX + 40 * k, y: h - 36 * k }, axes, st);
+    s += axisTriad({ x: originX + axisOffsetX * k, y: h - axisOffsetY * k }, axes, st);
     return s;
   }
 
@@ -159,13 +164,49 @@ export function FiguresTab() {
       return;
     }
 
-    const r = RES[resIdx];
-    const doc = docSize(r);
+    const bounds = scene.getFigureBounds();
+    let figAspect = 1.385; // default fallback aspect ratio
+    if (bounds) {
+      const sx = bounds.max[0] - bounds.min[0];
+      const sy = bounds.max[1] - bounds.min[1];
+      const sz = bounds.max[2] - bounds.min[2];
+
+      const getPaddedAspect = (visW: number, visH: number) => {
+        const padX = visW * 0.26 + 6;
+        const padY = visH * 0.26 + 6;
+        return (visW + padX) / (visH + padY);
+      };
+
+      if (type === "top") {
+        figAspect = getPaddedAspect(sx, sy);
+      } else if (type === "front") {
+        figAspect = getPaddedAspect(sx, sz);
+      } else if (type === "iso") {
+        figAspect = 1.385;
+      } else if (type === "combined") {
+        const panelAspect = getPaddedAspect(sx, sy);
+        figAspect = 2 * panelAspect;
+      }
+    }
+
+    const baseRes = RES[resIdx];
+    const r = {
+      key: baseRes.key,
+      label: baseRes.label,
+      w: baseRes.w,
+      h: Math.round(baseRes.w / figAspect),
+    };
+    const doc = {
+      w: FIGURE_WIDTH_PT,
+      h: Math.round(FIGURE_WIDTH_PT / figAspect),
+    };
+
     const st: FigStyle = {
       k: doc.h / 520,
       line: lineW,
       axisLine: axisW,
       font: fontPt,
+      axisFont: axisFontPt,
     };
 
     if (type === "combined") {
@@ -189,8 +230,8 @@ export function FiguresTab() {
       let body =
         panelLabel(16 * st.k, 27 * st.k, "(a)", st) +
         panelLabel(docPanelW + 16 * st.k, 27 * st.k, "(b)", st);
-      body += annotate("top", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, st);
-      body += annotate("front", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, st);
+      body += annotate("top", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, st, axisOffsetX, axisOffsetY);
+      body += annotate("front", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, st, axisOffsetX, axisOffsetY);
 
       const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body });
       setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
@@ -205,7 +246,7 @@ export function FiguresTab() {
 
     const proj = scaleProject(fig.project, doc.w / r.w, doc.h / r.h);
     const images = imagePanel(fig.png, 0, 0, doc.w, doc.h);
-    const body = annotate(type, proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, st);
+    const body = annotate(type, proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, st, axisOffsetX, axisOffsetY);
     const titles: Record<Exclude<FigType, "combined">, string> = {
       top: `${name} - top view`,
       front: `${name} - front view`,
@@ -300,6 +341,21 @@ export function FiguresTab() {
           label="Text size, pt"
           value={fontPt} min={8} max={18} step={0.5} digits={1}
           onChange={setFontPt}
+        />
+        <Slider
+          label="Axis text size, pt"
+          value={axisFontPt} min={6} max={16} step={0.5} digits={1}
+          onChange={setAxisFontPt}
+        />
+        <Slider
+          label="Axis X position"
+          value={axisOffsetX} min={20} max={150} step={1} digits={0}
+          onChange={setAxisOffsetX}
+        />
+        <Slider
+          label="Axis Y position"
+          value={axisOffsetY} min={20} max={150} step={1} digits={0}
+          onChange={setAxisOffsetY}
         />
       </Section>
 
