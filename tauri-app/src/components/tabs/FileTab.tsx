@@ -1,11 +1,17 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, MousePointerClick, Move, ZoomIn, Scale, Ruler, Activity } from "lucide-react";
+import {
+  FolderOpen, MousePointerClick, Move, ZoomIn, Scale, Ruler, Activity,
+  Save, ChevronDown, ChevronUp, FilePlus2, CheckCircle2, AlertCircle,
+} from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
 import { type ParseResult } from "@/lib/types";
+import {
+  openProjectFromDisk, saveProjectAsToDisk, saveProjectToPath, pathStem,
+} from "@/lib/project";
 import { fmtCount } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
@@ -14,10 +20,77 @@ export function FileTab() {
   const fileName = useApp((s) => s.fileName);
   const setLoaded = useApp((s) => s.setLoaded);
   const tube     = useApp((s) => s.tube);
+  const projectName = useApp((s) => s.projectName);
+  const projectPath = useApp((s) => s.projectPath);
+  const projectDirty = useApp((s) => s.projectDirty);
+  const autosaveEnabled = useApp((s) => s.autosaveEnabled);
+  const setProjectName = useApp((s) => s.setProjectName);
+  const setAutosaveEnabled = useApp((s) => s.setAutosaveEnabled);
+  const markProjectSaved = useApp((s) => s.markProjectSaved);
+  const loadProject = useApp((s) => s.loadProject);
+  const getProject = useApp((s) => s.getProject);
 
   const [filterMode, setFilterMode] = useState<"all" | "infill">("all");
   const [densityType, setDensityType] = useState<"clay" | "pla" | "water" | "custom">("clay");
   const [customDensity, setCustomDensity] = useState<number>(1.8);
+  const [showProject, setShowProject] = useState(true);
+  const [busy, setBusy] = useState<"save" | "saveAs" | "open" | null>(null);
+  const [projectStatus, setProjectStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  async function saveCurrentProject(mode: "save" | "saveAs" = "save") {
+    setBusy(mode);
+    try {
+      const snapshot = getProject();
+      const res = mode === "save" && projectPath
+        ? await saveProjectToPath(projectPath, snapshot)
+        : await saveProjectAsToDisk(snapshot, projectName);
+      if (res.path) {
+        markProjectSaved(res.path, pathStem(res.path));
+        setProjectStatus({ ok: true, msg: mode === "saveAs" || !projectPath ? "Saved project" : "Saved" });
+      } else if (res.error) {
+        setProjectStatus({ ok: false, msg: res.error });
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openProject() {
+    setBusy("open");
+    try {
+      const res = await openProjectFromDisk();
+      if (res.project) {
+        loadProject(res.project);
+        if (res.path) markProjectSaved(res.path, pathStem(res.path));
+        setProjectStatus({ ok: true, msg: "Opened project" });
+      } else if (res.error) {
+        setProjectStatus({ ok: false, msg: res.error });
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  useEffect(() => {
+    if (autosaveTimer.current) {
+      clearTimeout(autosaveTimer.current);
+      autosaveTimer.current = null;
+    }
+    if (!autosaveEnabled || !projectPath || !projectDirty || busy) return;
+    autosaveTimer.current = setTimeout(async () => {
+      const res = await saveProjectToPath(projectPath, useApp.getState().getProject());
+      if (res.path) {
+        useApp.getState().markProjectSaved(res.path);
+        setProjectStatus({ ok: true, msg: "Autosaved" });
+      } else if (res.error) {
+        setProjectStatus({ ok: false, msg: `Autosave failed: ${res.error}` });
+      }
+    }, 2500);
+    return () => {
+      if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+    };
+  }, [autosaveEnabled, projectPath, projectDirty, busy]);
 
   async function pickAndOpen() {
     const path = await open({
@@ -68,6 +141,96 @@ export function FileTab() {
 
   return (
     <>
+      <Section
+        title={
+          <button
+            type="button"
+            onClick={() => setShowProject((v) => !v)}
+            className="flex items-center justify-between w-full text-left"
+          >
+            <span>Project file</span>
+            {showProject
+              ? <ChevronUp className="w-3 h-3 text-muted-foreground" />
+              : <ChevronDown className="w-3 h-3 text-muted-foreground" />}
+          </button>
+        }
+      >
+        {showProject && (
+          <div className="space-y-2">
+            <div className="rounded-lg border border-border/40 bg-card/30 px-2.5 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">Current</span>
+                <span className={cn(
+                  "text-[10px] font-medium",
+                  projectDirty ? "text-warning" : "text-success",
+                )}>
+                  {projectDirty ? "Unsaved" : "Saved"}
+                </span>
+              </div>
+              <input
+                type="text"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+                className="mt-1 w-full h-7 px-2 rounded-md border border-border/40 bg-background/60 text-[12px] text-foreground focus:outline-none focus:border-primary/50"
+              />
+              <p className="mt-1 text-[10px] text-muted-foreground truncate" title={projectPath ?? undefined}>
+                {projectPath ?? "No file path yet. Use Save As."}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={openProject}
+                disabled={busy !== null}
+                className="h-8 rounded-md border border-border/60 bg-card/50 text-[11px] font-medium text-foreground/85 hover:bg-accent/50 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                Open
+              </button>
+              <button
+                type="button"
+                onClick={() => saveCurrentProject("save")}
+                disabled={busy !== null}
+                className="h-8 rounded-md border border-primary/50 bg-primary/10 text-[11px] font-medium text-foreground hover:bg-primary/20 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => saveCurrentProject("saveAs")}
+                disabled={busy !== null}
+                className="h-8 rounded-md border border-border/60 bg-card/50 text-[11px] font-medium text-foreground/85 hover:bg-accent/50 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+                Save As
+              </button>
+            </div>
+
+            <label className="flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autosaveEnabled}
+                onChange={(e) => setAutosaveEnabled(e.target.checked)}
+                className="accent-primary w-3.5 h-3.5"
+              />
+              Autosave to current project file
+            </label>
+
+            {projectStatus && (
+              <p className={cn(
+                "text-[11px] flex items-center gap-1.5",
+                projectStatus.ok ? "text-success" : "text-destructive",
+              )}>
+                {projectStatus.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
+                {projectStatus.msg}
+              </p>
+            )}
+          </div>
+        )}
+      </Section>
+
       <Section title="Open">
         <Button
           variant="primary"
