@@ -163,7 +163,7 @@ const _initialStructure = makeStructure("Structure 1");
 export const useApp = create<AppState>((set, get) => ({
   tab:   "file",
   theme: initialTheme,
-  setTab:   (tab)   => set({ tab, projectDirty: true }),
+  setTab:   (tab)   => set({ tab }),
   setTheme: (theme) => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     set({ theme, projectDirty: true });
