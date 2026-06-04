@@ -7,7 +7,7 @@ import {
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import {
-  saveProjectToDisk, openProjectFromDisk, pathStem,
+  saveProjectAsToDisk, saveProjectToPath, openProjectFromDisk, pathStem,
 } from "@/lib/project";
 import { type ParseResult, type PShapeScaffoldParams } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -46,9 +46,11 @@ export function StructureBar() {
   const reorderStructure   = useApp((s) => s.reorderStructure);
   const loadProject        = useApp((s) => s.loadProject);
   const getProject         = useApp((s) => s.getProject);
+  const markProjectSaved   = useApp((s) => s.markProjectSaved);
   const setTab             = useApp((s) => s.setTab);
   const projectName        = useApp((s) => s.projectName);
-  const setProjectName     = useApp((s) => s.setProjectName);
+  const projectPath        = useApp((s) => s.projectPath);
+  const projectDirty       = useApp((s) => s.projectDirty);
 
   const [editingId, setEditingId]   = useState<string | null>(null);
   const [draftName, setDraftName]   = useState("");
@@ -107,8 +109,13 @@ export function StructureBar() {
   async function handleSave() {
     setBusy("save");
     try {
-      const res = await saveProjectToDisk(getProject(), projectName);
-      if (res.path) setProjectName(pathStem(res.path));
+      const res = projectPath
+        ? await saveProjectToPath(projectPath, getProject())
+        : await saveProjectAsToDisk(getProject(), projectName);
+      if (res.path) {
+        const name = pathStem(res.path);
+        markProjectSaved(res.path, name);
+      }
       else if (res.error) console.error(res.error);
     } finally {
       setBusy(null);
@@ -121,7 +128,10 @@ export function StructureBar() {
       const res = await openProjectFromDisk();
       if (res.project) {
         loadProject(res.project);
-        if (res.path) setProjectName(pathStem(res.path));
+        if (res.path) {
+          const name = pathStem(res.path);
+          markProjectSaved(res.path, name);
+        }
         setTimeout(generateActive, 0);
       } else if (res.error) {
         console.error(res.error);
@@ -139,7 +149,7 @@ export function StructureBar() {
           Project
         </span>
         <span className="text-[12px] font-semibold text-foreground/90 truncate max-w-[120px]" title={projectName}>
-          {projectName}
+          {projectName}{projectDirty ? " *" : ""}
         </span>
         <div className="flex items-center gap-1 mt-1">
           <ProjectBtn icon={<FolderOpen className="w-3 h-3" />} label="Open" onClick={handleOpen} busy={busy === "open"} />
