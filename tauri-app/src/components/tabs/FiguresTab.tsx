@@ -130,6 +130,36 @@ export function FiguresTab() {
 
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
+  const viewCacheRef = useRef<Record<string, any>>({});
+
+  const getCacheKey = (viewType: "top" | "front" | "right" | "iso", w: number, h: number, opts?: any) => {
+    return JSON.stringify({
+      activeId,
+      viewType,
+      w,
+      h,
+      opts,
+      params,
+      material,
+      parsed: parsed ? {
+        layer_count: parsed.layer_count,
+        bounds_min: parsed.bounds_min,
+        bounds_max: parsed.bounds_max,
+        segments_count: parsed.segments?.length
+      } : null
+    });
+  };
+
+  const getCachedFigureView = (viewType: "top" | "front" | "right" | "iso", w: number, h: number, opts?: any) => {
+    const scene = sceneRef.get();
+    if (!scene) return null;
+    const key = getCacheKey(viewType, w, h, opts);
+    if (viewCacheRef.current[key]) return viewCacheRef.current[key];
+    const result = scene.buildFigureView(viewType, w, h, opts);
+    if (result) viewCacheRef.current[key] = result;
+    return result;
+  };
+
   const activeViewKey =
     type === "combined"
       ? activeCombinedPanel
@@ -376,8 +406,8 @@ export function FiguresTab() {
     if (type === "combined") {
       const rasterPanelW = r.w / 2;
       const docPanelW = doc.w / 2;
-      const a = scene.buildFigureView("top", rasterPanelW, r.h);
-      const b = scene.buildFigureView("front", rasterPanelW, r.h);
+      const a = getCachedFigureView("top", rasterPanelW, r.h);
+      const b = getCachedFigureView("front", rasterPanelW, r.h);
       if (!a || !b) {
         setFigure(null);
         return;
@@ -441,9 +471,9 @@ export function FiguresTab() {
       const layer1 = 1;
       const layerMid = Math.max(2, Math.ceil(params.layer_count / 2));
 
-      const a = scene.buildFigureView("iso", rasterPanelW, r.h, { layerCut: layer1, ...hatchOpts });
-      const b = scene.buildFigureView("iso", rasterPanelW, r.h, { layerCut: layerMid, ...hatchOpts });
-      const c = scene.buildFigureView("iso", rasterPanelW, r.h, hatchOpts);
+      const a = getCachedFigureView("iso", rasterPanelW, r.h, { layerCut: layer1, ...hatchOpts });
+      const b = getCachedFigureView("iso", rasterPanelW, r.h, { layerCut: layerMid, ...hatchOpts });
+      const c = getCachedFigureView("iso", rasterPanelW, r.h, hatchOpts);
 
       if (!a || !b || !c) {
         setFigure(null);
@@ -482,9 +512,9 @@ export function FiguresTab() {
       const rasterPanelW = r.w / 3;
       const docPanelW = doc.w / 3;
 
-      const a = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "exploded", ...hatchOpts });
-      const b = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "trimmed", ...hatchOpts });
-      const c = scene.buildFigureView("iso", rasterPanelW, r.h, { assemblyMode: "final", ...hatchOpts });
+      const a = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "exploded", ...hatchOpts });
+      const b = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "trimmed", ...hatchOpts });
+      const c = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "final", ...hatchOpts });
 
       if (!a || !b || !c) {
         setFigure(null);
@@ -655,7 +685,7 @@ export function FiguresTab() {
       return;
     }
 
-    const fig = scene.buildFigureView(type, r.w, r.h);
+    const fig = getCachedFigureView(type as "top" | "front" | "iso", r.w, r.h);
     if (!fig) {
       setFigure(null);
       return;
