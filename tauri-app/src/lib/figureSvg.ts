@@ -59,13 +59,23 @@ export function dimension(
   center: Pt,
   labelSvg: string,
   st: FigStyle,
-  opts: { gap?: number } = {},
+  opts: {
+    gap?: number;
+    arrowSize?: number;
+    lineW?: number;
+    fontPt?: number;
+    arrowsOutside?: "auto" | "inside" | "outside";
+    id?: string;
+    isSelected?: boolean;
+    labelText?: string;
+  } = {},
 ): string {
   const k = st.k;
-  const lw = 0.85 * st.line * k;
-  const ew = 0.65 * st.line * k;
-  const fs = st.font * k;
-  const gap = opts.gap ?? 27 * k;
+  const lineWVal = opts.lineW ?? st.line;
+  const lw = 0.85 * lineWVal * k;
+  const ew = 0.65 * lineWVal * k;
+  const fs = (opts.fontPt ?? st.font) * k;
+  const gap = opts.gap !== undefined ? opts.gap * k : 27 * k;
 
   const dx = pb.x - pa.x;
   const dy = pb.y - pa.y;
@@ -87,27 +97,47 @@ export function dimension(
   const lAx = ux;
   const lAy = uy;
 
-  const textW = labelWidth(labelSvg, fs);
-  const arrowMul = st.arrowSize ?? 1.0;
-  const arrowSz = 5.6 * Math.sqrt(st.line) * k * arrowMul;
-  const arrowWd = 2.1 * Math.sqrt(st.line) * k * arrowMul;
-  const insideNeeded = textW + arrowSz * 3 + 10 * k;
+  const activeLabel = opts.labelText ?? labelSvg;
+  const textW = labelWidth(activeLabel, fs);
+  const arrowMul = opts.arrowSize ?? st.arrowSize ?? 1.0;
+  const arrowSz = 5.6 * Math.sqrt(lineWVal) * k * arrowMul;
+  const arrowWd = 2.1 * Math.sqrt(lineWVal) * k * arrowMul;
+  
+  const forceOutside = opts.arrowsOutside === "outside";
+  const forceInside = opts.arrowsOutside === "inside";
+  const isInside = forceInside || (!forceOutside && (len >= textW + arrowSz * 3 + 10 * k));
+
+  const strokeColor = opts.isSelected ? "#2563eb" : COLOR;
 
   const ext = (p: Pt, q: Pt) =>
-    `<line x1="${f(p.x + nx * 3 * k)}" y1="${f(p.y + ny * 3 * k)}" x2="${f(q.x + nx * 3 * k)}" y2="${f(q.y + ny * 3 * k)}" stroke="${COLOR}" stroke-width="${ew.toFixed(2)}"/>`;
+    `<line x1="${f(p.x + nx * 3 * k)}" y1="${f(p.y + ny * 3 * k)}" x2="${f(q.x + nx * 3 * k)}" y2="${f(q.y + ny * 3 * k)}" stroke="${strokeColor}" stroke-width="${ew.toFixed(2)}"/>`;
 
   const seg = (p: Pt, q: Pt) =>
-    `<line x1="${f(p.x)}" y1="${f(p.y)}" x2="${f(q.x)}" y2="${f(q.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
+    `<line x1="${f(p.x)}" y1="${f(p.y)}" x2="${f(q.x)}" y2="${f(q.y)}" stroke="${strokeColor}" stroke-width="${lw.toFixed(2)}"/>`;
 
   const arrow = (tip: Pt, ax: number, ay: number) => {
     const bx = tip.x + ax * arrowSz;
     const by = tip.y + ay * arrowSz;
     const px = -ay;
     const py = ax;
-    return `<polygon points="${f(tip.x)},${f(tip.y)} ${f(bx + px * arrowWd)},${f(by + py * arrowWd)} ${f(bx - px * arrowWd)},${f(by - py * arrowWd)}" fill="${COLOR}"/>`;
+    return `<polygon points="${f(tip.x)},${f(tip.y)} ${f(bx + px * arrowWd)},${f(by + py * arrowWd)} ${f(bx - px * arrowWd)},${f(by - py * arrowWd)}" fill="${strokeColor}"/>`;
   };
 
-  if (len < insideNeeded) {
+  let body = "";
+
+  const halo = opts.isSelected
+    ? `<line x1="${f(a2.x)}" y1="${f(a2.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(lw * 12).toFixed(1)}" stroke-linecap="round"/>` +
+      `<line x1="${f(pa.x)}" y1="${f(pa.y)}" x2="${f(a2.x)}" y2="${f(a2.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(ew * 12).toFixed(1)}" stroke-linecap="round"/>` +
+      `<line x1="${f(pb.x)}" y1="${f(pb.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(ew * 12).toFixed(1)}" stroke-linecap="round"/>`
+    : "";
+
+  const clickTarget = opts.id
+    ? `<line x1="${f(a2.x)}" y1="${f(a2.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>` +
+      `<line x1="${f(pa.x)}" y1="${f(pa.y)}" x2="${f(a2.x)}" y2="${f(a2.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>` +
+      `<line x1="${f(pb.x)}" y1="${f(pb.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>`
+    : "";
+
+  if (!isInside) {
     const out = Math.max(14 * k, arrowSz * 2.4);
     const labelPad = Math.max(7 * k, fs * 0.55);
     const aOut: Pt = { x: a2.x - lAx * out, y: a2.y - lAy * out };
@@ -123,7 +153,7 @@ export function dimension(
       const uTopY = isA2Upper ? -lAy : lAy;
       const labelX = pTop.x + nx * (textW / 2 + labelPad);
       const labelY = pTop.y + uTopY * 4 * k;
-      text = `<text x="${f(labelX)}" y="${f(labelY)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
+      text = `<text x="${f(labelX)}" y="${f(labelY)}" fill="${strokeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${activeLabel}</text>`;
     } else {
       const labelOffset = Math.max(fs * 1.25, arrowSz * 2.3) + labelPad;
       const label: Pt = { x: mid.x + nx * labelOffset, y: mid.y + ny * labelOffset };
@@ -131,18 +161,22 @@ export function dimension(
         ? { x: label.x - nx * (textW / 2 + labelPad), y: label.y }
         : { x: label.x, y: label.y - ny * (fs * 0.55 + labelPad * 0.5) };
       callout = seg(mid, leaderEnd);
-      text = `<text x="${f(label.x)}" y="${f(label.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
+      text = `<text x="${f(label.x)}" y="${f(label.y + fs * 0.34)}" fill="${strokeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${activeLabel}</text>`;
     }
 
-    return `<g>${ext(pa, a2)}${ext(pb, b2)}${seg(aOut, a2)}${seg(b2, bOut)}${arrow(a2, -lAx, -lAy)}${arrow(b2, lAx, lAy)}${callout}${text}</g>`;
+    body = `${halo}${ext(pa, a2)}${ext(pb, b2)}${seg(aOut, a2)}${seg(b2, bOut)}${arrow(a2, -lAx, -lAy)}${arrow(b2, lAx, lAy)}${callout}${text}${clickTarget}`;
+  } else {
+    const half = Math.min(textW * 0.5 + fs * 0.4, len * 0.4);
+    const p1: Pt = { x: mid.x - lAx * half, y: mid.y - lAy * half };
+    const p2: Pt = { x: mid.x + lAx * half, y: mid.y + lAy * half };
+    const text =
+      `<text x="${f(mid.x)}" y="${f(mid.y + fs * 0.34)}" fill="${strokeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${activeLabel}</text>`;
+    body = `${halo}${ext(pa, a2)}${ext(pb, b2)}${seg(a2, p1)}${seg(p2, b2)}${arrow(a2, lAx, lAy)}${arrow(b2, -lAx, -lAy)}${text}${clickTarget}`;
   }
 
-  const half = Math.min(textW * 0.5 + fs * 0.4, len * 0.4);
-  const p1: Pt = { x: mid.x - lAx * half, y: mid.y - lAy * half };
-  const p2: Pt = { x: mid.x + lAx * half, y: mid.y + lAy * half };
-  const text =
-    `<text x="${f(mid.x)}" y="${f(mid.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${labelSvg}</text>`;
-  return `<g>${ext(pa, a2)}${ext(pb, b2)}${seg(a2, p1)}${seg(p2, b2)}${arrow(a2, lAx, lAy)}${arrow(b2, -lAx, -lAy)}${text}</g>`;
+  const idAttr = opts.id ? ` data-dim-id="${opts.id}"` : "";
+  const classAttr = opts.id ? ` class="interactive-dim group"` : "";
+  return `<g${idAttr}${classAttr}>${body}</g>`;
 }
 
 /** A simple leader line from a model point to a label. */
@@ -164,17 +198,27 @@ export function leaderWithShelf(
   shelfLength: number,
   labelSvg: string,
   st: FigStyle,
+  opts: {
+    id?: string;
+    isSelected?: boolean;
+    arrowSize?: number;
+    lineW?: number;
+    fontPt?: number;
+    labelText?: string;
+    gap?: number;
+  } = {},
 ): string {
   const k = st.k;
-  const lw = 0.75 * st.line * k;
-  const fs = st.font * k;
+  const lineWVal = opts.lineW ?? st.line;
+  const lw = 0.75 * lineWVal * k;
+  const fs = (opts.fontPt ?? st.font) * k;
 
-  // Arrowhead size
-  const arrowMul = st.arrowSize ?? 1.0;
-  const arrowSz = 4.5 * Math.sqrt(st.line) * k * arrowMul;
-  const arrowWd = 1.8 * Math.sqrt(st.line) * k * arrowMul;
+  const arrowMul = opts.arrowSize ?? st.arrowSize ?? 1.0;
+  const arrowSz = 4.5 * Math.sqrt(lineWVal) * k * arrowMul;
+  const arrowWd = 1.8 * Math.sqrt(lineWVal) * k * arrowMul;
 
-  // Boundary point on the circle
+  const strokeColor = opts.isSelected ? "#2563eb" : COLOR;
+
   const cos = Math.cos(angleRad);
   const sin = Math.sin(angleRad);
   const from: Pt = {
@@ -182,34 +226,45 @@ export function leaderWithShelf(
     y: circleCenter.y + circleRadius * sin,
   };
 
-  // Leader line destination (end of diagonal part)
   const diagLen = 18 * k;
   const to: Pt = {
     x: from.x + cos * diagLen,
     y: from.y + sin * diagLen,
   };
 
-  // Horizontal shelf. We extend it in the direction of the horizontal component of the angle
   const isRight = cos >= 0;
-  const shelfEndX = to.x + (isRight ? shelfLength : -shelfLength);
-  const shelfLine = `<line x1="${f(to.x)}" y1="${f(to.y)}" x2="${f(shelfEndX)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
+  const activeLabel = opts.labelText ?? labelSvg;
+  
+  const shelfLenVal = opts.gap !== undefined ? opts.gap * k : shelfLength;
+  const shelfEndX = to.x + (isRight ? shelfLenVal : -shelfLenVal);
 
-  // Diagonal leader line
-  const diagLine = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
+  const shelfLine = `<line x1="${f(to.x)}" y1="${f(to.y)}" x2="${f(shelfEndX)}" y2="${f(to.y)}" stroke="${strokeColor}" stroke-width="${lw.toFixed(2)}"/>`;
+  const diagLine = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${strokeColor}" stroke-width="${lw.toFixed(2)}"/>`;
 
-  // Arrowhead pointing towards the circle center
   const bx = from.x + cos * arrowSz;
   const by = from.y + sin * arrowSz;
   const px = -sin;
   const py = cos;
-  const arrow = `<polygon points="${f(from.x)},${f(from.y)} ${f(bx + px * arrowWd)},${f(by + py * arrowWd)} ${f(bx - px * arrowWd)},${f(by - py * arrowWd)}" fill="${COLOR}"/>`;
+  const arrow = `<polygon points="${f(from.x)},${f(from.y)} ${f(bx + px * arrowWd)},${f(by + py * arrowWd)} ${f(bx - px * arrowWd)},${f(by - py * arrowWd)}" fill="${strokeColor}"/>`;
 
-  // Text label placed above the shelf
-  const textX = to.x + (isRight ? 2 * k : -shelfLength + 2 * k); // left-aligned relative to the shelf
-  const textY = to.y - 2.5 * k; // slightly above the shelf line
-  const text = `<text x="${f(textX)}" y="${f(textY)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="start">${labelSvg}</text>`;
+  const textX = to.x + (isRight ? 2 * k : -shelfLenVal + 2 * k);
+  const textY = to.y - 2.5 * k;
+  const text = `<text x="${f(textX)}" y="${f(textY)}" fill="${strokeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="start">${activeLabel}</text>`;
 
-  return `<g>${diagLine}${shelfLine}${arrow}${text}</g>`;
+  const halo = opts.isSelected
+    ? `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(lw * 12).toFixed(1)}" stroke-linecap="round"/>` +
+      `<line x1="${f(to.x)}" y1="${f(to.y)}" x2="${f(shelfEndX)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(lw * 12).toFixed(1)}" stroke-linecap="round"/>`
+    : "";
+
+  const clickTarget = opts.id
+    ? `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>` +
+      `<line x1="${f(to.x)}" y1="${f(to.y)}" x2="${f(shelfEndX)}" y2="${f(to.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>`
+    : "";
+
+  const idAttr = opts.id ? ` data-dim-id="${opts.id}"` : "";
+  const classAttr = opts.id ? ` class="interactive-dim group"` : "";
+
+  return `<g${idAttr}${classAttr}>${halo}${diagLine}${shelfLine}${arrow}${text}${clickTarget}</g>`;
 }
 
 /**

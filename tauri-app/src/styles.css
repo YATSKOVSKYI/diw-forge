@@ -136,6 +136,17 @@
     height: auto;
   }
 
+  /* Interactive dimensions in SVG drawing */
+  .interactive-dim {
+    cursor: pointer;
+  }
+  .interactive-dim * {
+    transition: filter 0.15s ease-in-out, stroke 0.15s ease-in-out, fill 0.15s ease-in-out;
+  }
+  .interactive-dim:hover * {
+    filter: drop-shadow(0px 0px 2px rgba(37, 99, 235, 0.5));
+  }
+
   /* Slim horizontal scrollbar — used by the structure strip */
   .thin-scroll::-webkit-scrollbar { height: 6px; }
   .thin-scroll::-webkit-scrollbar-track { background: transparent; }

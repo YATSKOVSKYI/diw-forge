@@ -8,6 +8,7 @@ import {
   type SectionType, type RenderState, type RenderStats,
   type SimState, type SubstrateState, type MaterialPreset,
   type Structure, type ProjectFileV1, type FigureResult,
+  type DimensionConfig, getDefaultDimensionConfigs,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
@@ -147,6 +148,14 @@ interface AppState {
   // Current built publication figure (shown full-area on the Figures tab).
   figure:    FigureResult | null;
   setFigure: (f: FigureResult | null) => void;
+
+  // Selected dimension / pointer IDs
+  selectedDimIds: string[];
+  setSelectedDimIds: (ids: string[]) => void;
+
+  // Custom dimension configurations
+  customDimensions: Record<string, DimensionConfig>;
+  setCustomDimensions: (config: Record<string, Partial<DimensionConfig>>) => void;
 
   // Incremented when a custom height-map texture is uploaded, so the live
   // preview ball in the Inspector knows to re-render.
@@ -458,6 +467,8 @@ export const useApp = create<AppState>((set, get) => ({
       sectionVisible: settings?.sectionVisible ?? s.sectionVisible,
       userPresets: settings?.userPresets ?? s.userPresets,
       figure: settings?.figure ?? null,
+      customDimensions: settings?.customDimensions ?? getDefaultDimensionConfigs(),
+      selectedDimIds: settings?.selectedDimIds ?? [],
       projectDirty: false,
     };
   }),
@@ -486,6 +497,8 @@ export const useApp = create<AppState>((set, get) => ({
         sectionVisible: s.sectionVisible,
         userPresets: s.userPresets,
         figure: s.figure,
+        customDimensions: s.customDimensions,
+        selectedDimIds: s.selectedDimIds,
       },
     };
   },
@@ -515,6 +528,18 @@ export const useApp = create<AppState>((set, get) => ({
 
   figure:    null,
   setFigure: (figure) => set({ figure, projectDirty: true }),
+
+  selectedDimIds: [],
+  setSelectedDimIds: (selectedDimIds) => set({ selectedDimIds }),
+
+  customDimensions: getDefaultDimensionConfigs(),
+  setCustomDimensions: (config) => set((s) => {
+    const next = { ...s.customDimensions };
+    for (const [id, value] of Object.entries(config)) {
+      next[id] = { ...next[id], ...value };
+    }
+    return { customDimensions: next, projectDirty: true };
+  }),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),
