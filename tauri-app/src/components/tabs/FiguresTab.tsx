@@ -196,7 +196,7 @@ export function FiguresTab() {
     const activeColor = isSelected ? "#2563eb" : "#1c2530";
     const SERIF = "Times New Roman, Times, serif";
     const f = (n: number) => n.toFixed(1);
-    const pt = (n: number) => `${n.toFixed(1)}pt`;
+    const pt = (n: number) => `${n.toFixed(1)}`;
 
     const lineWVal = cfg.lineW ?? pointerLineW;
     const lw = lineWVal * st.line * k;
