@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
+import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import {
@@ -12,7 +13,7 @@ import {
   assembleFigureSvg, imagePanel, panelLabel, leaderWithShelf, labelWidth,
 } from "@/lib/figureSvg";
 import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
-import { type PShapeScaffoldParams } from "@/lib/types";
+import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly";
@@ -62,6 +63,10 @@ export function FiguresTab() {
   const structures = useApp((s) => s.structures);
   const activeId = useApp((s) => s.activeId);
   const setFigure = useApp((s) => s.setFigure);
+  const selectedDimIds = useApp((s) => s.selectedDimIds);
+  const setSelectedDimIds = useApp((s) => s.setSelectedDimIds);
+  const customDimensions = useApp((s) => s.customDimensions);
+  const setCustomDimensions = useApp((s) => s.setCustomDimensions);
 
   const name = structures.find((s) => s.id === activeId)?.name ?? "structure";
 
@@ -173,7 +178,8 @@ export function FiguresTab() {
     labelCoreScaffold, labelSacrificialBorder, labelTrimmedScaffold, labelSilverElectrode,
     ptrCoreX, ptrCoreY, ptrBorderX, ptrBorderY, ptrTrimmedX, ptrTrimmedY, ptrElectrodeX, ptrElectrodeY,
     pointerLineW, pointerDotR,
-    params, material, parsed
+    params, material, parsed,
+    customDimensions, selectedDimIds
   ]);
 
   function drawPointer(
@@ -181,21 +187,41 @@ export function FiguresTab() {
     to: Pt,
     text: string,
     anchor: "start" | "end" | "middle",
-    st: FigStyle
+    st: FigStyle,
+    id: string
   ): string {
-    const COLOR = "#1c2530";
+    const k = st.k;
+    const cfg = customDimensions[id] || {};
+    const isSelected = selectedDimIds.includes(id);
+    const activeColor = isSelected ? "#2563eb" : "#1c2530";
     const SERIF = "Times New Roman, Times, serif";
     const f = (n: number) => n.toFixed(1);
     const pt = (n: number) => `${n.toFixed(1)}pt`;
 
-    const k = st.k;
-    const lw = pointerLineW * st.line * k;
-    const fs = st.font * k;
-    const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${(pointerDotR * k).toFixed(1)}" fill="${COLOR}"/>`;
-    const line = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
+    const lineWVal = cfg.lineW ?? pointerLineW;
+    const lw = lineWVal * st.line * k;
+    const fs = (cfg.fontPt ?? fontPt) * k;
+    
+    // Map arrowSize to dot radius, default to pointerDotR if no arrowSize override
+    const dotRVal = cfg.arrowSize !== undefined ? cfg.arrowSize * 1.8 : pointerDotR;
+    const dotR = dotRVal * k;
+    const activeText = cfg.labelText ?? text;
+
+    const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${dotR.toFixed(1)}" fill="${activeColor}"/>`;
+    const line = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${activeColor}" stroke-width="${lw.toFixed(2)}"/>`;
     const tx = anchor === "start" ? to.x + 3 * k : anchor === "end" ? to.x - 3 * k : to.x;
-    const textEl = `<text x="${f(tx)}" y="${f(to.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="${anchor}">${text}</text>`;
-    return `<g>${line}${dot}${textEl}</g>`;
+    const textEl = `<text x="${f(tx)}" y="${f(to.y + fs * 0.34)}" fill="${activeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="${anchor}">${activeText}</text>`;
+    
+    const idAttr = ` data-dim-id="${id}"`;
+    const classAttr = ` class="interactive-dim group"`;
+    
+    const halo = isSelected
+      ? `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(lw * 12).toFixed(1)}" stroke-linecap="round"/>`
+      : "";
+
+    const clickTarget = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>`;
+
+    return `<g${idAttr}${classAttr}>${halo}${line}${dot}${textEl}${clickTarget}</g>`;
   }
 
   function annotate(
@@ -221,9 +247,24 @@ export function FiguresTab() {
     const k = st.k;
     let s = "";
 
+    const getDimOpts = (id: string, defaultGap: number) => {
+      const cfg = customDimensions[id];
+      const isSel = selectedDimIds.includes(id);
+      return {
+        id,
+        isSelected: isSel,
+        gap: cfg ? cfg.gap : defaultGap,
+        arrowSize: cfg ? cfg.arrowSize : undefined,
+        lineW: cfg ? cfg.lineW : undefined,
+        fontPt: cfg ? cfg.fontPt : undefined,
+        arrowsOutside: cfg ? cfg.arrowsOutside : undefined,
+        labelText: (cfg && cfg.labelText) ? cfg.labelText : undefined,
+      };
+    };
+
     if (view === "top") {
-      s += dimension(proj([x0, y0, z1]), proj([x1, y0, z1]), c, symTspan("L"), st);
-      s += dimension(proj([x0, y0, z1]), proj([x0, y1, z1]), c, symTspan("W"), st);
+      s += dimension(proj([x0, y0, z1]), proj([x1, y0, z1]), c, symTspan("L"), st, getDimOpts("dim_L", 27));
+      s += dimension(proj([x0, y0, z1]), proj([x0, y1, z1]), c, symTspan("W"), st, getDimOpts("dim_W", 27));
 
       const hp0 = y0 + r;
       const hp1 = Math.min(y1 - r, hp0 + p.filament_spacing);
@@ -235,11 +276,11 @@ export function FiguresTab() {
           c,
           symTspan("h", "p"),
           st,
-          { gap: 18 * k },
+          getDimOpts("dim_hp", 18),
         );
       }
     } else if (view === "front") {
-      s += dimension(proj([x0, cy, z0]), proj([x0, cy, z1]), c, symTspan("H"), st);
+      s += dimension(proj([x0, cy, z0]), proj([x0, cy, z1]), c, symTspan("H"), st, getDimOpts("dim_H", 27));
 
       const hl0 = z0 + r;
       const hl1 = Math.min(z1 - r, hl0 + p.layer_spacing);
@@ -250,12 +291,13 @@ export function FiguresTab() {
           c,
           symTspan("h", "l"),
           st,
-          { gap: 18 * k },
+          getDimOpts("dim_hl", 18),
         );
       }
 
-      // Draw diameter d as a leader with a shelf on the right side pointing to the user-selected layer
-      const targetLayerIdx = Math.max(0, Math.min(p.layer_count - 1, diameterLayer - 1));
+      const dimDConfig = customDimensions["dim_d"] || { targetLayer: 2, gap: 25 };
+      const targetLayerVal = dimDConfig.targetLayer;
+      const targetLayerIdx = Math.max(0, Math.min(p.layer_count - 1, targetLayerVal - 1));
       const circleCenter = proj([x1 - r, cy, z0 + r + targetLayerIdx * p.layer_spacing]);
       const circleBottom = proj([x1 - r, cy, z0 + targetLayerIdx * p.layer_spacing]);
       const circleRadius = Math.abs(circleBottom.y - circleCenter.y);
@@ -264,10 +306,11 @@ export function FiguresTab() {
       s += leaderWithShelf(
         circleCenter,
         circleRadius,
-        -Math.PI / 4, // point up-right (45 degrees)
+        -Math.PI / 4,
         shelfLen,
         labelD,
         st,
+        getDimOpts("dim_d", 25)
       );
     }
 
@@ -495,25 +538,33 @@ export function FiguresTab() {
       const dShift = 12;
 
       // Pointer to Core
+      const cfgCore = customDimensions["ptr_core"] || { ptrX: -30, ptrY: -35, labelText: "Core Scaffold" };
+      const coreX = cfgCore.ptrX;
+      const coreY = cfgCore.ptrY;
       const coreCenterProjA = projA([cx, cy, cz]);
       body += drawPointer(
         coreCenterProjA,
-        { x: coreCenterProjA.x + ptrCoreX * st.k, y: coreCenterProjA.y + ptrCoreY * st.k },
-        labelCoreScaffold,
-        ptrCoreX < 0 ? "end" : ptrCoreX > 0 ? "start" : "middle",
-        stIso
+        { x: coreCenterProjA.x + coreX * st.k, y: coreCenterProjA.y + coreY * st.k },
+        cfgCore.labelText,
+        coreX < 0 ? "end" : coreX > 0 ? "start" : "middle",
+        stIso,
+        "ptr_core"
       );
 
       // Pointers to Borders
+      const cfgBorder = customDimensions["ptr_border"] || { ptrX: 20, ptrY: -35, labelText: "Sacrificial Border" };
+      const borderX = cfgBorder.ptrX;
+      const borderY = cfgBorder.ptrY;
       if (hasLeftY) {
         const borderCenterLocal = [cx, lYStart + offset / 2 - dShift, cz] as [number, number, number];
         const pBorder = projA(borderCenterLocal);
         body += drawPointer(
           pBorder,
-          { x: pBorder.x - ptrBorderX * st.k, y: pBorder.y - ptrBorderY * st.k },
-          labelSacrificialBorder,
-          -ptrBorderX < 0 ? "end" : -ptrBorderX > 0 ? "start" : "middle",
-          stIso
+          { x: pBorder.x - borderX * st.k, y: pBorder.y - borderY * st.k },
+          cfgBorder.labelText,
+          -borderX < 0 ? "end" : -borderX > 0 ? "start" : "middle",
+          stIso,
+          "ptr_border"
         );
       }
       if (hasRightY) {
@@ -521,10 +572,11 @@ export function FiguresTab() {
         const pBorder = projA(borderCenterLocal);
         body += drawPointer(
           pBorder,
-          { x: pBorder.x + ptrBorderX * st.k, y: pBorder.y + ptrBorderY * st.k },
-          labelSacrificialBorder,
-          ptrBorderX < 0 ? "end" : ptrBorderX > 0 ? "start" : "middle",
-          stIso
+          { x: pBorder.x + borderX * st.k, y: pBorder.y + borderY * st.k },
+          cfgBorder.labelText,
+          borderX < 0 ? "end" : borderX > 0 ? "start" : "middle",
+          stIso,
+          "ptr_border"
         );
       }
       if (hasFrontX && !hasLeftY) {
@@ -532,10 +584,11 @@ export function FiguresTab() {
         const pBorder = projA(borderCenterLocal);
         body += drawPointer(
           pBorder,
-          { x: pBorder.x - ptrBorderX * st.k, y: pBorder.y - ptrBorderY * st.k },
-          labelSacrificialBorder,
-          -ptrBorderX < 0 ? "end" : -ptrBorderX > 0 ? "start" : "middle",
-          stIso
+          { x: pBorder.x - borderX * st.k, y: pBorder.y - borderY * st.k },
+          cfgBorder.labelText,
+          -borderX < 0 ? "end" : -borderX > 0 ? "start" : "middle",
+          stIso,
+          "ptr_border"
         );
       }
       if (hasBackX && !hasRightY) {
@@ -543,43 +596,56 @@ export function FiguresTab() {
         const pBorder = projA(borderCenterLocal);
         body += drawPointer(
           pBorder,
-          { x: pBorder.x + ptrBorderX * st.k, y: pBorder.y + ptrBorderY * st.k },
-          labelSacrificialBorder,
-          ptrBorderX < 0 ? "end" : ptrBorderX > 0 ? "start" : "middle",
-          stIso
+          { x: pBorder.x + borderX * st.k, y: pBorder.y + borderY * st.k },
+          cfgBorder.labelText,
+          borderX < 0 ? "end" : borderX > 0 ? "start" : "middle",
+          stIso,
+          "ptr_border"
         );
       }
 
       // ── Project and Draw Pointers for Panel C (Final Stack View) ──
+      const cfgTrimmed = customDimensions["ptr_trimmed"] || { ptrX: 0, ptrY: -45, labelText: "Trimmed Scaffold" };
+      const trimmedX = cfgTrimmed.ptrX;
+      const trimmedY = cfgTrimmed.ptrY;
       const coreCenterProjC = projC([cx, cy, cz]);
       body += drawPointer(
         coreCenterProjC,
-        { x: coreCenterProjC.x + ptrTrimmedX * st.k, y: coreCenterProjC.y + ptrTrimmedY * st.k },
-        labelTrimmedScaffold,
-        ptrTrimmedX < 0 ? "end" : ptrTrimmedX > 0 ? "start" : "middle",
-        stIso
+        { x: coreCenterProjC.x + trimmedX * st.k, y: coreCenterProjC.y + trimmedY * st.k },
+        cfgTrimmed.labelText,
+        trimmedX < 0 ? "end" : trimmedX > 0 ? "start" : "middle",
+        stIso,
+        "ptr_trimmed"
       );
 
+      const boundsMinY = params.trim_enabled ? yMin : lYStart;
+      const boundsMaxY = params.trim_enabled ? yMax : lYEnd;
+
+      const cfgElectrode = customDimensions["ptr_electrode"] || { ptrX: 25, ptrY: -30, labelText: "Silver Electrode" };
+      const electrodeX = cfgElectrode.ptrX;
+      const electrodeY = cfgElectrode.ptrY;
       if (hasLeftY) {
-        const elecCenterLocal = [cx, yMin - params.electrode_thickness / 2, cz] as [number, number, number];
+        const elecCenterLocal = [cx, boundsMinY - params.electrode_thickness / 2, cz] as [number, number, number];
         const pElec = projC(elecCenterLocal);
         body += drawPointer(
           pElec,
-          { x: pElec.x - ptrElectrodeX * st.k, y: pElec.y - ptrElectrodeY * st.k },
-          labelSilverElectrode,
-          -ptrElectrodeX < 0 ? "end" : -ptrElectrodeX > 0 ? "start" : "middle",
-          stIso
+          { x: pElec.x - electrodeX * st.k, y: pElec.y - electrodeY * st.k },
+          cfgElectrode.labelText,
+          -electrodeX < 0 ? "end" : -electrodeX > 0 ? "start" : "middle",
+          stIso,
+          "ptr_electrode"
         );
       }
       if (hasRightY) {
-        const elecCenterLocal = [cx, yMax + params.electrode_thickness / 2, cz] as [number, number, number];
+        const elecCenterLocal = [cx, boundsMaxY + params.electrode_thickness / 2, cz] as [number, number, number];
         const pElec = projC(elecCenterLocal);
         body += drawPointer(
           pElec,
-          { x: pElec.x + ptrElectrodeX * st.k, y: pElec.y + ptrElectrodeY * st.k },
-          labelSilverElectrode,
-          ptrElectrodeX < 0 ? "end" : ptrElectrodeX > 0 ? "start" : "middle",
-          stIso
+          { x: pElec.x + electrodeX * st.k, y: pElec.y + electrodeY * st.k },
+          cfgElectrode.labelText,
+          electrodeX < 0 ? "end" : electrodeX > 0 ? "start" : "middle",
+          stIso,
+          "ptr_electrode"
         );
       }
 
@@ -689,32 +755,303 @@ export function FiguresTab() {
         </p>
       </Section>
 
-      <Section title="Annotation style">
-        <Slider
-          label="Dimension thickness"
-          value={lineW} min={0.5} max={3.5} step={0.1} digits={1}
-          onChange={setLineW}
-        />
-        <Slider
-          label="Text size, pt"
-          value={fontPt} min={8} max={18} step={0.5} digits={1}
-          onChange={setFontPt}
-        />
-        <Slider
-          label="Arrowhead size"
-          value={arrowSize} min={0.5} max={2.5} step={0.1} digits={1}
-          onChange={setArrowSize}
-        />
-        <Slider
-          label="Diameter annotation layer"
-          value={Math.min(diameterLayer, params.layer_count)}
-          min={1}
-          max={params.layer_count}
-          step={1}
-          digits={0}
-          onChange={setDiameterLayer}
-        />
-      </Section>
+      {selectedDimIds.length > 0 ? (
+        <Section
+          title={`Selected Dimension${selectedDimIds.length > 1 ? "s" : ""}`}
+          action={
+            <button
+              type="button"
+              onClick={() => setSelectedDimIds([])}
+              className="text-[9px] uppercase tracking-wider font-semibold text-muted-foreground hover:text-foreground focus:outline-none"
+            >
+              Deselect
+            </button>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            {selectedDimIds.length === 1 && (
+              <div>
+                <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
+                  Label Text
+                </label>
+                <input
+                  type="text"
+                  value={
+                    customDimensions[selectedDimIds[0]]?.labelText ??
+                    (selectedDimIds[0] === "dim_d" ? "⌀d" :
+                     selectedDimIds[0] === "dim_L" ? "L" :
+                     selectedDimIds[0] === "dim_W" ? "W" :
+                     selectedDimIds[0] === "dim_hp" ? "h_p" :
+                     selectedDimIds[0] === "dim_H" ? "H" :
+                     selectedDimIds[0] === "dim_hl" ? "h_l" :
+                     selectedDimIds[0] === "ptr_core" ? "Core Scaffold" :
+                     selectedDimIds[0] === "ptr_border" ? "Sacrificial Border" :
+                     selectedDimIds[0] === "ptr_trimmed" ? "Trimmed Scaffold" :
+                     selectedDimIds[0] === "ptr_electrode" ? "Silver Electrode" : "")
+                  }
+                  onChange={(e) => {
+                    setCustomDimensions({ [selectedDimIds[0]]: { labelText: e.target.value } });
+                  }}
+                  className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
+                />
+              </div>
+            )}
+
+            <Slider
+              label="Line thickness"
+              value={customDimensions[selectedDimIds[0]]?.lineW ?? lineW}
+              min={0.2} max={5.0} step={0.1} digits={1}
+              onChange={(v) => {
+                const patch: Record<string, Partial<DimensionConfig>> = {};
+                selectedDimIds.forEach((id) => {
+                  patch[id] = { lineW: v };
+                });
+                setCustomDimensions(patch);
+              }}
+            />
+
+            <Slider
+              label="Text size, pt"
+              value={customDimensions[selectedDimIds[0]]?.fontPt ?? fontPt}
+              min={6} max={24} step={0.5} digits={1}
+              onChange={(v) => {
+                const patch: Record<string, Partial<DimensionConfig>> = {};
+                selectedDimIds.forEach((id) => {
+                  patch[id] = { fontPt: v };
+                });
+                setCustomDimensions(patch);
+              }}
+            />
+
+            <Slider
+              label={
+                selectedDimIds.every((id) => id.startsWith("ptr_"))
+                  ? "Target dot radius multiplier"
+                  : "Arrowhead size"
+              }
+              value={customDimensions[selectedDimIds[0]]?.arrowSize ?? arrowSize}
+              min={0.2} max={3.0} step={0.05} digits={2}
+              onChange={(v) => {
+                const patch: Record<string, Partial<DimensionConfig>> = {};
+                selectedDimIds.forEach((id) => {
+                  patch[id] = { arrowSize: v };
+                });
+                setCustomDimensions(patch);
+              }}
+            />
+
+            {selectedDimIds.some((id) => id.startsWith("dim_")) && (
+              <Slider
+                label="Extension line length (offset)"
+                value={
+                  customDimensions[selectedDimIds.find((id) => id.startsWith("dim_"))!]?.gap ??
+                  (selectedDimIds.includes("dim_hp") || selectedDimIds.includes("dim_hl") ? 18 : 27)
+                }
+                min={-50} max={100} step={1} digits={0}
+                onChange={(v) => {
+                  const patch: Record<string, Partial<DimensionConfig>> = {};
+                  selectedDimIds.forEach((id) => {
+                    if (id.startsWith("dim_")) {
+                      patch[id] = { gap: v };
+                    }
+                  });
+                  setCustomDimensions(patch);
+                }}
+              />
+            )}
+
+            {selectedDimIds.some((id) => id.startsWith("dim_")) && (
+              <div className="space-y-1">
+                <label className="text-[10px] font-medium text-muted-foreground block">
+                  Arrowhead Placement
+                </label>
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                  {(["auto", "inside", "outside"] as const).map((mode) => {
+                    const firstDim = selectedDimIds.find((id) => id.startsWith("dim_"))!;
+                    const active = (customDimensions[firstDim]?.arrowsOutside ?? "auto") === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => {
+                          const patch: Record<string, Partial<DimensionConfig>> = {};
+                          selectedDimIds.forEach((id) => {
+                            if (id.startsWith("dim_")) {
+                              patch[id] = { arrowsOutside: mode };
+                            }
+                          });
+                          setCustomDimensions(patch);
+                        }}
+                        className={cn(
+                          "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none capitalize",
+                          active
+                            ? "bg-primary text-primary-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                        )}
+                      >
+                        {mode}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {selectedDimIds.includes("dim_d") && (
+              <Slider
+                label="Diameter layer"
+                value={customDimensions["dim_d"]?.targetLayer ?? 2}
+                min={1} max={params.layer_count} step={1} digits={0}
+                onChange={(v) => {
+                  setCustomDimensions({ dim_d: { targetLayer: v } });
+                }}
+              />
+            )}
+
+            {selectedDimIds.some((id) => id.startsWith("ptr_")) && (
+              <>
+                <Slider
+                  label="Pointer Offset X"
+                  value={
+                    customDimensions[selectedDimIds.find((id) => id.startsWith("ptr_"))!]?.ptrX ??
+                    (selectedDimIds.includes("ptr_core") ? -30 : selectedDimIds.includes("ptr_border") ? 20 : selectedDimIds.includes("ptr_trimmed") ? 0 : 25)
+                  }
+                  min={-150} max={150} step={1} digits={0}
+                  onChange={(v) => {
+                    const patch: Record<string, Partial<DimensionConfig>> = {};
+                    selectedDimIds.forEach((id) => {
+                      if (id.startsWith("ptr_")) {
+                        patch[id] = { ptrX: v };
+                      }
+                    });
+                    setCustomDimensions(patch);
+                  }}
+                />
+                <Slider
+                  label="Pointer Offset Y"
+                  value={
+                    customDimensions[selectedDimIds.find((id) => id.startsWith("ptr_"))!]?.ptrY ??
+                    (selectedDimIds.includes("ptr_core") ? -35 : selectedDimIds.includes("ptr_border") ? -35 : selectedDimIds.includes("ptr_trimmed") ? -45 : -30)
+                  }
+                  min={-150} max={150} step={1} digits={0}
+                  onChange={(v) => {
+                    const patch: Record<string, Partial<DimensionConfig>> = {};
+                    selectedDimIds.forEach((id) => {
+                      if (id.startsWith("ptr_")) {
+                        patch[id] = { ptrY: v };
+                      }
+                    });
+                    setCustomDimensions(patch);
+                  }}
+                />
+              </>
+            )}
+
+            {selectedDimIds.length > 1 && (
+              <Button
+                variant="outline"
+                size="sm"
+                full
+                onClick={() => {
+                  const firstId = selectedDimIds[0];
+                  const ref = customDimensions[firstId] || getDefaultDimensionConfigs()[firstId];
+                  const patch: Record<string, Partial<DimensionConfig>> = {};
+                  selectedDimIds.slice(1).forEach((id) => {
+                    patch[id] = {
+                      fontPt: ref.fontPt,
+                      lineW: ref.lineW,
+                      arrowSize: ref.arrowSize,
+                      gap: ref.gap,
+                      arrowsOutside: ref.arrowsOutside,
+                    };
+                  });
+                  setCustomDimensions(patch);
+                }}
+              >
+                Match styling to first selected
+              </Button>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <Button
+                variant="outline"
+                size="sm"
+                className="flex-1 text-[11px] font-semibold"
+                onClick={() => {
+                  const patch: Record<string, Partial<DimensionConfig>> = {};
+                  const defaults = getDefaultDimensionConfigs();
+                  selectedDimIds.forEach((id) => {
+                    patch[id] = defaults[id];
+                  });
+                  setCustomDimensions(patch);
+                }}
+              >
+                Reset Selected
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="flex-1 text-[11px] font-semibold"
+                onClick={() => {
+                  setSelectedDimIds([]);
+                }}
+              >
+                Done Editing
+              </Button>
+            </div>
+          </div>
+        </Section>
+      ) : (
+        <Section title="Annotation style">
+          <Slider
+            label="Dimension thickness"
+            value={lineW} min={0.5} max={3.5} step={0.1} digits={1}
+            onChange={setLineW}
+          />
+          <Slider
+            label="Text size, pt"
+            value={fontPt} min={8} max={18} step={0.5} digits={1}
+            onChange={setFontPt}
+          />
+          <Slider
+            label="Arrowhead size"
+            value={arrowSize} min={0.5} max={2.5} step={0.1} digits={1}
+            onChange={setArrowSize}
+          />
+          <Slider
+            label="Diameter annotation layer"
+            value={Math.min(diameterLayer, params.layer_count)}
+            min={1}
+            max={params.layer_count}
+            step={1}
+            digits={0}
+            onChange={setDiameterLayer}
+          />
+          <div className="pt-2">
+            <Button
+              variant="outline"
+              size="sm"
+              full
+              className="text-[11px] font-semibold"
+              onClick={() => {
+                let ids: string[] = [];
+                if (type === "top" || type === "combined") {
+                  ids.push("dim_L", "dim_W", "dim_hp");
+                }
+                if (type === "front" || type === "combined") {
+                  ids.push("dim_H", "dim_hl", "dim_d");
+                }
+                if (type === "assembly") {
+                  ids.push("ptr_core", "ptr_border", "ptr_trimmed", "ptr_electrode");
+                }
+                setSelectedDimIds(ids);
+              }}
+            >
+              Select All Dimensions
+            </Button>
+          </div>
+        </Section>
+      )}
 
       {(params.trim_enabled || type === "assembly" || type === "layer_by_layer") && (
         <Section title="Hatching & Cuts">

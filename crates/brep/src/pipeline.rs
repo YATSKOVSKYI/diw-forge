@@ -40,6 +40,7 @@ use cadcore::{
 };
 
 use crate::toolpath::Toolpath;
+use gcode_parser::SectionType;
 
 // в”Ђв”Ђ Public params в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 
@@ -329,6 +330,10 @@ pub fn write_brep_step(
         let mut z_lo = f64::MAX;
         let mut z_hi = f64::MIN;
         for tp in &capped_tps {
+            match tp.feature {
+                SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
+                _ => {}
+            }
             for p in &tp.points {
                 x_lo = x_lo.min(p[0]);
                 x_hi = x_hi.max(p[0]);
@@ -339,10 +344,30 @@ pub fn write_brep_step(
         // Guard against an empty point set (degenerate scaffold): skip the
         // electrodes rather than emit a box with garbage f64::MAX extents.
         if x_lo.is_finite() && z_lo.is_finite() {
-        let xmin = x_lo - r;
-        let xmax = x_hi + r;
-        let zmin = z_lo - r;
-        let zmax = z_hi + r;
+            let trim_side = params.trim_side.as_deref().unwrap_or("both");
+            let has_left_x = matches!(trim_side, "both_x" | "front" | "all");
+            let has_right_x = matches!(trim_side, "both_x" | "back" | "all");
+
+            let xmin = if params.trim_enabled && has_left_x {
+                let mut eff_x = params.trim_offset.max(params.line_path_radius);
+                let min_slab = params.radius * 2.0;
+                eff_x = eff_x.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
+                x_lo + eff_x
+            } else {
+                x_lo - r
+            };
+
+            let xmax = if params.trim_enabled && has_right_x {
+                let mut eff_x = params.trim_offset.max(params.line_path_radius);
+                let min_slab = params.radius * 2.0;
+                eff_x = eff_x.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
+                x_hi - eff_x
+            } else {
+                x_hi + r
+            };
+
+            let zmin = z_lo - r;
+            let zmax = z_hi + r;
 
         let th = params.electrode_thickness;
         let trim_side = params.trim_side.as_deref().unwrap_or("both");
@@ -575,41 +600,39 @@ fn cut_normal_at(p: Point3, planes: &[ClipPlane], tolerance: f64) -> Option<Unit
 /// (the structural face minus the offset).  Without trim the electrode
 /// sits at the segment centreline extent.
 fn electrode_y_bounds(params: &BrepParams, tps: &[&Toolpath]) -> (f64, f64) {
-    if params.trim_enabled {
-        let offset = params.trim_offset;
-        let (y_lo, y_hi) = if params.structure_width > 0.0 {
-            let seg_y_min = tps
-                .iter()
-                .flat_map(|tp| tp.points.iter())
-                .map(|p| p[1])
-                .fold(f64::MAX, f64::min);
-            (seg_y_min.min(0.0), params.structure_width)
-        } else {
-            let y_min = tps
-                .iter()
-                .flat_map(|tp| tp.points.iter())
-                .map(|p| p[1])
-                .fold(f64::MAX, f64::min);
-            let y_max = tps
-                .iter()
-                .flat_map(|tp| tp.points.iter())
-                .map(|p| p[1])
-                .fold(f64::MIN, f64::max);
+    let get_clean_y_bounds = || {
+        let mut y_min = f64::MAX;
+        let mut y_max = f64::MIN;
+        for tp in tps {
+            match tp.feature {
+                SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
+                _ => {}
+            }
+            for p in &tp.points {
+                y_min = y_min.min(p[1]);
+                y_max = y_max.max(p[1]);
+            }
+        }
+        if y_min.is_finite() {
             (y_min, y_max)
+        } else {
+            (0.0, params.structure_width.max(20.0))
+        }
+    };
+
+    if params.trim_enabled {
+        let (y_lo, y_hi) = if params.structure_width > 0.0 {
+            let (clean_min, _) = get_clean_y_bounds();
+            (clean_min.min(0.0), params.structure_width)
+        } else {
+            get_clean_y_bounds()
         };
-        (y_lo + offset, y_hi - offset)
+        let base_offset = params.trim_offset.max(params.line_path_radius);
+        let min_slab = params.radius * 2.0;
+        let eff_y = base_offset.min(((y_hi - y_lo) - min_slab) * 0.5).max(0.0);
+        (y_lo + eff_y, y_hi - eff_y)
     } else {
-        let y_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[1])
-            .fold(f64::MAX, f64::min);
-        let y_max = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[1])
-            .fold(f64::MIN, f64::max);
-        (y_min, y_max)
+        get_clean_y_bounds()
     }
 }
 

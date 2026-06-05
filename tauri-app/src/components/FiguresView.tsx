@@ -12,6 +12,30 @@ const PANEL_W = 60 + 320;
  */
 export function FiguresView() {
   const figure = useApp((s) => s.figure);
+  const selectedDimIds = useApp((s) => s.selectedDimIds);
+  const setSelectedDimIds = useApp((s) => s.setSelectedDimIds);
+
+  const handleClick = (e: React.MouseEvent) => {
+    const target = e.target as SVGElement;
+    const group = target.closest("[data-dim-id]");
+    if (group) {
+      const dimId = group.getAttribute("data-dim-id");
+      if (dimId) {
+        e.stopPropagation();
+        if (e.shiftKey || e.metaKey) {
+          if (selectedDimIds.includes(dimId)) {
+            setSelectedDimIds(selectedDimIds.filter((id) => id !== dimId));
+          } else {
+            setSelectedDimIds([...selectedDimIds, dimId]);
+          }
+        } else {
+          setSelectedDimIds([dimId]);
+        }
+        return;
+      }
+    }
+    setSelectedDimIds([]);
+  };
 
   return (
     <div
@@ -20,7 +44,10 @@ export function FiguresView() {
     >
       <div className="min-h-full flex items-center justify-center p-8">
         {figure ? (
-          <div className="rounded-xl bg-white shadow-2xl shadow-black/40 border border-border/40 p-3 max-w-full">
+          <div 
+            className="figure-canvas-wrapper rounded-xl bg-white shadow-2xl shadow-black/40 border border-border/40 p-3 max-w-full"
+            onClick={handleClick}
+          >
             <div
               className="figure-host"
               style={{ maxWidth: "100%" }}

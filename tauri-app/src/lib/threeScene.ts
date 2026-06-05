@@ -2907,20 +2907,20 @@ export class ThreeScene {
     this.electrodesGroup = new THREE.Group();
 
     // Compute dimensions dynamically based on yMin/yMax to align perfectly with trimmed boundaries
-    const boundsMinY = yMin;
-    const boundsMaxY = yMax;
+    const boundsMinY = s.trim_enabled ? yMin : yStart;
+    const boundsMaxY = s.trim_enabled ? yMax : yEnd;
 
-    const length = this.baseBounds
-      ? (this.baseBounds.max.x - this.baseBounds.min.x)
-      : s.structure_length;
+    // Use clean boundaries in X to determine the electrode's bounds, supporting X trimming
+    const electrodeXMin = (s.trim_enabled && hasFrontX) ? xMin : xStart;
+    const electrodeXMax = (s.trim_enabled && hasBackX) ? xMax : xEnd;
+
+    const length = electrodeXMax - electrodeXMin;
     const thickness = s.electrode_thickness;
     const height = this.baseBounds
       ? (this.baseBounds.max.z - this.baseBounds.min.z)
       : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter;
 
-    const centerX = this.baseBounds
-      ? (this.baseBounds.min.x + this.baseBounds.max.x) / 2
-      : length / 2;
+    const centerX = (electrodeXMin + electrodeXMax) / 2;
     const centerZ = this.baseBounds
       ? (this.baseBounds.min.z + this.baseBounds.max.z) / 2
       : height / 2;

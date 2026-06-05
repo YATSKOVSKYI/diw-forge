@@ -542,7 +542,7 @@ export function FemTab() {
             <Slider
               label="Trimming offset" unit="mm"
               value={scaffold.trim_offset}
-              min={0.0} max={5.0} step={0.01} digits={2}
+              min={0.0} max={5.0} step={0.001} digits={3}
               onChange={(v) => setScaffold({ trim_offset: v })}
             />
             <div className="space-y-1.5 pt-1">
