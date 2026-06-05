@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
   Layers, Scissors,
