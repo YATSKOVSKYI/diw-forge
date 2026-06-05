@@ -145,20 +145,22 @@ export interface DimensionConfig {
   ptrY: number;
   labelText: string;
   targetLayer: number;
+  side?: "left" | "right" | "top" | "bottom";
+  targetIndex?: number;
 }
 
 export function getDefaultDimensionConfigs(): Record<string, DimensionConfig> {
   return {
-    dim_L: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "L", targetLayer: 1 },
-    dim_W: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "W", targetLayer: 1 },
-    dim_hp: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "h_p", targetLayer: 1 },
-    dim_H: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "H", targetLayer: 1 },
-    dim_hl: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "h_l", targetLayer: 1 },
-    dim_d: { gap: 25, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "⌀d", targetLayer: 2 },
-    ptr_core: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -30, ptrY: -35, labelText: "Core Scaffold", targetLayer: 1 },
-    ptr_border: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 20, ptrY: -35, labelText: "Sacrificial Border", targetLayer: 1 },
-    ptr_trimmed: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -45, labelText: "Trimmed Scaffold", targetLayer: 1 },
-    ptr_electrode: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 25, ptrY: -30, labelText: "Silver Electrode", targetLayer: 1 },
+    dim_L: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "L", targetLayer: 1, side: "bottom", targetIndex: 1 },
+    dim_W: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "W", targetLayer: 1, side: "left", targetIndex: 1 },
+    dim_hp: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "h_p", targetLayer: 1, side: "right", targetIndex: 1 },
+    dim_H: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "H", targetLayer: 1, side: "left", targetIndex: 1 },
+    dim_hl: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "h_l", targetLayer: 1, side: "right", targetIndex: 1 },
+    dim_d: { gap: 25, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "⌀d", targetLayer: 2, side: "right", targetIndex: 1 },
+    ptr_core: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -30, ptrY: -35, labelText: "Core Scaffold", targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_border: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 20, ptrY: -35, labelText: "Sacrificial Border", targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_trimmed: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -45, labelText: "Trimmed Scaffold", targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_electrode: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 25, ptrY: -30, labelText: "Silver Electrode", targetLayer: 1, side: "right", targetIndex: 1 },
   };
 }
 

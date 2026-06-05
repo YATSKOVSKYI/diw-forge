@@ -68,6 +68,7 @@ export function FiguresTab() {
   const setSelectedDimIds = useApp((s) => s.setSelectedDimIds);
   const customDimensions = useApp((s) => s.customDimensions);
   const setCustomDimensions = useApp((s) => s.setCustomDimensions);
+  const firstDimId = selectedDimIds.find((id) => id.startsWith("dim_"));
 
   const name = structures.find((s) => s.id === activeId)?.name ?? "structure";
 
@@ -330,13 +331,24 @@ export function FiguresTab() {
     };
 
     if (view === "top") {
-      s += dimension(proj([x0, y0, z1]), proj([x1, y0, z1]), c, symTspan("L"), st, getDimOpts("dim_L", 27));
-      s += dimension(proj([x0, y0, z1]), proj([x0, y1, z1]), c, symTspan("W"), st, getDimOpts("dim_W", 27));
+      const sideL = customDimensions["dim_L"]?.side ?? "bottom";
+      const yL = sideL === "top" ? y1 : y0;
+      s += dimension(proj([x0, yL, z1]), proj([x1, yL, z1]), c, symTspan("L"), st, getDimOpts("dim_L", 27));
 
-      const hp0 = y0 + r;
+      const sideW = customDimensions["dim_W"]?.side ?? "left";
+      const xW = sideW === "right" ? x1 : x0;
+      s += dimension(proj([xW, y0, z1]), proj([xW, y1, z1]), c, symTspan("W"), st, getDimOpts("dim_W", 27));
+
+      const cfgHp = customDimensions["dim_hp"] || {};
+      const sideHp = cfgHp.side ?? "right";
+      const hpIdx = cfgHp.targetIndex ?? 1;
+      const maxHpIdx = Math.max(1, Math.floor((y1 - y0 - 2 * r) / p.filament_spacing));
+      const clampedHpIdx = Math.max(1, Math.min(maxHpIdx, hpIdx));
+
+      const hp0 = y0 + r + (clampedHpIdx - 1) * p.filament_spacing;
       const hp1 = Math.min(y1 - r, hp0 + p.filament_spacing);
       if (hp1 > hp0 + 1e-6) {
-        const hpX = x1 - r;
+        const hpX = sideHp === "left" ? x0 + r : x1 - r;
         s += dimension(
           proj([hpX, hp0, z1]),
           proj([hpX, hp1, z1]),
@@ -347,14 +359,23 @@ export function FiguresTab() {
         );
       }
     } else if (view === "front") {
-      s += dimension(proj([x0, cy, z0]), proj([x0, cy, z1]), c, symTspan("H"), st, getDimOpts("dim_H", 27));
+      const sideH = customDimensions["dim_H"]?.side ?? "left";
+      const xH = sideH === "right" ? x1 : x0;
+      s += dimension(proj([xH, cy, z0]), proj([xH, cy, z1]), c, symTspan("H"), st, getDimOpts("dim_H", 27));
 
-      const hl0 = z0 + r;
+      const cfgHl = customDimensions["dim_hl"] || {};
+      const sideHl = cfgHl.side ?? "right";
+      const hlIdx = cfgHl.targetIndex ?? 1;
+      const maxHlIdx = Math.max(1, p.layer_count - 1);
+      const clampedHlIdx = Math.max(1, Math.min(maxHlIdx, hlIdx));
+
+      const hl0 = z0 + r + (clampedHlIdx - 1) * p.layer_spacing;
       const hl1 = Math.min(z1 - r, hl0 + p.layer_spacing);
       if (hl1 > hl0 + 1e-6) {
+        const hlX = sideHl === "left" ? x0 + r : x1 - r;
         s += dimension(
-          proj([x1 - r, cy, hl0]),
-          proj([x1 - r, cy, hl1]),
+          proj([hlX, cy, hl0]),
+          proj([hlX, cy, hl1]),
           c,
           symTspan("h", "l"),
           st,
@@ -362,18 +383,23 @@ export function FiguresTab() {
         );
       }
 
-      const dimDConfig = customDimensions["dim_d"] || { targetLayer: 2, gap: 25 };
-      const targetLayerVal = dimDConfig.targetLayer;
+      const dimDConfig = customDimensions["dim_d"] || { targetLayer: 2, gap: 25, side: "right" };
+      const targetLayerVal = dimDConfig.targetLayer ?? 2;
       const targetLayerIdx = Math.max(0, Math.min(p.layer_count - 1, targetLayerVal - 1));
-      const circleCenter = proj([x1 - r, cy, z0 + r + targetLayerIdx * p.layer_spacing]);
-      const circleBottom = proj([x1 - r, cy, z0 + targetLayerIdx * p.layer_spacing]);
+      const sideD = dimDConfig.side ?? "right";
+      const circleX = sideD === "left" ? x0 + r : x1 - r;
+
+      const circleCenter = proj([circleX, cy, z0 + r + targetLayerIdx * p.layer_spacing]);
+      const circleBottom = proj([circleX, cy, z0 + targetLayerIdx * p.layer_spacing]);
       const circleRadius = Math.abs(circleBottom.y - circleCenter.y);
       const labelD = "⌀" + symTspan("d");
       const shelfLen = 14 * k + labelWidth(labelD, st.font * k);
+      const angle = sideD === "left" ? -3 * Math.PI / 4 : -Math.PI / 4;
+
       s += leaderWithShelf(
         circleCenter,
         circleRadius,
-        -Math.PI / 4,
+        angle,
         shelfLen,
         labelD,
         st,
@@ -972,6 +998,74 @@ export function FiguresTab() {
               </div>
             )}
 
+            {firstDimId && (
+              <div className="space-y-1">
+                <label className="text-[10px] font-medium text-muted-foreground block">
+                  Placement Side
+                </label>
+                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                  {(firstDimId === "dim_L" ? (["bottom", "top"] as const) : (["left", "right"] as const)).map((sideOption) => {
+                    const active = (customDimensions[firstDimId]?.side ?? (firstDimId === "dim_L" ? "bottom" : "left")) === sideOption;
+                    return (
+                      <button
+                        key={sideOption}
+                        type="button"
+                        onClick={() => {
+                          const patch: Record<string, Partial<DimensionConfig>> = {};
+                          selectedDimIds.forEach((id) => {
+                            if (id.startsWith("dim_")) {
+                              if (id === "dim_L" && (sideOption === "top" || sideOption === "bottom")) {
+                                patch[id] = { side: sideOption };
+                              } else if (id !== "dim_L" && (sideOption === "left" || sideOption === "right")) {
+                                patch[id] = { side: sideOption };
+                              }
+                            }
+                          });
+                          setCustomDimensions(patch);
+                        }}
+                        className={cn(
+                          "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none capitalize",
+                          active
+                            ? "bg-primary text-primary-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                        )}
+                      >
+                        {sideOption}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {selectedDimIds.includes("dim_hp") && (
+              <Slider
+                label="Target Filament Interval"
+                value={customDimensions["dim_hp"]?.targetIndex ?? 1}
+                min={1}
+                max={Math.max(1, Math.floor((params.structure_width - params.filament_diameter) / params.filament_spacing))}
+                step={1}
+                digits={0}
+                onChange={(v) => {
+                  setCustomDimensions({ dim_hp: { targetIndex: v } });
+                }}
+              />
+            )}
+
+            {selectedDimIds.includes("dim_hl") && (
+              <Slider
+                label="Target Layer Interval"
+                value={customDimensions["dim_hl"]?.targetIndex ?? 1}
+                min={1}
+                max={Math.max(1, params.layer_count - 1)}
+                step={1}
+                digits={0}
+                onChange={(v) => {
+                  setCustomDimensions({ dim_hl: { targetIndex: v } });
+                }}
+              />
+            )}
+
             {selectedDimIds.includes("dim_d") && (
               <Slider
                 label="Diameter layer"
@@ -1093,15 +1187,17 @@ export function FiguresTab() {
             value={arrowSize} min={0.5} max={2.5} step={0.1} digits={1}
             onChange={setArrowSize}
           />
-          <Slider
-            label="Diameter annotation layer"
-            value={Math.min(diameterLayer, params.layer_count)}
-            min={1}
-            max={params.layer_count}
-            step={1}
-            digits={0}
-            onChange={setDiameterLayer}
-          />
+          {(type === "front" || type === "combined") && (
+            <Slider
+              label="Diameter annotation layer"
+              value={Math.min(diameterLayer, params.layer_count)}
+              min={1}
+              max={params.layer_count}
+              step={1}
+              digits={0}
+              onChange={setDiameterLayer}
+            />
+          )}
           <div className="pt-2">
             <Button
               variant="outline"
