@@ -151,12 +151,12 @@ export interface DimensionConfig {
 
 export function getDefaultDimensionConfigs(): Record<string, DimensionConfig> {
   return {
-    dim_L: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "L", targetLayer: 1, side: "bottom", targetIndex: 1 },
-    dim_W: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "W", targetLayer: 1, side: "left", targetIndex: 1 },
-    dim_hp: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "h_p", targetLayer: 1, side: "right", targetIndex: 1 },
-    dim_H: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "H", targetLayer: 1, side: "left", targetIndex: 1 },
-    dim_hl: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "h_l", targetLayer: 1, side: "right", targetIndex: 1 },
-    dim_d: { gap: 25, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "⌀d", targetLayer: 2, side: "right", targetIndex: 1 },
+    dim_L: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">L</tspan>", targetLayer: 1, side: "bottom", targetIndex: 1 },
+    dim_W: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">W</tspan>", targetLayer: 1, side: "left", targetIndex: 1 },
+    dim_hp: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">h</tspan><tspan baseline-shift=\"sub\" font-size=\"0.66em\" font-style=\"italic\">p</tspan>", targetLayer: 1, side: "right", targetIndex: 1 },
+    dim_H: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">H</tspan>", targetLayer: 1, side: "left", targetIndex: 1 },
+    dim_hl: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">h</tspan><tspan baseline-shift=\"sub\" font-size=\"0.66em\" font-style=\"italic\">l</tspan>", targetLayer: 1, side: "right", targetIndex: 1 },
+    dim_d: { gap: 25, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "⌀<tspan font-style=\"italic\">d</tspan>", targetLayer: 2, side: "right", targetIndex: 1 },
     ptr_core: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -30, ptrY: -35, labelText: "Core Scaffold", targetLayer: 1, side: "right", targetIndex: 1 },
     ptr_border: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 20, ptrY: -35, labelText: "Sacrificial Border", targetLayer: 1, side: "right", targetIndex: 1 },
     ptr_trimmed: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -45, labelText: "Trimmed Scaffold", targetLayer: 1, side: "right", targetIndex: 1 },
