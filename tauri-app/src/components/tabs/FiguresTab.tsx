@@ -11,6 +11,7 @@ import { sceneRef } from "@/lib/sceneRef";
 import {
   type Pt, type FigStyle, type AxisDir, symTspan, dimension, axisTriad,
   assembleFigureSvg, imagePanel, panelLabel, leaderWithShelf, labelWidth,
+  drawHandle,
 } from "@/lib/figureSvg";
 import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
 import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs } from "@/lib/types";
@@ -278,12 +279,16 @@ export function FiguresTab() {
     const classAttr = ` class="interactive-dim group"`;
     
     const halo = isSelected
-      ? `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(lw * 12).toFixed(1)}" stroke-linecap="round"/>`
+      ? `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.18" stroke-width="${(4.0 * k).toFixed(1)}" stroke-linecap="round"/>`
+      : "";
+
+    const handles = isSelected
+      ? drawHandle(from, k) + drawHandle(to, k)
       : "";
 
     const clickTarget = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>`;
 
-    return `<g${idAttr}${classAttr}>${halo}${line}${dot}${textEl}${clickTarget}</g>`;
+    return `<g${idAttr}${classAttr}>${halo}${line}${dot}${textEl}${clickTarget}${handles}</g>`;
   }
 
   function annotate(
