@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { message } from "@tauri-apps/plugin-dialog";
+import { saveProjectToPath, saveProjectAsToDisk, pathStem } from "@/lib/project";
 import { TopBar }      from "@/components/TopBar";
 import { StructureBar } from "@/components/StructureBar";
 import { ActivityBar } from "@/components/ActivityBar";
@@ -51,6 +53,72 @@ export default function App() {
     });
     return () => { unlistenP.then((u) => u()); };
   }, [setLoaded, setTab]);
+
+  // ── Intercept window close to prompt for unsaved changes ──────────────────
+  useEffect(() => {
+    if (!isTauri()) return;
+
+    const unlistenCloseP = getCurrentWindow().onCloseRequested(async (event) => {
+      const state = useApp.getState();
+      if (!state.projectDirty) {
+        // No unsaved changes, allow close to proceed naturally.
+        return;
+      }
+
+      // Prevent the immediate close
+      event.preventDefault();
+
+      try {
+        const choice = await message(
+          "You have unsaved changes. Do you want to save them before closing?",
+          {
+            title: "Save Changes",
+            kind: "warning",
+            buttons: {
+              yes: "Save",
+              no: "Don't Save",
+              cancel: "Cancel",
+            },
+          }
+        );
+
+        if (choice === "Save") {
+          const { projectPath, projectName, getProject, markProjectSaved } = useApp.getState();
+          if (projectPath) {
+            const res = await saveProjectToPath(projectPath, getProject());
+            if (res.path) {
+              markProjectSaved(res.path);
+              await getCurrentWindow().destroy();
+            } else if (res.error) {
+              await message(`Failed to save project: ${res.error}`, {
+                title: "Save Error",
+                kind: "error",
+              });
+            }
+          } else {
+            const res = await saveProjectAsToDisk(getProject(), projectName);
+            if (res.path) {
+              markProjectSaved(res.path, pathStem(res.path));
+              await getCurrentWindow().destroy();
+            } else if (res.error) {
+              await message(`Failed to save project: ${res.error}`, {
+                title: "Save Error",
+                kind: "error",
+              });
+            }
+          }
+        } else if (choice === "Don't Save") {
+          await getCurrentWindow().destroy();
+        }
+      } catch (err) {
+        console.error("Error handling window close:", err);
+      }
+    });
+
+    return () => {
+      unlistenCloseP.then((unlisten) => unlisten());
+    };
+  }, []);
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden text-foreground">

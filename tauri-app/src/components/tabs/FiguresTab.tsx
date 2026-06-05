@@ -250,23 +250,6 @@ export function FiguresTab() {
   const [hatchSpacing, setHatchSpacing] = useState(16);
   const [hatchThickness, setHatchThickness] = useState(3.5);
 
-  // Custom Pointer Labels
-  const [labelCoreScaffold, setLabelCoreScaffold] = useState("Core Scaffold");
-  const [labelSacrificialBorder, setLabelSacrificialBorder] = useState("Sacrificial Border");
-  const [labelTrimmedScaffold, setLabelTrimmedScaffold] = useState("Trimmed Scaffold");
-  const [labelSilverElectrode, setLabelSilverElectrode] = useState("Silver Electrode");
-
-  // Pointer Offset Settings
-  const [ptrCoreX, setPtrCoreX] = useState(-30);
-  const [ptrCoreY, setPtrCoreY] = useState(-35);
-  const [ptrBorderX, setPtrBorderX] = useState(20);
-  const [ptrBorderY, setPtrBorderY] = useState(-35);
-
-  const [ptrTrimmedX, setPtrTrimmedX] = useState(0);
-  const [ptrTrimmedY, setPtrTrimmedY] = useState(-45);
-  const [ptrElectrodeX, setPtrElectrodeX] = useState(25);
-  const [ptrElectrodeY, setPtrElectrodeY] = useState(-30);
-
   // Pointer line and dot sizes
   const [pointerLineW, setPointerLineW] = useState(0.75); // multiplier on st.line
   const [pointerDotR, setPointerDotR] = useState(1.8);    // absolute radius in points (scaled by st.k)
@@ -380,8 +363,6 @@ export function FiguresTab() {
     type, resIdx, lineW, axisW, fontPt, arrowSize, axisArrowSize,
     axisConfigs, customTitle, titlePt, labelPt, labelOffsetX, labelOffsetY,
     diameterLayer, cutBaseColorMode, cutStripeColorMode, hatchSpacing, hatchThickness,
-    labelCoreScaffold, labelSacrificialBorder, labelTrimmedScaffold, labelSilverElectrode,
-    ptrCoreX, ptrCoreY, ptrBorderX, ptrBorderY, ptrTrimmedX, ptrTrimmedY, ptrElectrodeX, ptrElectrodeY,
     pointerLineW, pointerDotR,
     params, material, parsed,
     customDimensions, selectedDimIds
@@ -772,7 +753,7 @@ export function FiguresTab() {
       const dShift = 12;
 
       // Pointer to Core
-      const cfgCore = customDimensions["ptr_core"] || { ptrX: ptrCoreX, ptrY: ptrCoreY, labelText: labelCoreScaffold };
+      const cfgCore = customDimensions["ptr_core"] || getDefaultDimensionConfigs()["ptr_core"];
       const coreX = cfgCore.ptrX;
       const coreY = cfgCore.ptrY;
       const coreCenterProjA = projA([cx, cy, cz]);
@@ -786,7 +767,7 @@ export function FiguresTab() {
       );
 
       // Pointers to Borders
-      const cfgBorder = customDimensions["ptr_border"] || { ptrX: ptrBorderX, ptrY: ptrBorderY, labelText: labelSacrificialBorder };
+      const cfgBorder = customDimensions["ptr_border"] || getDefaultDimensionConfigs()["ptr_border"];
       const borderX = cfgBorder.ptrX;
       const borderY = cfgBorder.ptrY;
       if (hasLeftY) {
@@ -839,7 +820,7 @@ export function FiguresTab() {
       }
 
       // ── Project and Draw Pointers for Panel C (Final Stack View) ──
-      const cfgTrimmed = customDimensions["ptr_trimmed"] || { ptrX: ptrTrimmedX, ptrY: ptrTrimmedY, labelText: labelTrimmedScaffold };
+      const cfgTrimmed = customDimensions["ptr_trimmed"] || getDefaultDimensionConfigs()["ptr_trimmed"];
       const trimmedX = cfgTrimmed.ptrX;
       const trimmedY = cfgTrimmed.ptrY;
       const coreCenterProjC = projC([cx, cy, cz]);
@@ -855,7 +836,7 @@ export function FiguresTab() {
       const boundsMinY = params.trim_enabled ? yMin : lYStart;
       const boundsMaxY = params.trim_enabled ? yMax : lYEnd;
 
-      const cfgElectrode = customDimensions["ptr_electrode"] || { ptrX: ptrElectrodeX, ptrY: ptrElectrodeY, labelText: labelSilverElectrode };
+      const cfgElectrode = customDimensions["ptr_electrode"] || getDefaultDimensionConfigs()["ptr_electrode"];
       const electrodeX = cfgElectrode.ptrX;
       const electrodeY = cfgElectrode.ptrY;
       if (hasLeftY) {
@@ -1186,25 +1167,28 @@ export function FiguresTab() {
               }}
             />
 
-            {selectedDimIds.some((id) => id.startsWith("dim_")) && (
-              <Slider
-                label="Extension line length (offset)"
-                value={
-                  customDimensions[selectedDimIds.find((id) => id.startsWith("dim_"))!]?.gap ??
-                  (selectedDimIds.includes("dim_hp") || selectedDimIds.includes("dim_hl") ? 18 : 27)
-                }
-                min={-50} max={100} step={1} digits={0}
-                onChange={(v) => {
-                  const patch: Record<string, Partial<DimensionConfig>> = {};
-                  selectedDimIds.forEach((id) => {
-                    if (id.startsWith("dim_")) {
-                      patch[id] = { gap: v };
-                    }
-                  });
-                  setCustomDimensions(patch);
-                }}
-              />
-            )}
+            {selectedDimIds.some((id) => id.startsWith("dim_")) && (() => {
+              const firstDimIdVal = selectedDimIds.find((id) => id.startsWith("dim_"))!;
+              return (
+                <Slider
+                  label="Extension line length (offset)"
+                  value={
+                    customDimensions[firstDimIdVal]?.gap ??
+                    getDefaultDimensionConfigs()[firstDimIdVal]?.gap ?? 0
+                  }
+                  min={-50} max={100} step={1} digits={0}
+                  onChange={(v) => {
+                    const patch: Record<string, Partial<DimensionConfig>> = {};
+                    selectedDimIds.forEach((id) => {
+                      if (id.startsWith("dim_")) {
+                        patch[id] = { gap: v };
+                      }
+                    });
+                    setCustomDimensions(patch);
+                  }}
+                />
+              );
+            })()}
 
             {selectedDimIds.some((id) => id.startsWith("dim_")) && (
               <div className="space-y-1">
@@ -1250,7 +1234,7 @@ export function FiguresTab() {
                 </label>
                 <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
                   {(firstDimId === "dim_L" ? (["bottom", "top"] as const) : (["left", "right"] as const)).map((sideOption) => {
-                    const active = (customDimensions[firstDimId]?.side ?? (firstDimId === "dim_L" ? "bottom" : "left")) === sideOption;
+                    const active = (customDimensions[firstDimId]?.side ?? getDefaultDimensionConfigs()[firstDimId]?.side ?? "left") === sideOption;
                     return (
                       <button
                         key={sideOption}
@@ -1322,44 +1306,47 @@ export function FiguresTab() {
               />
             )}
 
-            {selectedDimIds.some((id) => id.startsWith("ptr_")) && (
-              <>
-                <Slider
-                  label="Pointer Offset X"
-                  value={
-                    customDimensions[selectedDimIds.find((id) => id.startsWith("ptr_"))!]?.ptrX ??
-                    (selectedDimIds.includes("ptr_core") ? -30 : selectedDimIds.includes("ptr_border") ? 20 : selectedDimIds.includes("ptr_trimmed") ? 0 : 25)
-                  }
-                  min={-150} max={150} step={1} digits={0}
-                  onChange={(v) => {
-                    const patch: Record<string, Partial<DimensionConfig>> = {};
-                    selectedDimIds.forEach((id) => {
-                      if (id.startsWith("ptr_")) {
-                        patch[id] = { ptrX: v };
-                      }
-                    });
-                    setCustomDimensions(patch);
-                  }}
-                />
-                <Slider
-                  label="Pointer Offset Y"
-                  value={
-                    customDimensions[selectedDimIds.find((id) => id.startsWith("ptr_"))!]?.ptrY ??
-                    (selectedDimIds.includes("ptr_core") ? -35 : selectedDimIds.includes("ptr_border") ? -35 : selectedDimIds.includes("ptr_trimmed") ? -45 : -30)
-                  }
-                  min={-150} max={150} step={1} digits={0}
-                  onChange={(v) => {
-                    const patch: Record<string, Partial<DimensionConfig>> = {};
-                    selectedDimIds.forEach((id) => {
-                      if (id.startsWith("ptr_")) {
-                        patch[id] = { ptrY: v };
-                      }
-                    });
-                    setCustomDimensions(patch);
-                  }}
-                />
-              </>
-            )}
+            {selectedDimIds.some((id) => id.startsWith("ptr_")) && (() => {
+              const firstPtrId = selectedDimIds.find((id) => id.startsWith("ptr_"))!;
+              return (
+                <>
+                  <Slider
+                    label="Pointer Offset X"
+                    value={
+                      customDimensions[firstPtrId]?.ptrX ??
+                      getDefaultDimensionConfigs()[firstPtrId]?.ptrX ?? 0
+                    }
+                    min={-150} max={150} step={1} digits={0}
+                    onChange={(v) => {
+                      const patch: Record<string, Partial<DimensionConfig>> = {};
+                      selectedDimIds.forEach((id) => {
+                        if (id.startsWith("ptr_")) {
+                          patch[id] = { ptrX: v };
+                        }
+                      });
+                      setCustomDimensions(patch);
+                    }}
+                  />
+                  <Slider
+                    label="Pointer Offset Y"
+                    value={
+                      customDimensions[firstPtrId]?.ptrY ??
+                      getDefaultDimensionConfigs()[firstPtrId]?.ptrY ?? 0
+                    }
+                    min={-150} max={150} step={1} digits={0}
+                    onChange={(v) => {
+                      const patch: Record<string, Partial<DimensionConfig>> = {};
+                      selectedDimIds.forEach((id) => {
+                        if (id.startsWith("ptr_")) {
+                          patch[id] = { ptrY: v };
+                        }
+                      });
+                      setCustomDimensions(patch);
+                    }}
+                  />
+                </>
+              );
+            })()}
 
             {selectedDimIds.length > 1 && (
               <Button
@@ -1615,21 +1602,21 @@ export function FiguresTab() {
                   </label>
                   <input
                     type="text"
-                    value={labelCoreScaffold}
-                    onChange={(e) => setLabelCoreScaffold(e.target.value)}
+                    value={customDimensions["ptr_core"]?.labelText ?? getDefaultDimensionConfigs()["ptr_core"].labelText}
+                    onChange={(e) => setCustomDimensions({ ptr_core: { labelText: e.target.value } })}
                     className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <Slider
                     label="Core Offset X"
-                    value={ptrCoreX} min={-100} max={100} step={1} digits={0}
-                    onChange={setPtrCoreX}
+                    value={customDimensions["ptr_core"]?.ptrX ?? getDefaultDimensionConfigs()["ptr_core"].ptrX} min={-100} max={100} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ ptr_core: { ptrX: v } })}
                   />
                   <Slider
                     label="Core Offset Y"
-                    value={ptrCoreY} min={-100} max={100} step={1} digits={0}
-                    onChange={setPtrCoreY}
+                    value={customDimensions["ptr_core"]?.ptrY ?? getDefaultDimensionConfigs()["ptr_core"].ptrY} min={-100} max={100} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ ptr_core: { ptrY: v } })}
                   />
                 </div>
 
@@ -1639,21 +1626,21 @@ export function FiguresTab() {
                   </label>
                   <input
                     type="text"
-                    value={labelSacrificialBorder}
-                    onChange={(e) => setLabelSacrificialBorder(e.target.value)}
+                    value={customDimensions["ptr_border"]?.labelText ?? getDefaultDimensionConfigs()["ptr_border"].labelText}
+                    onChange={(e) => setCustomDimensions({ ptr_border: { labelText: e.target.value } })}
                     className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <Slider
                     label="Border Offset X"
-                    value={ptrBorderX} min={0} max={100} step={1} digits={0}
-                    onChange={setPtrBorderX}
+                    value={customDimensions["ptr_border"]?.ptrX ?? getDefaultDimensionConfigs()["ptr_border"].ptrX} min={0} max={100} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ ptr_border: { ptrX: v } })}
                   />
                   <Slider
                     label="Border Offset Y"
-                    value={ptrBorderY} min={-100} max={100} step={1} digits={0}
-                    onChange={setPtrBorderY}
+                    value={customDimensions["ptr_border"]?.ptrY ?? getDefaultDimensionConfigs()["ptr_border"].ptrY} min={-100} max={100} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ ptr_border: { ptrY: v } })}
                   />
                 </div>
               </div>
@@ -1670,21 +1657,21 @@ export function FiguresTab() {
                   </label>
                   <input
                     type="text"
-                    value={labelTrimmedScaffold}
-                    onChange={(e) => setLabelTrimmedScaffold(e.target.value)}
+                    value={customDimensions["ptr_trimmed"]?.labelText ?? getDefaultDimensionConfigs()["ptr_trimmed"].labelText}
+                    onChange={(e) => setCustomDimensions({ ptr_trimmed: { labelText: e.target.value } })}
                     className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <Slider
                     label="Trimmed Offset X"
-                    value={ptrTrimmedX} min={-100} max={100} step={1} digits={0}
-                    onChange={setPtrTrimmedX}
+                    value={customDimensions["ptr_trimmed"]?.ptrX ?? getDefaultDimensionConfigs()["ptr_trimmed"].ptrX} min={-100} max={100} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ ptr_trimmed: { ptrX: v } })}
                   />
                   <Slider
                     label="Trimmed Offset Y"
-                    value={ptrTrimmedY} min={-100} max={100} step={1} digits={0}
-                    onChange={setPtrTrimmedY}
+                    value={customDimensions["ptr_trimmed"]?.ptrY ?? getDefaultDimensionConfigs()["ptr_trimmed"].ptrY} min={-100} max={100} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ ptr_trimmed: { ptrY: v } })}
                   />
                 </div>
 
@@ -1694,21 +1681,21 @@ export function FiguresTab() {
                   </label>
                   <input
                     type="text"
-                    value={labelSilverElectrode}
-                    onChange={(e) => setLabelSilverElectrode(e.target.value)}
+                    value={customDimensions["ptr_electrode"]?.labelText ?? getDefaultDimensionConfigs()["ptr_electrode"].labelText}
+                    onChange={(e) => setCustomDimensions({ ptr_electrode: { labelText: e.target.value } })}
                     className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <Slider
                     label="Electrode Offset X"
-                    value={ptrElectrodeX} min={0} max={100} step={1} digits={0}
-                    onChange={setPtrElectrodeX}
+                    value={customDimensions["ptr_electrode"]?.ptrX ?? getDefaultDimensionConfigs()["ptr_electrode"].ptrX} min={0} max={100} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ ptr_electrode: { ptrX: v } })}
                   />
                   <Slider
                     label="Electrode Offset Y"
-                    value={ptrElectrodeY} min={-100} max={100} step={1} digits={0}
-                    onChange={setPtrElectrodeY}
+                    value={customDimensions["ptr_electrode"]?.ptrY ?? getDefaultDimensionConfigs()["ptr_electrode"].ptrY} min={-100} max={100} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ ptr_electrode: { ptrY: v } })}
                   />
                 </div>
               </div>

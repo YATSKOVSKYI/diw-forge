@@ -120,6 +120,7 @@ export class ThreeScene {
   private resizeObs?: ResizeObserver;
   private rafId?: number;
   private running = true;
+  private loopFn?: (now: number) => void;
   private simProgressUniform = { value: 999999.0 };
 
   // ── Orientation gizmo (DOM-driven, no WebGL overhead) ────────────────────
@@ -344,7 +345,7 @@ export class ThreeScene {
     this.resize();
 
     this.statsLastTime = performance.now();
-    const loop = (now: number) => {
+    this.loopFn = (now: number) => {
       if (!this.running) return;
       this.advanceSnapAnim();
       this.controls?.update();
@@ -353,9 +354,9 @@ export class ThreeScene {
       this.updateGizmoAxesDom();
       this.updateViewCube();
       this.updateStats(now);
-      this.rafId = requestAnimationFrame(loop);
+      this.rafId = requestAnimationFrame(this.loopFn!);
     };
-    this.rafId = requestAnimationFrame(loop);
+    this.rafId = requestAnimationFrame(this.loopFn);
   }
 
   private resize() {
@@ -384,6 +385,17 @@ export class ThreeScene {
 
   setTab(tab: string) {
     this.currentTab = tab;
+
+    // Pause rendering loop if in figures tab to save resources, resume otherwise
+    const shouldRun = tab !== "figures";
+    if (shouldRun !== this.running) {
+      this.running = shouldRun;
+      if (shouldRun && this.loopFn) {
+        this.statsLastTime = performance.now();
+        this.rafId = requestAnimationFrame(this.loopFn);
+      }
+    }
+
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
     }
