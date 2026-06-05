@@ -38,7 +38,7 @@ export function labelWidth(labelSvg: string, fs: number): number {
   return Math.max(fs * 0.9, plain.length * fs * 0.58);
 }
 
-const pt = (n: number) => `${n.toFixed(1)}pt`;
+const pt = (n: number) => `${n.toFixed(1)}`;
 
 /** Italic symbol + optional subscript, e.g. h, "p" -> h_p. */
 export function symTspan(base: string, sub?: string): string {
