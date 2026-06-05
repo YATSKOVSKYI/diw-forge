@@ -57,6 +57,119 @@ function scaleAxes(axes: Record<"x" | "y" | "z", { sx: number; sy: number; depth
   };
 }
 
+interface ParsedLabel {
+  prefix: string;
+  base: string;
+  baseItalic: boolean;
+  sub: string;
+  subItalic: boolean;
+  sup: string;
+  supItalic: boolean;
+}
+
+function parseScientificLabel(labelText: string): ParsedLabel {
+  const result: ParsedLabel = {
+    prefix: "",
+    base: "",
+    baseItalic: false,
+    sub: "",
+    subItalic: false,
+    sup: "",
+    supItalic: false,
+  };
+
+  if (!labelText) return result;
+
+  let workingText = labelText.trim();
+  if (workingText.startsWith("⌀")) {
+    result.prefix = "⌀";
+    workingText = workingText.slice(1).trim();
+  }
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${workingText}</div>`, "text/html");
+    const container = doc.body.firstChild;
+    if (container) {
+      const childNodes = Array.from(container.childNodes);
+      childNodes.forEach((node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const txt = node.textContent || "";
+          if (txt) {
+            if (!result.base) {
+              result.base = txt;
+              result.baseItalic = false;
+            } else if (!result.sub && !result.sup) {
+              result.base += txt;
+            }
+          }
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          const el = node as HTMLElement;
+          if (el.tagName.toLowerCase() === "tspan") {
+            const shift = el.getAttribute("baseline-shift");
+            const isItalic = el.getAttribute("font-style") === "italic";
+            const txt = el.textContent || "";
+
+            if (shift === "sub") {
+              result.sub = txt;
+              result.subItalic = isItalic;
+            } else if (shift === "super" || shift === "sup") {
+              result.sup = txt;
+              result.supItalic = isItalic;
+            } else {
+              result.base = txt;
+              result.baseItalic = isItalic;
+            }
+          }
+        }
+      });
+    }
+  } catch (e) {
+    console.error("Error parsing scientific label", e);
+    result.base = workingText;
+    result.baseItalic = false;
+  }
+
+  if (!result.base && !result.sub && !result.sup) {
+    result.base = workingText;
+  }
+
+  return result;
+}
+
+function serializeScientificLabel(config: ParsedLabel): string {
+  let result = "";
+  if (config.prefix) {
+    result += config.prefix;
+  }
+  
+  if (config.base) {
+    if (config.baseItalic) {
+      result += `<tspan font-style="italic">${config.base}</tspan>`;
+    } else {
+      result += config.base;
+    }
+  }
+
+  if (config.sub) {
+    if (config.subItalic) {
+      result += `<tspan baseline-shift="sub" font-size="0.66em" font-style="italic">${config.sub}</tspan>`;
+    } else {
+      result += `<tspan baseline-shift="sub" font-size="0.66em">${config.sub}</tspan>`;
+    }
+  }
+
+  if (config.sup) {
+    if (config.supItalic) {
+      result += `<tspan baseline-shift="super" font-size="0.66em" font-style="italic">${config.sup}</tspan>`;
+    } else {
+      result += `<tspan baseline-shift="super" font-size="0.66em">${config.sup}</tspan>`;
+    }
+  }
+
+  return result;
+}
+
 export function FiguresTab() {
   const params = useApp((s) => s.scaffold);
   const material = useApp((s) => s.material);
@@ -71,6 +184,34 @@ export function FiguresTab() {
   const firstDimId = selectedDimIds.find((id) => id.startsWith("dim_"));
 
   const name = structures.find((s) => s.id === activeId)?.name ?? "structure";
+
+  const [editorLabel, setEditorLabel] = useState<ParsedLabel | null>(null);
+  const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedDimIds.length === 1) {
+      const id = selectedDimIds[0];
+      const currentConfig = customDimensions[id] || getDefaultDimensionConfigs()[id];
+      const currentLabelText = currentConfig?.labelText ?? "";
+      const parsed = parseScientificLabel(currentLabelText);
+      
+      if (id !== lastSelectedId || serializeScientificLabel(parsed) !== (editorLabel ? serializeScientificLabel(editorLabel) : "")) {
+        setEditorLabel(parsed);
+        setLastSelectedId(id);
+      }
+    } else {
+      setEditorLabel(null);
+      setLastSelectedId(null);
+    }
+  }, [selectedDimIds, customDimensions, lastSelectedId, editorLabel]);
+
+  const updateEditorLabel = (patch: Partial<ParsedLabel>) => {
+    if (!editorLabel || !lastSelectedId) return;
+    const updated = { ...editorLabel, ...patch };
+    setEditorLabel(updated);
+    const serialized = serializeScientificLabel(updated);
+    setCustomDimensions({ [lastSelectedId]: { labelText: serialized } });
+  };
 
   const [type, setType] = useState<FigType>("combined");
   const [resIdx, setResIdx] = useState(1);
@@ -631,7 +772,7 @@ export function FiguresTab() {
       const dShift = 12;
 
       // Pointer to Core
-      const cfgCore = customDimensions["ptr_core"] || { ptrX: -30, ptrY: -35, labelText: "Core Scaffold" };
+      const cfgCore = customDimensions["ptr_core"] || { ptrX: ptrCoreX, ptrY: ptrCoreY, labelText: labelCoreScaffold };
       const coreX = cfgCore.ptrX;
       const coreY = cfgCore.ptrY;
       const coreCenterProjA = projA([cx, cy, cz]);
@@ -645,7 +786,7 @@ export function FiguresTab() {
       );
 
       // Pointers to Borders
-      const cfgBorder = customDimensions["ptr_border"] || { ptrX: 20, ptrY: -35, labelText: "Sacrificial Border" };
+      const cfgBorder = customDimensions["ptr_border"] || { ptrX: ptrBorderX, ptrY: ptrBorderY, labelText: labelSacrificialBorder };
       const borderX = cfgBorder.ptrX;
       const borderY = cfgBorder.ptrY;
       if (hasLeftY) {
@@ -698,7 +839,7 @@ export function FiguresTab() {
       }
 
       // ── Project and Draw Pointers for Panel C (Final Stack View) ──
-      const cfgTrimmed = customDimensions["ptr_trimmed"] || { ptrX: 0, ptrY: -45, labelText: "Trimmed Scaffold" };
+      const cfgTrimmed = customDimensions["ptr_trimmed"] || { ptrX: ptrTrimmedX, ptrY: ptrTrimmedY, labelText: labelTrimmedScaffold };
       const trimmedX = cfgTrimmed.ptrX;
       const trimmedY = cfgTrimmed.ptrY;
       const coreCenterProjC = projC([cx, cy, cz]);
@@ -714,7 +855,7 @@ export function FiguresTab() {
       const boundsMinY = params.trim_enabled ? yMin : lYStart;
       const boundsMaxY = params.trim_enabled ? yMax : lYEnd;
 
-      const cfgElectrode = customDimensions["ptr_electrode"] || { ptrX: 25, ptrY: -30, labelText: "Silver Electrode" };
+      const cfgElectrode = customDimensions["ptr_electrode"] || { ptrX: ptrElectrodeX, ptrY: ptrElectrodeY, labelText: labelSilverElectrode };
       const electrodeX = cfgElectrode.ptrX;
       const electrodeY = cfgElectrode.ptrY;
       if (hasLeftY) {
@@ -870,31 +1011,135 @@ export function FiguresTab() {
           }
         >
           <div className="flex flex-col gap-3">
-            {selectedDimIds.length === 1 && (
-              <div>
-                <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
-                  Label Text
-                </label>
-                <input
-                  type="text"
-                  value={
-                    customDimensions[selectedDimIds[0]]?.labelText ??
-                    (selectedDimIds[0] === "dim_d" ? "⌀d" :
-                     selectedDimIds[0] === "dim_L" ? "L" :
-                     selectedDimIds[0] === "dim_W" ? "W" :
-                     selectedDimIds[0] === "dim_hp" ? "h_p" :
-                     selectedDimIds[0] === "dim_H" ? "H" :
-                     selectedDimIds[0] === "dim_hl" ? "h_l" :
-                     selectedDimIds[0] === "ptr_core" ? "Core Scaffold" :
-                     selectedDimIds[0] === "ptr_border" ? "Sacrificial Border" :
-                     selectedDimIds[0] === "ptr_trimmed" ? "Trimmed Scaffold" :
-                     selectedDimIds[0] === "ptr_electrode" ? "Silver Electrode" : "")
-                  }
-                  onChange={(e) => {
-                    setCustomDimensions({ [selectedDimIds[0]]: { labelText: e.target.value } });
-                  }}
-                  className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
-                />
+            {selectedDimIds.length === 1 && editorLabel && (
+              <div className="space-y-3 p-3 rounded-lg border border-border/60 bg-card/40">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
+                    Scientific Label Editor
+                  </span>
+                  
+                  {/* Diameter prefix toggle */}
+                  <button
+                    type="button"
+                    onClick={() => updateEditorLabel({ prefix: editorLabel.prefix ? "" : "⌀" })}
+                    className={cn(
+                      "px-2 h-6 flex items-center gap-1 rounded text-[10px] font-semibold border transition-colors",
+                      editorLabel.prefix
+                        ? "bg-primary/10 border-primary text-primary"
+                        : "border-border/60 bg-background text-muted-foreground hover:bg-accent/40"
+                    )}
+                    title="Toggle diameter symbol prefix (⌀)"
+                  >
+                    <span>⌀ Prefix</span>
+                  </button>
+                </div>
+
+                {/* Base Symbol Input */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-medium text-muted-foreground block">
+                    Base Symbol
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="e.g. L, W, h, d"
+                      value={editorLabel.base}
+                      onChange={(e) => updateEditorLabel({ base: e.target.value })}
+                      className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateEditorLabel({ baseItalic: !editorLabel.baseItalic })}
+                      className={cn(
+                        "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
+                        editorLabel.baseItalic
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
+                      )}
+                      title="Italicize base symbol"
+                    >
+                      I
+                    </button>
+                  </div>
+                </div>
+
+                {/* Subscript Input */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-medium text-muted-foreground block">
+                    Subscript
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="e.g. p, l"
+                      value={editorLabel.sub}
+                      onChange={(e) => updateEditorLabel({ sub: e.target.value })}
+                      className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateEditorLabel({ subItalic: !editorLabel.subItalic })}
+                      className={cn(
+                        "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
+                        editorLabel.subItalic
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
+                      )}
+                      title="Italicize subscript"
+                    >
+                      I
+                    </button>
+                  </div>
+                </div>
+
+                {/* Superscript Input */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-medium text-muted-foreground block">
+                    Superscript
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="e.g. 2, *"
+                      value={editorLabel.sup}
+                      onChange={(e) => updateEditorLabel({ sup: e.target.value })}
+                      className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateEditorLabel({ supItalic: !editorLabel.supItalic })}
+                      className={cn(
+                        "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
+                        editorLabel.supItalic
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
+                      )}
+                      title="Italicize superscript"
+                    >
+                      I
+                    </button>
+                  </div>
+                </div>
+
+                {/* Preview Box */}
+                <div className="space-y-1 pt-1">
+                  <span className="text-[10px] font-medium text-muted-foreground block">
+                    Preview
+                  </span>
+                  <div className="h-10 rounded-md bg-muted/30 border border-border/40 flex items-center justify-center select-none overflow-hidden">
+                    <svg className="w-full h-full" viewBox="0 0 120 30">
+                      <text
+                        x="60"
+                        y="19"
+                        textAnchor="middle"
+                        fill="currentColor"
+                        fontSize="14"
+                        fontFamily="'Times New Roman', Times, serif"
+                        dangerouslySetInnerHTML={{ __html: serializeScientificLabel(editorLabel) || "" }}
+                      />
+                    </svg>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1141,6 +1386,36 @@ export function FiguresTab() {
               </Button>
             )}
 
+            <Button
+              variant="outline"
+              size="sm"
+              full
+              onClick={() => {
+                const sourceId = selectedDimIds[0];
+                const ref = customDimensions[sourceId] || getDefaultDimensionConfigs()[sourceId];
+                const fontPtVal = ref.fontPt ?? fontPt;
+                const lineWVal = ref.lineW ?? lineW;
+                const arrowSizeVal = ref.arrowSize ?? arrowSize;
+
+                const patch: Record<string, Partial<DimensionConfig>> = {};
+                Object.keys(getDefaultDimensionConfigs()).forEach((id) => {
+                  patch[id] = {
+                    fontPt: fontPtVal,
+                    lineW: lineWVal,
+                    arrowSize: arrowSizeVal,
+                  };
+                });
+                setCustomDimensions(patch);
+                
+                // Sync the main layout controls
+                setFontPt(fontPtVal);
+                setLineW(lineWVal);
+                setArrowSize(arrowSizeVal);
+              }}
+            >
+              Apply styling to all dimensions
+            </Button>
+
             <div className="flex gap-2 pt-1">
               <Button
                 variant="outline"
@@ -1224,7 +1499,7 @@ export function FiguresTab() {
         </Section>
       )}
 
-      {(params.trim_enabled || type === "assembly" || type === "layer_by_layer") && (
+      {(type === "layer_by_layer" || type === "assembly") && (
         <Section title="Hatching & Cuts">
           <div className="flex flex-col gap-2.5">
             <div>
