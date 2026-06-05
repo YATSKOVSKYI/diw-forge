@@ -31,14 +31,20 @@ function esc(s: string): string {
 }
 
 const f = (n: number) => n.toFixed(1);
+const pt = (n: number) => `${n.toFixed(1)}`;
+
+export function drawHandle(pt: Pt, k: number): string {
+  const size = 5.5 * k;
+  const half = size / 2;
+  return `<rect x="${f(pt.x - half)}" y="${f(pt.y - half)}" width="${f(size)}" height="${f(size)}" fill="#ffffff" stroke="#2563eb" stroke-width="${(1.2 * k).toFixed(1)}" rx="${0.8 * k}"/>`;
+}
+
 const stripTags = (s: string) => s.replace(/<[^>]*>/g, "").replace(/&[^;]+;/g, "x");
 
 export function labelWidth(labelSvg: string, fs: number): number {
   const plain = stripTags(labelSvg).trim();
   return Math.max(fs * 0.9, plain.length * fs * 0.58);
 }
-
-const pt = (n: number) => `${n.toFixed(1)}`;
 
 /** Italic symbol + optional subscript, e.g. h, "p" -> h_p. */
 export function symTspan(base: string, sub?: string): string {
@@ -123,12 +129,14 @@ export function dimension(
     return `<polygon points="${f(tip.x)},${f(tip.y)} ${f(bx + px * arrowWd)},${f(by + py * arrowWd)} ${f(bx - px * arrowWd)},${f(by - py * arrowWd)}" fill="${strokeColor}"/>`;
   };
 
-  let body = "";
-
   const halo = opts.isSelected
-    ? `<line x1="${f(a2.x)}" y1="${f(a2.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(lw * 12).toFixed(1)}" stroke-linecap="round"/>` +
-      `<line x1="${f(pa.x)}" y1="${f(pa.y)}" x2="${f(a2.x)}" y2="${f(a2.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(ew * 12).toFixed(1)}" stroke-linecap="round"/>` +
-      `<line x1="${f(pb.x)}" y1="${f(pb.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(ew * 12).toFixed(1)}" stroke-linecap="round"/>`
+    ? `<line x1="${f(a2.x)}" y1="${f(a2.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="#2563eb" stroke-opacity="0.18" stroke-width="${(4.0 * k).toFixed(1)}" stroke-linecap="round"/>` +
+      `<line x1="${f(pa.x)}" y1="${f(pa.y)}" x2="${f(a2.x)}" y2="${f(a2.y)}" stroke="#2563eb" stroke-opacity="0.18" stroke-width="${(4.0 * k).toFixed(1)}" stroke-linecap="round"/>` +
+      `<line x1="${f(pb.x)}" y1="${f(pb.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="#2563eb" stroke-opacity="0.18" stroke-width="${(4.0 * k).toFixed(1)}" stroke-linecap="round"/>`
+    : "";
+
+  const handles = opts.isSelected
+    ? drawHandle(a2, k) + drawHandle(b2, k) + drawHandle(pa, k) + drawHandle(pb, k)
     : "";
 
   const clickTarget = opts.id
@@ -136,6 +144,8 @@ export function dimension(
       `<line x1="${f(pa.x)}" y1="${f(pa.y)}" x2="${f(a2.x)}" y2="${f(a2.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>` +
       `<line x1="${f(pb.x)}" y1="${f(pb.y)}" x2="${f(b2.x)}" y2="${f(b2.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>`
     : "";
+
+  let body = "";
 
   if (!isInside) {
     const out = Math.max(14 * k, arrowSz * 2.4);
@@ -164,14 +174,14 @@ export function dimension(
       text = `<text x="${f(label.x)}" y="${f(label.y + fs * 0.34)}" fill="${strokeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${activeLabel}</text>`;
     }
 
-    body = `${halo}${ext(pa, a2)}${ext(pb, b2)}${seg(aOut, a2)}${seg(b2, bOut)}${arrow(a2, -lAx, -lAy)}${arrow(b2, lAx, lAy)}${callout}${text}${clickTarget}`;
+    body = `${halo}${ext(pa, a2)}${ext(pb, b2)}${seg(aOut, a2)}${seg(b2, bOut)}${arrow(a2, -lAx, -lAy)}${arrow(b2, lAx, lAy)}${callout}${text}${clickTarget}${handles}`;
   } else {
     const half = Math.min(textW * 0.5 + fs * 0.4, len * 0.4);
     const p1: Pt = { x: mid.x - lAx * half, y: mid.y - lAy * half };
     const p2: Pt = { x: mid.x + lAx * half, y: mid.y + lAy * half };
     const text =
       `<text x="${f(mid.x)}" y="${f(mid.y + fs * 0.34)}" fill="${strokeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="middle">${activeLabel}</text>`;
-    body = `${halo}${ext(pa, a2)}${ext(pb, b2)}${seg(a2, p1)}${seg(p2, b2)}${arrow(a2, lAx, lAy)}${arrow(b2, -lAx, -lAy)}${text}${clickTarget}`;
+    body = `${halo}${ext(pa, a2)}${ext(pb, b2)}${seg(a2, p1)}${seg(p2, b2)}${arrow(a2, lAx, lAy)}${arrow(b2, -lAx, -lAy)}${text}${clickTarget}${handles}`;
   }
 
   const idAttr = opts.id ? ` data-dim-id="${opts.id}"` : "";
@@ -252,8 +262,12 @@ export function leaderWithShelf(
   const text = `<text x="${f(textX)}" y="${f(textY)}" fill="${strokeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="start">${activeLabel}</text>`;
 
   const halo = opts.isSelected
-    ? `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(lw * 12).toFixed(1)}" stroke-linecap="round"/>` +
-      `<line x1="${f(to.x)}" y1="${f(to.y)}" x2="${f(shelfEndX)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.15" stroke-width="${(lw * 12).toFixed(1)}" stroke-linecap="round"/>`
+    ? `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.18" stroke-width="${(4.0 * k).toFixed(1)}" stroke-linecap="round"/>` +
+      `<line x1="${f(to.x)}" y1="${f(to.y)}" x2="${f(shelfEndX)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.18" stroke-width="${(4.0 * k).toFixed(1)}" stroke-linecap="round"/>`
+    : "";
+
+  const handles = opts.isSelected
+    ? drawHandle(from, k) + drawHandle(to, k) + drawHandle({ x: shelfEndX, y: to.y }, k)
     : "";
 
   const clickTarget = opts.id
@@ -264,7 +278,7 @@ export function leaderWithShelf(
   const idAttr = opts.id ? ` data-dim-id="${opts.id}"` : "";
   const classAttr = opts.id ? ` class="interactive-dim group"` : "";
 
-  return `<g${idAttr}${classAttr}>${halo}${diagLine}${shelfLine}${arrow}${text}${clickTarget}</g>`;
+  return `<g${idAttr}${classAttr}>${halo}${diagLine}${shelfLine}${arrow}${text}${clickTarget}${handles}</g>`;
 }
 
 /**
