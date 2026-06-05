@@ -131,6 +131,8 @@ export function FiguresTab() {
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const viewCacheRef = useRef<Record<string, any>>({});
+  const blobUrlsRef = useRef<string[]>([]);
+  const blobToDataUrlMapRef = useRef<Record<string, string>>({});
 
   const getCacheKey = (viewType: "top" | "front" | "right" | "iso", w: number, h: number, opts?: any) => {
     return JSON.stringify({
@@ -156,8 +158,21 @@ export function FiguresTab() {
     const key = getCacheKey(viewType, w, h, opts);
     if (viewCacheRef.current[key]) return viewCacheRef.current[key];
     const result = scene.buildFigureView(viewType, w, h, opts);
-    if (result) viewCacheRef.current[key] = result;
-    return result;
+    if (result) {
+      const cloned = { ...result };
+      try {
+        const blob = dataURLtoBlob(cloned.png);
+        const blobUrl = URL.createObjectURL(blob);
+        blobUrlsRef.current.push(blobUrl);
+        blobToDataUrlMapRef.current[blobUrl] = cloned.png;
+        cloned.png = blobUrl;
+      } catch (e) {
+        console.error("Failed to convert PNG to Blob URL:", e);
+      }
+      viewCacheRef.current[key] = cloned;
+      return cloned;
+    }
+    return null;
   };
 
   const activeViewKey =
@@ -198,8 +213,25 @@ export function FiguresTab() {
   };
 
   useEffect(() => {
-    const id = setTimeout(() => build(), 90);
-    return () => clearTimeout(id);
+    return () => {
+      // Clean up all generated blob URLs on unmount to prevent memory leaks
+      blobUrlsRef.current.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (e) {
+          console.error("Failed to revoke blob URL on unmount:", e);
+        }
+      });
+    };
+  }, []);
+
+  useEffect(() => {
+    let animFrameId: number;
+    const runBuild = () => {
+      build();
+    };
+    animFrameId = requestAnimationFrame(runBuild);
+    return () => cancelAnimationFrame(animFrameId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     type, resIdx, lineW, axisW, fontPt, arrowSize, axisArrowSize,
@@ -711,7 +743,11 @@ export function FiguresTab() {
     const fig = useApp.getState().figure;
     if (!fig) return;
     try {
-      const p = await saveSvgFile(fig.svg, `${name}_${type}`);
+      let svgContent = fig.svg;
+      for (const [blobUrl, dataUrl] of Object.entries(blobToDataUrlMapRef.current)) {
+        svgContent = svgContent.split(blobUrl).join(dataUrl);
+      }
+      const p = await saveSvgFile(svgContent, `${name}_${type}`);
       if (p) setStatus({ ok: true, msg: "Saved vector SVG" });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
@@ -722,7 +758,11 @@ export function FiguresTab() {
     const fig = useApp.getState().figure;
     if (!fig) return;
     try {
-      const png = await rasterizeSvg(fig.svg, fig.width, fig.height);
+      let svgContent = fig.svg;
+      for (const [blobUrl, dataUrl] of Object.entries(blobToDataUrlMapRef.current)) {
+        svgContent = svgContent.split(blobUrl).join(dataUrl);
+      }
+      const png = await rasterizeSvg(svgContent, fig.width, fig.height);
       const p = await savePngFile(png, `${name}_${type}`);
       if (p) setStatus({ ok: true, msg: "Saved figure PNG (transparent)" });
     } catch (e) {
@@ -1480,3 +1520,16 @@ export function FiguresTab() {
     </>
   );
 }
+
+function dataURLtoBlob(dataUrl: string): Blob {
+  const arr = dataUrl.split(",");
+  const mime = arr[0].match(/:(.*?);/)![1];
+  const bstr = atob(arr[1]);
+  let n = bstr.length;
+  const u8arr = new Uint8Array(n);
+  while (n--) {
+    u8arr[n] = bstr.charCodeAt(n);
+  }
+  return new Blob([u8arr], { type: mime });
+}
+
