@@ -401,7 +401,6 @@ export class ThreeScene {
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
     }
-    this.updateGizmoVisibility();
   }
 
   private updateStats(now: number) {
@@ -523,11 +522,6 @@ export class ThreeScene {
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
     }
-    if (this.lastBounds) {
-      const center = new THREE.Vector3().addVectors(this.lastBounds.min, this.lastBounds.max).multiplyScalar(0.5);
-      this.transformPivot.position.copy(center);
-    }
-    this.updateGizmoVisibility();
   }
 
   setMaterial(m: MaterialState) {
@@ -3461,7 +3455,6 @@ export class ThreeScene {
     this.simNozzleGroup.visible = false;
     this.modelGroup.add(this.simNozzleGroup); // Add to modelGroup so it inherits scale, rotation, translation
 
-    this.updateGizmoVisibility();
     return totalDist;
   }
 
@@ -3643,6 +3636,5 @@ export class ThreeScene {
     // proper bounds as soon as the tube mesh is rebuilt after sim exit.
     this.lastBounds = null;
     this.updateGroundAndShadowCamera();
-    this.updateGizmoVisibility();
   }
 }
