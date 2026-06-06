@@ -1,6 +1,6 @@
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  FileText, Palette, SunMedium, Layers3, Upload,
+  FileText, Palette, Settings, Layers3, Upload,
   Wrench, GlassWater, PlayCircle, Sun, Moon, Cpu, Table2, Images,
 } from "lucide-react";
 import { type Tab } from "@/lib/types";
@@ -18,7 +18,7 @@ const TABS: TabDef[] = [
   { key: "file",      label: "File",      Icon: FileText,    tip: "Open file · stats" },
   { key: "project",   label: "Project",   Icon: Table2,      tip: "All structures · parameter tables · copy" },
   { key: "material",  label: "Material",  Icon: Palette,     tip: "Material editor · presets" },
-  { key: "render",    label: "Render",    Icon: SunMedium,   tip: "Environment · shadows · tube mesh · display" },
+  { key: "settings",  label: "Settings",  Icon: Settings,    tip: "Global settings · Theme · Precision · Render" },
   { key: "layers",    label: "Layers",    Icon: Layers3,     tip: "Range · section filters" },
   { key: "export",    label: "Export",    Icon: Upload,      tip: "STL · OBJ · STEP · B-Rep" },
   { key: "scaffold",  label: "Build",     Icon: Wrench,      tip: "Scaffold generator" },

@@ -1,11 +1,5 @@
-/**
- * LookTab (Render) — environment lighting, shadows, display toggles, performance.
- *
- * Material editing moved to MaterialTab.
- * Substrate settings moved to SubstrateTab.
- */
 import { useRef, useState } from "react";
-import { ImagePlus } from "lucide-react";
+import { ImagePlus, Sun, Moon } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
@@ -31,7 +25,12 @@ const SHADOW_QUALITIES: { key: ShadowQuality; label: string; tip: string }[] = [
   { key: "ultra",  label: "Ultra", tip: "8192 shadow map - heavy" },
 ];
 
-export function LookTab() {
+export function SettingsTab() {
+  const theme          = useApp((s) => s.theme);
+  const setTheme       = useApp((s) => s.setTheme);
+  const precision      = useApp((s) => s.precision);
+  const setPrecision   = useApp((s) => s.setPrecision);
+
   const render         = useApp((s) => s.render);
   const setRender      = useApp((s) => s.setRender);
   const showGrid       = useApp((s) => s.showGrid);
@@ -61,6 +60,61 @@ export function LookTab() {
 
   return (
     <>
+      {/* ── Theme ──────────────────────────────────────────────────────── */}
+      <Section title="Theme">
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTheme("light")}
+            className={cn(
+              "h-9 rounded-lg text-[12px] font-medium transition-all border flex items-center justify-center gap-1.5",
+              theme === "light"
+                ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+            )}
+          >
+            <Sun className="w-3.5 h-3.5" /> Light
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme("dark")}
+            className={cn(
+              "h-9 rounded-lg text-[12px] font-medium transition-all border flex items-center justify-center gap-1.5",
+              theme === "dark"
+                ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+            )}
+          >
+            <Moon className="w-3.5 h-3.5" /> Dark
+          </button>
+        </div>
+      </Section>
+
+      {/* ── Decimal Precision ─────────────────────────────────────────── */}
+      <Section title="Decimal Precision">
+        <div className="grid grid-cols-4 gap-1">
+          {([1, 2, 3, 4] as const).map((p) => {
+            const labels = { 1: ".0", 2: ".00", 3: ".000", 4: ".0000" };
+            const active = precision === p;
+            return (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPrecision(p)}
+                className={cn(
+                  "h-8 text-[11px] rounded-md transition-colors border font-mono font-medium",
+                  active
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
+                )}
+              >
+                {labels[p]}
+              </button>
+            );
+          })}
+        </div>
+      </Section>
+
       {/* ── Environment ────────────────────────────────────────────────── */}
       <Section title="Environment">
         <div className="grid grid-cols-3 gap-1.5">

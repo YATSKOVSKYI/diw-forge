@@ -2,7 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useApp } from "@/store";
 import { type Tab } from "@/lib/types";
 import { FileTab }     from "@/components/tabs/FileTab";
-import { LookTab }     from "@/components/tabs/LookTab";
+import { SettingsTab } from "@/components/tabs/SettingsTab";
 import { MaterialTab } from "@/components/tabs/MaterialTab";
 import { SubstrateTab }from "@/components/tabs/SubstrateTab";
 import { LayersTab }   from "@/components/tabs/LayersTab";
@@ -20,7 +20,7 @@ const TITLES: Record<Tab, { title: string; sub: string }> = {
   project:   { title: "Project",   sub: "Structures · parameters · copy tables" },
   figures:   { title: "Figures",   sub: "Dimensioned views · vector SVG export" },
   material:  { title: "Material",  sub: "Presets · fine-tune · save" },
-  render:    { title: "Render",    sub: "Environment · shadows · tube mesh · display" },
+  settings:  { title: "Settings",  sub: "Theme · decimal precision · render preferences" },
   layers:    { title: "Layers",    sub: "Range and section filters" },
   export:    { title: "Export",    sub: "Triangle mesh · CAD B-Rep · G-code" },
   scaffold:  { title: "Scaffold",  sub: "Parametric U-shape lattice" },
@@ -105,7 +105,7 @@ function TabContent({ tab }: { tab: Tab }) {
   switch (tab) {
     case "file":      return <FileTab />;
     case "material":  return <MaterialTab />;
-    case "render":    return <LookTab />;
+    case "settings":  return <SettingsTab />;
     case "layers":    return <LayersTab />;
     case "export":    return <ExportTab />;
     case "scaffold":  return <ScaffoldTab />;
