@@ -16,7 +16,6 @@
 
 import * as THREE from "three";
 import { OrbitControls }       from "three/examples/jsm/controls/OrbitControls.js";
-import { TransformControls }   from "three/examples/jsm/controls/TransformControls.js";
 import { RoomEnvironment }     from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RGBELoader }          from "three/examples/jsm/loaders/RGBELoader.js";
 import { RoundedBoxGeometry }  from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
@@ -59,13 +58,6 @@ export class ThreeScene {
   /** Half the visible world height (world units) — drives the ortho frustum. */
   private orthoHalfH = 90;
   private controls?: OrbitControls;
-  private transformControls?: TransformControls;
-  private transformPivot: THREE.Object3D = new THREE.Object3D();
-  private isDraggingGizmo = false;
-  private showGizmo = true;
-  private tooltipEl: HTMLElement | null = null;
-  private tooltipTextEl: HTMLElement | null = null;
-  public onTransformChange?: (t: Partial<TransformState>) => void;
 
   private modelGroup: THREE.Group;
   private mesh:     THREE.Mesh | null = null;
@@ -348,48 +340,7 @@ export class ThreeScene {
       RIGHT:  THREE.MOUSE.PAN,
     };
 
-    // Setup transform controls
-    this.transformPivot.rotation.order = 'ZYX';
-    this.scene.add(this.transformPivot);
 
-    this.transformControls = new TransformControls(this.camera, canvas);
-    this.transformControls.setMode('rotate');
-    this.transformControls.size = 0.8;
-    this.scene.add(this.transformControls.getHelper());
-    this.customizeGizmoAppearance();
-
-    this.transformControls.addEventListener('change', () => {
-      console.log("[TransformControls change] isDraggingGizmo =", this.isDraggingGizmo, 
-                  "pivot rotation =", this.transformPivot.rotation.x, this.transformPivot.rotation.y, this.transformPivot.rotation.z);
-      if (this.isDraggingGizmo) {
-        let rx = Math.round(THREE.MathUtils.radToDeg(this.transformPivot.rotation.x));
-        let ry = Math.round(THREE.MathUtils.radToDeg(this.transformPivot.rotation.y));
-        let rz = Math.round(THREE.MathUtils.radToDeg(this.transformPivot.rotation.z));
-        
-        const wrap = (val: number) => {
-          while (val > 180) val -= 360;
-          while (val < -180) val += 360;
-          return val;
-        };
-        rx = wrap(rx);
-        ry = wrap(ry);
-        rz = wrap(rz);
-
-        console.log("[TransformControls change] Dispatching onTransformChange:", rx, ry, rz);
-        if (this.onTransformChange) {
-          this.onTransformChange({ rx, ry, rz });
-        }
-      }
-    });
-
-    this.transformControls.addEventListener('dragging-changed', (event: any) => {
-      this.isDraggingGizmo = event.value;
-      if (this.controls) {
-        this.controls.enabled = !event.value;
-      }
-    });
-
-    this.updateGizmoVisibility();
 
     this.resizeObs = new ResizeObserver(() => this.resize());
     this.resizeObs.observe(canvas.parentElement ?? canvas);
@@ -401,11 +352,9 @@ export class ThreeScene {
       this.advanceSnapAnim();
       this.controls?.update();
       this.updateClipPlanes();
-      this.updateGizmoSize();
       this.renderer.render(this.scene, this.camera);
       this.updateGizmoAxesDom();
       this.updateViewCube();
-      this.updateTransformTooltip();
       this.updateStats(now);
       this.rafId = requestAnimationFrame(this.loopFn!);
     };
@@ -614,27 +563,11 @@ export class ThreeScene {
   }
 
   setTransform(t: TransformState) {
-    console.log("[ThreeScene setTransform] called with:", t, "isDraggingGizmo =", this.isDraggingGizmo);
+    console.log("[ThreeScene setTransform] called with:", t);
     this.transformState = t;
     this.applyModelTransform();
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
-    }
-    if (!this.isDraggingGizmo && this.transformPivot) {
-      if (this.lastBounds) {
-        const center = new THREE.Vector3().addVectors(this.lastBounds.min, this.lastBounds.max).multiplyScalar(0.5);
-        this.transformPivot.position.copy(center);
-      } else {
-        this.transformPivot.position.set(0, 0, 0);
-      }
-      this.transformPivot.rotation.set(
-        THREE.MathUtils.degToRad(t.rx),
-        THREE.MathUtils.degToRad(t.ry),
-        THREE.MathUtils.degToRad(t.rz),
-        'ZYX'
-      );
-      this.transformPivot.updateMatrixWorld(true);
-      console.log("[ThreeScene setTransform] Updated transformPivot rotation to:", this.transformPivot.rotation.x, this.transformPivot.rotation.y, this.transformPivot.rotation.z);
     }
   }
 
@@ -2266,204 +2199,14 @@ export class ThreeScene {
     return "model";
   }
 
-  setGizmoVisible(visible: boolean) {
-    this.showGizmo = visible;
-    this.updateGizmoVisibility();
-  }
 
-  private updateGizmoVisibility() {
-    if (!this.transformControls) return;
-    const visible = this.showGizmo &&
-                    this.mesh !== null &&
-                    this.currentTab !== "figures" &&
-                    !this.simAllPositions;
-    
-    (this.transformControls as any).visible = visible;
-    if (visible) {
-      (this.transformControls as any).attach(this.transformPivot);
-    } else {
-      (this.transformControls as any).detach();
-    }
-  }
-
-  private updateGizmoSize() {
-    if (!this.transformControls || !this.lastBounds) return;
-
-    const size = new THREE.Vector3().subVectors(this.lastBounds.max, this.lastBounds.min);
-    const radius = size.length() * 0.5;
-
-    // Desired world-space size of the gizmo (always 1.35x bounding radius)
-    const desiredGizmoRadiusWorld = radius * 1.35;
-
-    // We want the scale of the handles to be exactly desiredGizmoRadiusWorld.
-    // In TransformControls.js:
-    //   scale = factor * size / 4
-    // For OrthographicCamera:
-    //   factor = (camera.top - camera.bottom) / camera.zoom
-    // So we solve:
-    //   desiredGizmoRadiusWorld = (camera.top - camera.bottom) / camera.zoom * size / 4
-    //   size = desiredGizmoRadiusWorld * 4 * camera.zoom / (camera.top - camera.bottom)
-    const frustumHeight = this.camera.top - this.camera.bottom;
-    if (frustumHeight > 0) {
-      const computedSize = (desiredGizmoRadiusWorld * 4 * this.camera.zoom) / frustumHeight;
-      this.transformControls.size = computedSize;
-    }
-  }
-
-  private customizeGizmoAppearance() {
-    if (!this.transformControls) return;
-
-    const helper = this.transformControls.getHelper();
-    // Find the TransformControlsGizmo child which holds the picker/gizmo groups
-    let gizmoGizmo: any = null;
-    for (const child of helper.children) {
-      if ((child as any).picker && (child as any).gizmo) {
-        gizmoGizmo = child;
-        break;
-      }
-    }
-    const pickerGroups = gizmoGizmo ? Object.values(gizmoGizmo.picker) : [];
-
-    helper.traverse((child: any) => {
-      // Hide the screen-space outer rotation ring ("E"), the tracking sphere ("XYZ"),
-      // and any special start markers.
-      if (child.name === 'E' || child.name === 'XYZ' || child.name === 'START') {
-        child.visible = false;
-        if (child.layers) child.layers.disable(0);
-        return;
-      }
-
-      // Check if this child belongs to a picker group
-      let isPicker = false;
-      let parent = child.parent;
-      while (parent) {
-        if (pickerGroups.includes(parent)) {
-          isPicker = true;
-          break;
-        }
-        parent = parent.parent;
-      }
-
-      if (child.isMesh) {
-        if (isPicker) {
-          // Picker meshes are for picking/interaction. Make them invisible to the user
-          // but keep them clickable by disabling colorWrite.
-          if (child.material) {
-            child.material = child.material.clone();
-            child.material.colorWrite = false;
-            child.material.depthWrite = false;
-          }
-        } else {
-          // Visible gizmo meshes: style them as premium, semi-transparent colored rings.
-          // Replace geometry with a smooth, slightly thicker, full torus for premium CAD look.
-          if (child.geometry) {
-            child.geometry = new THREE.TorusGeometry(0.5, 0.012, 16, 100);
-          }
-
-          if (child.material) {
-            child.material = new THREE.MeshBasicMaterial({
-              transparent: true,
-              opacity: 0.65,
-              depthTest: true,
-              depthWrite: false,
-            });
-
-            // Apply modern sleek colors
-            if (child.name === 'X') {
-              child.material.color.set('#ff4757'); // sleek coral red
-            } else if (child.name === 'Y') {
-              child.material.color.set('#2ed573'); // sleek emerald green
-            } else if (child.name === 'Z') {
-              child.material.color.set('#1e90ff'); // sleek electric blue
-            }
-          }
-        }
-      } else if (child.isLine || child.isLineSegments) {
-        // These are the vector lines for axes during dragging
-        if (child.material) {
-          child.material = child.material.clone();
-          child.material.transparent = true;
-          child.material.opacity = 0.40; // Clean and subtle helper lines
-          child.material.depthTest = true;
-          child.material.depthWrite = false;
-
-          // Apply modern sleek colors
-          if (child.name === 'X') {
-            child.material.color.set('#ff4757');
-          } else if (child.name === 'Y') {
-            child.material.color.set('#2ed573');
-          } else if (child.name === 'Z') {
-            child.material.color.set('#1e90ff');
-          }
-        }
-      }
-    });
-  }
-
-  setTooltipRefs(el: HTMLElement | null, textEl: HTMLElement | null) {
-    this.tooltipEl = el;
-    this.tooltipTextEl = textEl;
-  }
-
-  private updateTransformTooltip() {
-    if (!this.tooltipEl) return;
-    
-    if (this.isDraggingGizmo && this.transformControls && this.transformControls.axis) {
-      const worldPos = new THREE.Vector3();
-      if (this.lastBounds) {
-        worldPos.addVectors(this.lastBounds.min, this.lastBounds.max).multiplyScalar(0.5);
-      } else {
-        worldPos.set(0, 0, 0);
-      }
-      
-      worldPos.project(this.camera);
-      
-      if (this.canvas) {
-        const w = this.canvas.clientWidth;
-        const h = this.canvas.clientHeight;
-        const x = (worldPos.x * 0.5 + 0.5) * w;
-        const y = (-worldPos.y * 0.5 + 0.5) * h;
-        
-        this.tooltipEl.style.left = `${x}px`;
-        this.tooltipEl.style.top = `${y - 45}px`;
-        this.tooltipEl.style.opacity = "1";
-      }
-      
-      const activeAxis = this.transformControls.axis; // "X", "Y", or "Z"
-      const axisKey = activeAxis.toLowerCase();
-      let angleRad = 0;
-      if (axisKey === 'x') angleRad = this.transformPivot.rotation.x;
-      else if (axisKey === 'y') angleRad = this.transformPivot.rotation.y;
-      else if (axisKey === 'z') angleRad = this.transformPivot.rotation.z;
-      
-      let degVal = Math.round(THREE.MathUtils.radToDeg(angleRad));
-      const wrap = (val: number) => {
-        while (val > 180) val -= 360;
-        while (val < -180) val += 360;
-        return val;
-      };
-      degVal = wrap(degVal);
-      const signStr = degVal >= 0 ? "+" : "";
-      
-      if (this.tooltipTextEl) {
-        this.tooltipTextEl.textContent = `${activeAxis.toUpperCase()}: ${signStr}${degVal}°`;
-      }
-    } else {
-      this.tooltipEl.style.opacity = "0";
-    }
-  }
 
   dispose() {
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.resizeObs?.disconnect();
     this.controls?.dispose();
-    if (this.transformControls) {
-      this.scene.remove(this.transformControls.getHelper());
-      this.transformControls.dispose();
-      this.transformControls = undefined;
-    }
-    this.scene.remove(this.transformPivot);
+
     this.gizmoRefs = [];
     this.viewCubeEl = null;
     this.cubeAxisEls = [];

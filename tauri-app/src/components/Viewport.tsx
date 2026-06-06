@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
-import { FileText, Loader2, Move3d, Compass, RotateCcw } from "lucide-react";
+import { FileText, Loader2, Move3d, RotateCcw } from "lucide-react";
 import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
 import { SimBar } from "@/components/SimBar";
@@ -61,12 +61,9 @@ export function Viewport() {
   const cubeRef    = useRef<HTMLDivElement | null>(null);
   const axisRefs   = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
   const lineRefs   = useRef<Array<SVGLineElement | null>>(Array(6).fill(null));
-  const tooltipRef = useRef<HTMLDivElement>(null);
-  const tooltipTextRef = useRef<HTMLSpanElement>(null);
 
   // ── Local state: mesh build progress (two transitions per build, no RAF cost)
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
-  const [showGizmo, setShowGizmo] = useState(true);
 
   const tab        = useApp((s) => s.tab);
   const parsed     = useApp((s) => s.parsed);
@@ -130,10 +127,6 @@ export function Viewport() {
     scene.setViewCubeEl(cubeRef.current);
     scene.setCubeAxisEls(axisRefs.current);
     scene.setCubeLineEls(lineRefs.current);
-    scene.onTransformChange = (newTr) => {
-      console.log("ThreeScene triggered onTransformChange callback with:", newTr);
-      setTr(newTr);
-    };
     localScene.current = scene;
     sceneRef.set(scene);
     return () => {
@@ -143,16 +136,6 @@ export function Viewport() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Set tooltip refs on mount/update
-  useEffect(() => {
-    localScene.current?.setTooltipRefs(tooltipRef.current, tooltipTextRef.current);
-  });
-
-  // Toggle gizmo visibility based on state
-  useEffect(() => {
-    localScene.current?.setGizmoVisible(showGizmo);
-  }, [showGizmo]);
 
   // ── Push deltas into the scene (no re-render cost) ────────────────────────
   useEffect(() => {
@@ -606,17 +589,7 @@ export function Viewport() {
         />
       )}
 
-      {/* ── Projected Tooltip during drag-rotation ─────────────────────────── */}
-      <div
-        ref={tooltipRef}
-        className="absolute z-30 pointer-events-none rounded-lg glass border border-white/10 dark:border-white/5 px-2 py-1 shadow-xl text-[11px] font-semibold text-foreground bg-background/45 backdrop-blur transition-opacity duration-150 flex items-center justify-center"
-        style={{
-          opacity: 0,
-          transform: "translate(-50%, -50%)",
-        }}
-      >
-        <span ref={tooltipTextRef} className="text-[11px]">Z: +45°</span>
-      </div>
+
 
       {/* ── Floating Transform Panel ───────────────────────────────────────── */}
       <AnimatePresence>
@@ -642,23 +615,7 @@ export function Viewport() {
                 <span>Reset</span>
               </button>
 
-              <div className="w-[1px] h-5 bg-border/60" />
 
-              {/* Show Gizmo Toggle */}
-              <button
-                type="button"
-                onClick={() => setShowGizmo(!showGizmo)}
-                title={showGizmo ? "Hide rotation rings" : "Show rotation rings"}
-                className={cn(
-                  "p-1.5 rounded-lg transition-colors flex items-center gap-1.5 text-[11px] font-medium",
-                  showGizmo
-                    ? "bg-primary/15 text-primary hover:bg-primary/20"
-                    : "text-muted-foreground hover:text-foreground hover:bg-accent/40"
-                )}
-              >
-                <Compass className="w-3.5 h-3.5" />
-                <span>Gizmo</span>
-              </button>
 
               <div className="w-[1px] h-5 bg-border/60" />
 
