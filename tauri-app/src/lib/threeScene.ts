@@ -400,6 +400,7 @@ export class ThreeScene {
       this.renderer.render(this.scene, this.camera);
       this.updateGizmoAxesDom();
       this.updateViewCube();
+      this.updateGizmoSize();
       this.updateTransformTooltip();
       this.updateStats(now);
       this.rafId = requestAnimationFrame(this.loopFn!);
@@ -2277,6 +2278,24 @@ export class ThreeScene {
     } else {
       (this.transformControls as any).detach();
     }
+  }
+
+  private updateGizmoSize() {
+    if (!this.transformControls || !this.lastBounds || !this.canvas) return;
+
+    const size = new THREE.Vector3().subVectors(this.lastBounds.max, this.lastBounds.min);
+    const radius = size.length() * 0.5;
+
+    const viewportHeightWorld = (2 * this.orthoHalfH) / this.camera.zoom;
+    const pixelsPerWorldUnit = this.canvas.clientHeight / viewportHeightWorld;
+
+    const desiredGizmoRadiusWorld = radius * 1.25;
+    const desiredGizmoRadiusPixels = desiredGizmoRadiusWorld * pixelsPerWorldUnit;
+
+    let computedSize = desiredGizmoRadiusPixels / 80.0;
+    computedSize = THREE.MathUtils.clamp(computedSize, 0.6, 2.5);
+
+    this.transformControls.size = computedSize;
   }
 
   setTooltipRefs(el: HTMLElement | null, textEl: HTMLElement | null) {
