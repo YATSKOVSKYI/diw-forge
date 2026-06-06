@@ -2314,8 +2314,15 @@ export class ThreeScene {
     if (!this.transformControls) return;
 
     const helper = this.transformControls.getHelper();
-    // Get the picker groups so we can distinguish picker meshes from visible gizmos
-    const pickerGroups = (helper as any).picker ? Object.values((helper as any).picker) : [];
+    // Find the TransformControlsGizmo child which holds the picker/gizmo groups
+    let gizmoGizmo: any = null;
+    for (const child of helper.children) {
+      if ((child as any).picker && (child as any).gizmo) {
+        gizmoGizmo = child;
+        break;
+      }
+    }
+    const pickerGroups = gizmoGizmo ? Object.values(gizmoGizmo.picker) : [];
 
     helper.traverse((child: any) => {
       // Hide the screen-space outer rotation ring ("E"), the tracking sphere ("XYZ"),
