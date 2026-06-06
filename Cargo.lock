@@ -826,9 +826,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore"
-version = "0.1.20"
+version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "427c4f668a7308de9ae50cdbdae0d605a550917c436067fafc3edc5195c5c893"
+checksum = "29eef0948a312c7c153e8c7d0cae10666e476948f1045190c15d9defdcae79e4"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -839,24 +839,24 @@ dependencies = [
 
 [[package]]
 name = "cadcore-geom"
-version = "0.1.20"
+version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ba264926ada6713013c2f4b7322aaf5db68ce0690802697be62d717ed053c52"
+checksum = "f3868fa68435fb69cdfd936744cdaf604f3d2fc93e348d14f913572799aeab0a"
 dependencies = [
  "cadcore-math",
 ]
 
 [[package]]
 name = "cadcore-math"
-version = "0.1.20"
+version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc3c436a188de6d3470746483785cca30ab813e26ed83c662fa22ce63e46410b"
+checksum = "c90c3c87f1768c53ac571a37f852e202c599ae03bfff65bb11cd427de75aab23"
 
 [[package]]
 name = "cadcore-ops"
-version = "0.1.20"
+version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "589f24c9578011ae62a6224c2a0a72be881de719bbed5d1ddee1fe3bfab07cae"
+checksum = "3a4f6d780f69c220644b58037a42d67764f823c44a3620cdd61630ff15491dbc"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -865,9 +865,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore-step"
-version = "0.1.20"
+version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63ec715b33c502fe32b5a772f8206d5118c756d878b2407ccd01a67f07134d3c"
+checksum = "67aaee83ae4488f0e6bb2f2924d659329846be5c9a63a2ff6cc64d5f5a4036ec"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -876,9 +876,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore-topo"
-version = "0.1.20"
+version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce7bf48cc8214ab4be1fd134038808df613159c1d9806892f4711629453fcec5"
+checksum = "b2ad0ab1dd75ef2c3bdcfae3b213e74d12604f90ff96e9876925828a928bae4b"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
