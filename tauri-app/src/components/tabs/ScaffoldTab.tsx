@@ -666,7 +666,7 @@ export function ScaffoldTab() {
         <Slider
           label={<SciLabel sym={SYM.hp} desc="Filament spacing" />} unit="mm"
           value={params.filament_spacing}
-          min={0.05} max={20} step={0.05} digits={2}
+          min={0.05} max={20} step={0.0001} digits={4}
           locked={lockedParams.spacing}
           onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, spacing: locked }))}
           onChange={(v) => commitScaffold({ filament_spacing: v, u_shape_width: v })}
@@ -787,7 +787,7 @@ export function ScaffoldTab() {
           ) : (
             <p className="text-[11px] text-warning flex items-center gap-1">
               <AlertCircle className="w-3 h-3" />
-              Suggested pitch for clean tile: {layout.suggested_pitch.toFixed(3)} mm
+              Suggested pitch for clean tile: {layout.suggested_pitch.toFixed(4)} mm
             </p>
           )}
         </Section>
@@ -1028,7 +1028,7 @@ export function ScaffoldTab() {
                                     )}
                                   </div>
                                   <p className="font-mono font-medium text-[12px] text-foreground/90">
-                                    {solveResult.clean.value.toFixed(3)} mm
+                                    {solveResult.clean.value.toFixed(4)} mm
                                   </p>
                                   <p className="text-[10px] text-muted-foreground mt-0.5">
                                     Vol: {solveResult.clean.volume.toFixed(3)} cm³
@@ -1063,7 +1063,7 @@ export function ScaffoldTab() {
                                     )}
                                   </div>
                                   <p className="font-mono font-medium text-[12px] text-foreground/90">
-                                    {solveResult.continuous.value.toFixed(3)} mm
+                                    {solveResult.continuous.value.toFixed(4)} mm
                                   </p>
                                   <p className="text-[10px] text-muted-foreground mt-0.5">
                                     Vol: {solveResult.continuous.volume.toFixed(3)} cm³
@@ -1087,7 +1087,7 @@ export function ScaffoldTab() {
                               Target Volume: <strong>{solveResult.targetVolume.toFixed(3)} cm³</strong>
                             </p>
                             <p className="text-foreground/90 font-mono text-[12px]">
-                              {solveResult.variable}: <strong>{solveResult.other.value.toFixed(solveResult.variable === "layers" ? 0 : 3)}</strong> {solveResult.variable === "layers" ? "" : "mm"}
+                              {solveResult.variable}: <strong>{solveResult.other.value.toFixed(solveResult.variable === "layers" ? 0 : 4)}</strong> {solveResult.variable === "layers" ? "" : "mm"}
                             </p>
                             <p className="text-[11px] text-muted-foreground">
                               Resulting Volume: <strong>{solveResult.other.volume.toFixed(3)} cm³</strong> (error: {Math.abs(solveResult.other.volume - solveResult.targetVolume).toFixed(4)} cm³)
