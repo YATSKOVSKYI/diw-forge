@@ -30,7 +30,7 @@ export const PROJECT_ROWS: TableRow[] = [
   { sym: SYM.d, plain: SYM_PLAIN.d, unit: "mm",
     get: (s) => s.scaffold.filament_diameter.toFixed(2) },
   { sym: SYM.hp, plain: SYM_PLAIN.hp, unit: "mm",
-    get: (s) => s.scaffold.filament_spacing.toFixed(2) },
+    get: (s) => s.scaffold.filament_spacing.toFixed(4) },
   { sym: SYM.hl, plain: SYM_PLAIN.hl, unit: "mm",
     get: (s) => s.scaffold.layer_spacing.toFixed(2) },
   { sym: SYM.N, plain: SYM_PLAIN.N, unit: "layers",
