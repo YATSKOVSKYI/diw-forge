@@ -359,6 +359,8 @@ export class ThreeScene {
     this.customizeGizmoAppearance();
 
     this.transformControls.addEventListener('change', () => {
+      console.log("[TransformControls change] isDraggingGizmo =", this.isDraggingGizmo, 
+                  "pivot rotation =", this.transformPivot.rotation.x, this.transformPivot.rotation.y, this.transformPivot.rotation.z);
       if (this.isDraggingGizmo) {
         let rx = Math.round(THREE.MathUtils.radToDeg(this.transformPivot.rotation.x));
         let ry = Math.round(THREE.MathUtils.radToDeg(this.transformPivot.rotation.y));
@@ -373,6 +375,7 @@ export class ThreeScene {
         ry = wrap(ry);
         rz = wrap(rz);
 
+        console.log("[TransformControls change] Dispatching onTransformChange:", rx, ry, rz);
         if (this.onTransformChange) {
           this.onTransformChange({ rx, ry, rz });
         }
@@ -611,6 +614,7 @@ export class ThreeScene {
   }
 
   setTransform(t: TransformState) {
+    console.log("[ThreeScene setTransform] called with:", t, "isDraggingGizmo =", this.isDraggingGizmo);
     this.transformState = t;
     this.applyModelTransform();
     if (this.currentScaffold) {
@@ -630,6 +634,7 @@ export class ThreeScene {
         'ZYX'
       );
       this.transformPivot.updateMatrixWorld(true);
+      console.log("[ThreeScene setTransform] Updated transformPivot rotation to:", this.transformPivot.rotation.x, this.transformPivot.rotation.y, this.transformPivot.rotation.z);
     }
   }
 

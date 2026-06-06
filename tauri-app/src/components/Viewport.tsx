@@ -130,6 +130,10 @@ export function Viewport() {
     scene.setViewCubeEl(cubeRef.current);
     scene.setCubeAxisEls(axisRefs.current);
     scene.setCubeLineEls(lineRefs.current);
+    scene.onTransformChange = (newTr) => {
+      console.log("ThreeScene triggered onTransformChange callback with:", newTr);
+      setTr(newTr);
+    };
     localScene.current = scene;
     sceneRef.set(scene);
     return () => {
@@ -149,15 +153,6 @@ export function Viewport() {
   useEffect(() => {
     localScene.current?.setGizmoVisible(showGizmo);
   }, [showGizmo]);
-
-  // Bind the drag-rotation callback
-  useEffect(() => {
-    if (localScene.current) {
-      localScene.current.onTransformChange = (newTr) => {
-        setTr(newTr);
-      };
-    }
-  }, [setTr]);
 
   // ── Push deltas into the scene (no re-render cost) ────────────────────────
   useEffect(() => {
