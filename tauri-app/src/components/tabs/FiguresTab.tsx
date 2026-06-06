@@ -67,7 +67,7 @@ interface ParsedLabel {
   supItalic: boolean;
 }
 
-function parseScientificLabel(labelText: string): ParsedLabel {
+function parseScientificLabel(labelText: string, isPointer = false): ParsedLabel {
   const result: ParsedLabel = {
     prefix: "",
     base: "",
@@ -81,10 +81,6 @@ function parseScientificLabel(labelText: string): ParsedLabel {
   if (!labelText) return result;
 
   let workingText = labelText.trim();
-  if (workingText.startsWith("⌀")) {
-    result.prefix = "⌀";
-    workingText = workingText.slice(1).trim();
-  }
 
   try {
     const parser = new DOMParser();
@@ -97,7 +93,16 @@ function parseScientificLabel(labelText: string): ParsedLabel {
           const txt = node.textContent || "";
           if (txt) {
             if (!result.base) {
-              result.base = txt;
+              if (isPointer) {
+                result.base = txt;
+              } else {
+                if (txt.length > 1) {
+                  result.prefix = txt.slice(0, -1);
+                  result.base = txt.slice(-1);
+                } else {
+                  result.base = txt;
+                }
+              }
               result.baseItalic = false;
             } else if (!result.sub && !result.sup) {
               result.base += txt;
@@ -117,7 +122,20 @@ function parseScientificLabel(labelText: string): ParsedLabel {
               result.sup = txt;
               result.supItalic = isItalic;
             } else {
-              result.base = txt;
+              if (!result.base) {
+                if (isPointer) {
+                  result.base = txt;
+                } else {
+                  if (txt.length > 1) {
+                    result.prefix = txt.slice(0, -1);
+                    result.base = txt.slice(-1);
+                  } else {
+                    result.base = txt;
+                  }
+                }
+              } else {
+                result.base = txt;
+              }
               result.baseItalic = isItalic;
             }
           }
@@ -170,6 +188,41 @@ function serializeScientificLabel(config: ParsedLabel): string {
   return result;
 }
 
+function getDimensionsForType(type: FigType): { id: string; label: string }[] {
+  switch (type) {
+    case "top":
+      return [
+        { id: "dim_L", label: "L (Length)" },
+        { id: "dim_W", label: "W (Width)" },
+        { id: "dim_hp", label: "h_p (Pore spacing)" },
+      ];
+    case "front":
+      return [
+        { id: "dim_H", label: "H (Height)" },
+        { id: "dim_hl", label: "h_l (Layer height)" },
+        { id: "dim_d", label: "d (Diameter)" },
+      ];
+    case "combined":
+      return [
+        { id: "dim_L", label: "L (Length)" },
+        { id: "dim_W", label: "W (Width)" },
+        { id: "dim_hp", label: "h_p (Pore spacing)" },
+        { id: "dim_H", label: "H (Height)" },
+        { id: "dim_hl", label: "h_l (Layer height)" },
+        { id: "dim_d", label: "d (Diameter)" },
+      ];
+    case "assembly":
+      return [
+        { id: "ptr_core", label: "Core" },
+        { id: "ptr_border", label: "Border" },
+        { id: "ptr_trimmed", label: "Trimmed" },
+        { id: "ptr_electrode", label: "Electrode" },
+      ];
+    default:
+      return [];
+  }
+}
+
 export function FiguresTab() {
   const params = useApp((s) => s.scaffold);
   const material = useApp((s) => s.material);
@@ -181,7 +234,6 @@ export function FiguresTab() {
   const setSelectedDimIds = useApp((s) => s.setSelectedDimIds);
   const customDimensions = useApp((s) => s.customDimensions);
   const setCustomDimensions = useApp((s) => s.setCustomDimensions);
-  const firstDimId = selectedDimIds.find((id) => id.startsWith("dim_"));
 
   const name = structures.find((s) => s.id === activeId)?.name ?? "structure";
 
@@ -193,7 +245,8 @@ export function FiguresTab() {
       const id = selectedDimIds[0];
       const currentConfig = customDimensions[id] || getDefaultDimensionConfigs()[id];
       const currentLabelText = currentConfig?.labelText ?? "";
-      const parsed = parseScientificLabel(currentLabelText);
+      const isPointer = id.startsWith("ptr_");
+      const parsed = parseScientificLabel(currentLabelText, isPointer);
       
       if (id !== lastSelectedId || serializeScientificLabel(parsed) !== (editorLabel ? serializeScientificLabel(editorLabel) : "")) {
         setEditorLabel(parsed);
@@ -978,510 +1031,623 @@ export function FiguresTab() {
         </p>
       </Section>
 
-      {selectedDimIds.length > 0 ? (
-        <Section
-          title={`Selected Dimension${selectedDimIds.length > 1 ? "s" : ""}`}
-          action={
+      {getDimensionsForType(type).length > 0 && (
+        <Section title="Dimensions & Annotations">
+          {/* Horizontal Tab Bar */}
+          <div className="flex flex-wrap gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10 mb-3.5">
             <button
               type="button"
               onClick={() => setSelectedDimIds([])}
-              className="text-[9px] uppercase tracking-wider font-semibold text-muted-foreground hover:text-foreground focus:outline-none"
+              className={cn(
+                "py-1 px-2.5 text-[11px] font-semibold rounded-md transition-all text-center focus:outline-none flex-1",
+                selectedDimIds.length === 0
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+              )}
             >
-              Deselect
+              All
             </button>
-          }
-        >
+            {getDimensionsForType(type).map((d) => {
+              const active = selectedDimIds.length === 1 && selectedDimIds[0] === d.id;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => setSelectedDimIds([d.id])}
+                  className={cn(
+                    "py-1 px-2.5 text-[11px] font-semibold rounded-md transition-all text-center focus:outline-none flex-1 whitespace-nowrap",
+                    active
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                  )}
+                >
+                  {d.label.split(" ")[0]}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="flex flex-col gap-3">
-            {selectedDimIds.length === 1 && editorLabel && (
-              <div className="space-y-3 p-3 rounded-lg border border-border/60 bg-card/40">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
-                    Scientific Label Editor
-                  </span>
-                  
-                  {/* Diameter prefix toggle */}
-                  <button
-                    type="button"
-                    onClick={() => updateEditorLabel({ prefix: editorLabel.prefix ? "" : "⌀" })}
-                    className={cn(
-                      "px-2 h-6 flex items-center gap-1 rounded text-[10px] font-semibold border transition-colors",
-                      editorLabel.prefix
-                        ? "bg-primary/10 border-primary text-primary"
-                        : "border-border/60 bg-background text-muted-foreground hover:bg-accent/40"
-                    )}
-                    title="Toggle diameter symbol prefix (⌀)"
+            {/* 1. If "All" tab is selected (selectedDimIds.length === 0) */}
+            {selectedDimIds.length === 0 && (
+              <>
+                {type === "assembly" ? (
+                  <>
+                    <Slider
+                      label="Pointer line thickness"
+                      value={pointerLineW} min={0.2} max={2.0} step={0.05} digits={2}
+                      onChange={setPointerLineW}
+                    />
+                    <Slider
+                      label="Target dot radius"
+                      value={pointerDotR} min={0.5} max={4.0} step={0.1} digits={1}
+                      onChange={setPointerDotR}
+                    />
+                    <Slider
+                      label="Text size, pt"
+                      value={fontPt} min={8} max={18} step={0.5} digits={1}
+                      onChange={setFontPt}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Slider
+                      label="Dimension thickness"
+                      value={lineW} min={0.5} max={3.5} step={0.1} digits={1}
+                      onChange={setLineW}
+                    />
+                    <Slider
+                      label="Text size, pt"
+                      value={fontPt} min={8} max={18} step={0.5} digits={1}
+                      onChange={setFontPt}
+                    />
+                    <Slider
+                      label="Arrowhead size"
+                      value={arrowSize} min={0.5} max={2.5} step={0.1} digits={1}
+                      onChange={setArrowSize}
+                    />
+                  </>
+                )}
+                {(type === "front" || type === "combined") && (
+                  <Slider
+                    label="Diameter annotation layer"
+                    value={Math.min(diameterLayer, params.layer_count)}
+                    min={1}
+                    max={params.layer_count}
+                    step={1}
+                    digits={0}
+                    onChange={setDiameterLayer}
+                  />
+                )}
+                <div className="pt-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    full
+                    className="text-[11px] font-semibold"
+                    onClick={() => {
+                      let ids: string[] = [];
+                      if (type === "top" || type === "combined") {
+                        ids.push("dim_L", "dim_W", "dim_hp");
+                      }
+                      if (type === "front" || type === "combined") {
+                        ids.push("dim_H", "dim_hl", "dim_d");
+                      }
+                      if (type === "assembly") {
+                        ids.push("ptr_core", "ptr_border", "ptr_trimmed", "ptr_electrode");
+                      }
+                      setSelectedDimIds(ids);
+                    }}
                   >
-                    <span>⌀ Prefix</span>
-                  </button>
+                    Select All Dimensions
+                  </Button>
                 </div>
-
-                {/* Base Symbol Input */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-medium text-muted-foreground block">
-                    Base Symbol
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      placeholder="e.g. L, W, h, d"
-                      value={editorLabel.base}
-                      onChange={(e) => updateEditorLabel({ base: e.target.value })}
-                      className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => updateEditorLabel({ baseItalic: !editorLabel.baseItalic })}
-                      className={cn(
-                        "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
-                        editorLabel.baseItalic
-                          ? "bg-primary text-primary-foreground border-primary"
-                          : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
-                      )}
-                      title="Italicize base symbol"
-                    >
-                      I
-                    </button>
-                  </div>
-                </div>
-
-                {/* Subscript Input */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-medium text-muted-foreground block">
-                    Subscript
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      placeholder="e.g. p, l"
-                      value={editorLabel.sub}
-                      onChange={(e) => updateEditorLabel({ sub: e.target.value })}
-                      className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => updateEditorLabel({ subItalic: !editorLabel.subItalic })}
-                      className={cn(
-                        "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
-                        editorLabel.subItalic
-                          ? "bg-primary text-primary-foreground border-primary"
-                          : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
-                      )}
-                      title="Italicize subscript"
-                    >
-                      I
-                    </button>
-                  </div>
-                </div>
-
-                {/* Superscript Input */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-medium text-muted-foreground block">
-                    Superscript
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      placeholder="e.g. 2, *"
-                      value={editorLabel.sup}
-                      onChange={(e) => updateEditorLabel({ sup: e.target.value })}
-                      className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => updateEditorLabel({ supItalic: !editorLabel.supItalic })}
-                      className={cn(
-                        "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
-                        editorLabel.supItalic
-                          ? "bg-primary text-primary-foreground border-primary"
-                          : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
-                      )}
-                      title="Italicize superscript"
-                    >
-                      I
-                    </button>
-                  </div>
-                </div>
-
-                {/* Preview Box */}
-                <div className="space-y-1 pt-1">
-                  <span className="text-[10px] font-medium text-muted-foreground block">
-                    Preview
-                  </span>
-                  <div className="h-10 rounded-md bg-muted/30 border border-border/40 flex items-center justify-center select-none overflow-hidden">
-                    <svg className="w-full h-full" viewBox="0 0 120 30">
-                      <text
-                        x="60"
-                        y="19"
-                        textAnchor="middle"
-                        fill="currentColor"
-                        fontSize="14"
-                        fontFamily="'Times New Roman', Times, serif"
-                        dangerouslySetInnerHTML={{ __html: serializeScientificLabel(editorLabel) || "" }}
-                      />
-                    </svg>
-                  </div>
-                </div>
-              </div>
+              </>
             )}
 
-            <Slider
-              label="Line thickness"
-              value={customDimensions[selectedDimIds[0]]?.lineW ?? lineW}
-              min={0.2} max={5.0} step={0.1} digits={1}
-              onChange={(v) => {
-                const patch: Record<string, Partial<DimensionConfig>> = {};
-                selectedDimIds.forEach((id) => {
-                  patch[id] = { lineW: v };
-                });
-                setCustomDimensions(patch);
-              }}
-            />
+            {/* 2. If single dimension is selected (selectedDimIds.length === 1) */}
+            {selectedDimIds.length === 1 && (
+              <>
+                {/* Scientific Label Editor */}
+                {editorLabel && (
+                  <div className="space-y-3 p-3 rounded-lg border border-border/60 bg-card/40">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
+                        Scientific Label Editor
+                      </span>
+                    </div>
 
-            <Slider
-              label="Text size, pt"
-              value={customDimensions[selectedDimIds[0]]?.fontPt ?? fontPt}
-              min={6} max={24} step={0.5} digits={1}
-              onChange={(v) => {
-                const patch: Record<string, Partial<DimensionConfig>> = {};
-                selectedDimIds.forEach((id) => {
-                  patch[id] = { fontPt: v };
-                });
-                setCustomDimensions(patch);
-              }}
-            />
+                    {/* Prefix Input & Quick Symbols */}
+                    {!selectedDimIds[0].startsWith("ptr_") && (
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-medium text-muted-foreground block">
+                          Prefix Symbol / Label
+                        </label>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            placeholder="None (e.g. ⌀, ±, ≈)"
+                            value={editorLabel.prefix}
+                            onChange={(e) => updateEditorLabel({ prefix: e.target.value })}
+                            className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => updateEditorLabel({ prefix: "" })}
+                            disabled={!editorLabel.prefix}
+                            className="h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] text-muted-foreground hover:bg-accent/40 disabled:opacity-40"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                        {/* Quick Symbols Grid */}
+                        <div className="grid grid-cols-5 gap-1 pt-0.5">
+                          {["⌀", "±", "≈", "~", "Δ", "δ", "μ", "π", "≥", "≤"].map((sym) => (
+                            <button
+                              key={sym}
+                              type="button"
+                              onClick={() => updateEditorLabel({ prefix: sym })}
+                              className={cn(
+                                "h-7 flex items-center justify-center rounded border text-xs font-mono transition-colors",
+                                editorLabel.prefix === sym
+                                  ? "bg-primary/10 border-primary text-primary font-semibold"
+                                  : "border-border/60 bg-background hover:bg-accent/40 text-muted-foreground"
+                              )}
+                            >
+                              {sym}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
-            <Slider
-              label={
-                selectedDimIds.every((id) => id.startsWith("ptr_"))
-                  ? "Target dot radius multiplier"
-                  : "Arrowhead size"
-              }
-              value={customDimensions[selectedDimIds[0]]?.arrowSize ?? arrowSize}
-              min={0.2} max={3.0} step={0.05} digits={2}
-              onChange={(v) => {
-                const patch: Record<string, Partial<DimensionConfig>> = {};
-                selectedDimIds.forEach((id) => {
-                  patch[id] = { arrowSize: v };
-                });
-                setCustomDimensions(patch);
-              }}
-            />
+                    {/* Base Symbol Input */}
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-medium text-muted-foreground block">
+                        {selectedDimIds[0].startsWith("ptr_") ? "Label Text" : "Base Symbol"}
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          placeholder={selectedDimIds[0].startsWith("ptr_") ? "Label text" : "e.g. L, W, h, d"}
+                          value={editorLabel.base}
+                          onChange={(e) => updateEditorLabel({ base: e.target.value })}
+                          className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
+                        />
+                        {!selectedDimIds[0].startsWith("ptr_") && (
+                          <button
+                            type="button"
+                            onClick={() => updateEditorLabel({ baseItalic: !editorLabel.baseItalic })}
+                            className={cn(
+                              "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
+                              editorLabel.baseItalic
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
+                            )}
+                            title="Italicize base symbol"
+                          >
+                            I
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
-            {selectedDimIds.some((id) => id.startsWith("dim_")) && (() => {
-              const firstDimIdVal = selectedDimIds.find((id) => id.startsWith("dim_"))!;
-              return (
+                    {/* Subscript & Superscript (Only for Dimensions, not Pointers) */}
+                    {!selectedDimIds[0].startsWith("ptr_") && (
+                      <>
+                        {/* Subscript Input */}
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-medium text-muted-foreground block">
+                            Subscript
+                          </label>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              placeholder="e.g. p, l"
+                              value={editorLabel.sub}
+                              onChange={(e) => updateEditorLabel({ sub: e.target.value })}
+                              className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => updateEditorLabel({ subItalic: !editorLabel.subItalic })}
+                              className={cn(
+                                "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
+                                editorLabel.subItalic
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
+                              )}
+                              title="Italicize subscript"
+                            >
+                              I
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Superscript Input */}
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-medium text-muted-foreground block">
+                            Superscript
+                          </label>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              placeholder="e.g. 2, *"
+                              value={editorLabel.sup}
+                              onChange={(e) => updateEditorLabel({ sup: e.target.value })}
+                              className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => updateEditorLabel({ supItalic: !editorLabel.supItalic })}
+                              className={cn(
+                                "w-8 h-8 flex items-center justify-center rounded-md border text-xs font-serif italic transition-colors shrink-0",
+                                editorLabel.supItalic
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
+                              )}
+                              title="Italicize superscript"
+                            >
+                              I
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {/* Preview Box */}
+                    <div className="space-y-1 pt-1">
+                      <span className="text-[10px] font-medium text-muted-foreground block">
+                        Preview
+                      </span>
+                      <div className="h-10 rounded-md bg-muted/30 border border-border/40 flex items-center justify-center select-none overflow-hidden text-foreground">
+                        <svg className="w-full h-full" viewBox="0 0 120 30">
+                          <text
+                            x="60"
+                            y="19"
+                            textAnchor="middle"
+                            fill="currentColor"
+                            fontSize="14"
+                            fontFamily="'Times New Roman', Times, serif"
+                            dangerouslySetInnerHTML={{ __html: serializeScientificLabel(editorLabel) || "" }}
+                          />
+                        </svg>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Overrides Sliders */}
                 <Slider
-                  label="Extension line length (offset)"
-                  value={
-                    customDimensions[firstDimIdVal]?.gap ??
-                    getDefaultDimensionConfigs()[firstDimIdVal]?.gap ?? 0
+                  label="Line thickness"
+                  value={customDimensions[selectedDimIds[0]]?.lineW ?? (selectedDimIds[0].startsWith("ptr_") ? pointerLineW : lineW)}
+                  min={0.2} max={5.0} step={0.1} digits={1}
+                  onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { lineW: v } })}
+                />
+
+                <Slider
+                  label="Text size, pt"
+                  value={customDimensions[selectedDimIds[0]]?.fontPt ?? fontPt}
+                  min={6} max={24} step={0.5} digits={1}
+                  onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { fontPt: v } })}
+                />
+
+                <Slider
+                  label={
+                    selectedDimIds[0].startsWith("ptr_")
+                      ? "Target dot radius multiplier"
+                      : "Arrowhead size"
                   }
-                  min={-50} max={100} step={1} digits={0}
+                  value={customDimensions[selectedDimIds[0]]?.arrowSize ?? (selectedDimIds[0].startsWith("ptr_") ? pointerDotR : arrowSize)}
+                  min={0.2} max={3.0} step={0.05} digits={2}
+                  onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { arrowSize: v } })}
+                />
+
+                {selectedDimIds[0].startsWith("dim_") && (
+                  <>
+                    <Slider
+                      label="Extension line length (offset)"
+                      value={
+                        customDimensions[selectedDimIds[0]]?.gap ??
+                        getDefaultDimensionConfigs()[selectedDimIds[0]]?.gap ?? 0
+                      }
+                      min={-50} max={100} step={1} digits={0}
+                      onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { gap: v } })}
+                    />
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-medium text-muted-foreground block">
+                        Arrowhead Placement
+                      </label>
+                      <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                        {(["auto", "inside", "outside"] as const).map((mode) => {
+                          const active = (customDimensions[selectedDimIds[0]]?.arrowsOutside ?? "auto") === mode;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => setCustomDimensions({ [selectedDimIds[0]]: { arrowsOutside: mode } })}
+                              className={cn(
+                                "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none capitalize",
+                                active
+                                  ? "bg-primary text-primary-foreground shadow-sm"
+                                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                              )}
+                            >
+                              {mode}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-medium text-muted-foreground block">
+                        Placement Side
+                      </label>
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                        {(selectedDimIds[0] === "dim_L" ? (["bottom", "top"] as const) : (["left", "right"] as const)).map((sideOption) => {
+                          const active = (customDimensions[selectedDimIds[0]]?.side ?? getDefaultDimensionConfigs()[selectedDimIds[0]]?.side ?? "left") === sideOption;
+                          return (
+                            <button
+                              key={sideOption}
+                              type="button"
+                              onClick={() => setCustomDimensions({ [selectedDimIds[0]]: { side: sideOption } })}
+                              className={cn(
+                                "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none capitalize",
+                                active
+                                  ? "bg-primary text-primary-foreground shadow-sm"
+                                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
+                              )}
+                            >
+                              {sideOption}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {selectedDimIds[0] === "dim_hp" && (
+                  <Slider
+                    label="Target Filament Interval"
+                    value={customDimensions["dim_hp"]?.targetIndex ?? 1}
+                    min={1}
+                    max={Math.max(1, Math.floor((params.structure_width - params.filament_diameter) / params.filament_spacing))}
+                    step={1}
+                    digits={0}
+                    onChange={(v) => setCustomDimensions({ dim_hp: { targetIndex: v } })}
+                  />
+                )}
+
+                {selectedDimIds[0] === "dim_hl" && (
+                  <Slider
+                    label="Target Layer Interval"
+                    value={customDimensions["dim_hl"]?.targetIndex ?? 1}
+                    min={1}
+                    max={Math.max(1, params.layer_count - 1)}
+                    step={1}
+                    digits={0}
+                    onChange={(v) => setCustomDimensions({ dim_hl: { targetIndex: v } })}
+                  />
+                )}
+
+                {selectedDimIds[0] === "dim_d" && (
+                  <Slider
+                    label="Diameter layer"
+                    value={customDimensions["dim_d"]?.targetLayer ?? 2}
+                    min={1} max={params.layer_count} step={1} digits={0}
+                    onChange={(v) => setCustomDimensions({ dim_d: { targetLayer: v } })}
+                  />
+                )}
+
+                {selectedDimIds[0].startsWith("ptr_") && (
+                  <>
+                    <Slider
+                      label="Pointer Offset X"
+                      value={
+                        customDimensions[selectedDimIds[0]]?.ptrX ??
+                        getDefaultDimensionConfigs()[selectedDimIds[0]]?.ptrX ?? 0
+                      }
+                      min={-150} max={150} step={1} digits={0}
+                      onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { ptrX: v } })}
+                    />
+                    <Slider
+                      label="Pointer Offset Y"
+                      value={
+                        customDimensions[selectedDimIds[0]]?.ptrY ??
+                        getDefaultDimensionConfigs()[selectedDimIds[0]]?.ptrY ?? 0
+                      }
+                      min={-150} max={150} step={1} digits={0}
+                      onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { ptrY: v } })}
+                    />
+                  </>
+                )}
+
+                <div className="flex gap-2 pt-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 text-[11px] font-semibold"
+                    onClick={() => {
+                      const id = selectedDimIds[0];
+                      setCustomDimensions({
+                        [id]: {
+                          lineW: undefined,
+                          fontPt: undefined,
+                          arrowSize: undefined,
+                          gap: undefined,
+                          arrowsOutside: undefined,
+                          side: undefined,
+                          labelText: undefined,
+                          targetIndex: undefined,
+                          targetLayer: undefined,
+                          ptrX: undefined,
+                          ptrY: undefined,
+                        }
+                      });
+                    }}
+                  >
+                    Reset to Global
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 text-[11px] font-semibold"
+                    onClick={() => setSelectedDimIds([])}
+                  >
+                    Done Editing
+                  </Button>
+                </div>
+              </>
+            )}
+
+            {/* 3. If multiple dimensions are selected (selectedDimIds.length > 1) */}
+            {selectedDimIds.length > 1 && (
+              <>
+                <Slider
+                  label="Line thickness"
+                  value={customDimensions[selectedDimIds[0]]?.lineW ?? lineW}
+                  min={0.2} max={5.0} step={0.1} digits={1}
                   onChange={(v) => {
                     const patch: Record<string, Partial<DimensionConfig>> = {};
                     selectedDimIds.forEach((id) => {
-                      if (id.startsWith("dim_")) {
-                        patch[id] = { gap: v };
-                      }
+                      patch[id] = { lineW: v };
                     });
                     setCustomDimensions(patch);
                   }}
                 />
-              );
-            })()}
 
-            {selectedDimIds.some((id) => id.startsWith("dim_")) && (
-              <div className="space-y-1">
-                <label className="text-[10px] font-medium text-muted-foreground block">
-                  Arrowhead Placement
-                </label>
-                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
-                  {(["auto", "inside", "outside"] as const).map((mode) => {
-                    const firstDim = selectedDimIds.find((id) => id.startsWith("dim_"))!;
-                    const active = (customDimensions[firstDim]?.arrowsOutside ?? "auto") === mode;
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => {
-                          const patch: Record<string, Partial<DimensionConfig>> = {};
-                          selectedDimIds.forEach((id) => {
-                            if (id.startsWith("dim_")) {
-                              patch[id] = { arrowsOutside: mode };
-                            }
-                          });
-                          setCustomDimensions(patch);
-                        }}
-                        className={cn(
-                          "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none capitalize",
-                          active
-                            ? "bg-primary text-primary-foreground shadow-sm"
-                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
-                        )}
-                      >
-                        {mode}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                <Slider
+                  label="Text size, pt"
+                  value={customDimensions[selectedDimIds[0]]?.fontPt ?? fontPt}
+                  min={6} max={24} step={0.5} digits={1}
+                  onChange={(v) => {
+                    const patch: Record<string, Partial<DimensionConfig>> = {};
+                    selectedDimIds.forEach((id) => {
+                      patch[id] = { fontPt: v };
+                    });
+                    setCustomDimensions(patch);
+                  }}
+                />
 
-            {firstDimId && (
-              <div className="space-y-1">
-                <label className="text-[10px] font-medium text-muted-foreground block">
-                  Placement Side
-                </label>
-                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
-                  {(firstDimId === "dim_L" ? (["bottom", "top"] as const) : (["left", "right"] as const)).map((sideOption) => {
-                    const active = (customDimensions[firstDimId]?.side ?? getDefaultDimensionConfigs()[firstDimId]?.side ?? "left") === sideOption;
-                    return (
-                      <button
-                        key={sideOption}
-                        type="button"
-                        onClick={() => {
-                          const patch: Record<string, Partial<DimensionConfig>> = {};
-                          selectedDimIds.forEach((id) => {
-                            if (id.startsWith("dim_")) {
-                              if (id === "dim_L" && (sideOption === "top" || sideOption === "bottom")) {
-                                patch[id] = { side: sideOption };
-                              } else if (id !== "dim_L" && (sideOption === "left" || sideOption === "right")) {
-                                patch[id] = { side: sideOption };
-                              }
-                            }
-                          });
-                          setCustomDimensions(patch);
-                        }}
-                        className={cn(
-                          "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none capitalize",
-                          active
-                            ? "bg-primary text-primary-foreground shadow-sm"
-                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
-                        )}
-                      >
-                        {sideOption}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                <Slider
+                  label="Arrowhead size"
+                  value={customDimensions[selectedDimIds[0]]?.arrowSize ?? arrowSize}
+                  min={0.2} max={3.0} step={0.05} digits={2}
+                  onChange={(v) => {
+                    const patch: Record<string, Partial<DimensionConfig>> = {};
+                    selectedDimIds.forEach((id) => {
+                      patch[id] = { arrowSize: v };
+                    });
+                    setCustomDimensions(patch);
+                  }}
+                />
 
-            {selectedDimIds.includes("dim_hp") && (
-              <Slider
-                label="Target Filament Interval"
-                value={customDimensions["dim_hp"]?.targetIndex ?? 1}
-                min={1}
-                max={Math.max(1, Math.floor((params.structure_width - params.filament_diameter) / params.filament_spacing))}
-                step={1}
-                digits={0}
-                onChange={(v) => {
-                  setCustomDimensions({ dim_hp: { targetIndex: v } });
-                }}
-              />
-            )}
+                {selectedDimIds.some((id) => id.startsWith("dim_")) && (() => {
+                  const firstDimIdVal = selectedDimIds.find((id) => id.startsWith("dim_"))!;
+                  return (
+                    <Slider
+                      label="Extension line length (offset)"
+                      value={
+                        customDimensions[firstDimIdVal]?.gap ??
+                        getDefaultDimensionConfigs()[firstDimIdVal]?.gap ?? 0
+                      }
+                      min={-50} max={100} step={1} digits={0}
+                      onChange={(v) => {
+                        const patch: Record<string, Partial<DimensionConfig>> = {};
+                        selectedDimIds.forEach((id) => {
+                          if (id.startsWith("dim_")) {
+                            patch[id] = { gap: v };
+                          }
+                        });
+                        setCustomDimensions(patch);
+                      }}
+                    />
+                  );
+                })()}
 
-            {selectedDimIds.includes("dim_hl") && (
-              <Slider
-                label="Target Layer Interval"
-                value={customDimensions["dim_hl"]?.targetIndex ?? 1}
-                min={1}
-                max={Math.max(1, params.layer_count - 1)}
-                step={1}
-                digits={0}
-                onChange={(v) => {
-                  setCustomDimensions({ dim_hl: { targetIndex: v } });
-                }}
-              />
-            )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  full
+                  onClick={() => {
+                    const firstId = selectedDimIds[0];
+                    const ref = customDimensions[firstId] || getDefaultDimensionConfigs()[firstId];
+                    const patch: Record<string, Partial<DimensionConfig>> = {};
+                    selectedDimIds.slice(1).forEach((id) => {
+                      patch[id] = {
+                        fontPt: ref.fontPt,
+                        lineW: ref.lineW,
+                        arrowSize: ref.arrowSize,
+                        gap: ref.gap,
+                        arrowsOutside: ref.arrowsOutside,
+                      };
+                    });
+                    setCustomDimensions(patch);
+                  }}
+                >
+                  Match styling to first selected
+                </Button>
 
-            {selectedDimIds.includes("dim_d") && (
-              <Slider
-                label="Diameter layer"
-                value={customDimensions["dim_d"]?.targetLayer ?? 2}
-                min={1} max={params.layer_count} step={1} digits={0}
-                onChange={(v) => {
-                  setCustomDimensions({ dim_d: { targetLayer: v } });
-                }}
-              />
-            )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  full
+                  onClick={() => {
+                    const sourceId = selectedDimIds[0];
+                    const ref = customDimensions[sourceId] || getDefaultDimensionConfigs()[sourceId];
+                    const fontPtVal = ref.fontPt ?? fontPt;
+                    const lineWVal = ref.lineW ?? lineW;
+                    const arrowSizeVal = ref.arrowSize ?? arrowSize;
 
-            {selectedDimIds.some((id) => id.startsWith("ptr_")) && (() => {
-              const firstPtrId = selectedDimIds.find((id) => id.startsWith("ptr_"))!;
-              return (
-                <>
-                  <Slider
-                    label="Pointer Offset X"
-                    value={
-                      customDimensions[firstPtrId]?.ptrX ??
-                      getDefaultDimensionConfigs()[firstPtrId]?.ptrX ?? 0
-                    }
-                    min={-150} max={150} step={1} digits={0}
-                    onChange={(v) => {
+                    const patch: Record<string, Partial<DimensionConfig>> = {};
+                    Object.keys(getDefaultDimensionConfigs()).forEach((id) => {
+                      patch[id] = {
+                        fontPt: fontPtVal,
+                        lineW: lineWVal,
+                        arrowSize: arrowSizeVal,
+                      };
+                    });
+                    setCustomDimensions(patch);
+                    
+                    // Sync main defaults
+                    setFontPt(fontPtVal);
+                    setLineW(lineWVal);
+                    setArrowSize(arrowSizeVal);
+                  }}
+                >
+                  Apply styling to all dimensions
+                </Button>
+
+                <div className="flex gap-2 pt-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 text-[11px] font-semibold"
+                    onClick={() => {
                       const patch: Record<string, Partial<DimensionConfig>> = {};
+                      const defaults = getDefaultDimensionConfigs();
                       selectedDimIds.forEach((id) => {
-                        if (id.startsWith("ptr_")) {
-                          patch[id] = { ptrX: v };
-                        }
+                        patch[id] = defaults[id];
                       });
                       setCustomDimensions(patch);
                     }}
-                  />
-                  <Slider
-                    label="Pointer Offset Y"
-                    value={
-                      customDimensions[firstPtrId]?.ptrY ??
-                      getDefaultDimensionConfigs()[firstPtrId]?.ptrY ?? 0
-                    }
-                    min={-150} max={150} step={1} digits={0}
-                    onChange={(v) => {
-                      const patch: Record<string, Partial<DimensionConfig>> = {};
-                      selectedDimIds.forEach((id) => {
-                        if (id.startsWith("ptr_")) {
-                          patch[id] = { ptrY: v };
-                        }
-                      });
-                      setCustomDimensions(patch);
-                    }}
-                  />
-                </>
-              );
-            })()}
-
-            {selectedDimIds.length > 1 && (
-              <Button
-                variant="outline"
-                size="sm"
-                full
-                onClick={() => {
-                  const firstId = selectedDimIds[0];
-                  const ref = customDimensions[firstId] || getDefaultDimensionConfigs()[firstId];
-                  const patch: Record<string, Partial<DimensionConfig>> = {};
-                  selectedDimIds.slice(1).forEach((id) => {
-                    patch[id] = {
-                      fontPt: ref.fontPt,
-                      lineW: ref.lineW,
-                      arrowSize: ref.arrowSize,
-                      gap: ref.gap,
-                      arrowsOutside: ref.arrowsOutside,
-                    };
-                  });
-                  setCustomDimensions(patch);
-                }}
-              >
-                Match styling to first selected
-              </Button>
+                  >
+                    Reset Selected
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 text-[11px] font-semibold"
+                    onClick={() => setSelectedDimIds([])}
+                  >
+                    Done Editing
+                  </Button>
+                </div>
+              </>
             )}
-
-            <Button
-              variant="outline"
-              size="sm"
-              full
-              onClick={() => {
-                const sourceId = selectedDimIds[0];
-                const ref = customDimensions[sourceId] || getDefaultDimensionConfigs()[sourceId];
-                const fontPtVal = ref.fontPt ?? fontPt;
-                const lineWVal = ref.lineW ?? lineW;
-                const arrowSizeVal = ref.arrowSize ?? arrowSize;
-
-                const patch: Record<string, Partial<DimensionConfig>> = {};
-                Object.keys(getDefaultDimensionConfigs()).forEach((id) => {
-                  patch[id] = {
-                    fontPt: fontPtVal,
-                    lineW: lineWVal,
-                    arrowSize: arrowSizeVal,
-                  };
-                });
-                setCustomDimensions(patch);
-                
-                // Sync the main layout controls
-                setFontPt(fontPtVal);
-                setLineW(lineWVal);
-                setArrowSize(arrowSizeVal);
-              }}
-            >
-              Apply styling to all dimensions
-            </Button>
-
-            <div className="flex gap-2 pt-1">
-              <Button
-                variant="outline"
-                size="sm"
-                className="flex-1 text-[11px] font-semibold"
-                onClick={() => {
-                  const patch: Record<string, Partial<DimensionConfig>> = {};
-                  const defaults = getDefaultDimensionConfigs();
-                  selectedDimIds.forEach((id) => {
-                    patch[id] = defaults[id];
-                  });
-                  setCustomDimensions(patch);
-                }}
-              >
-                Reset Selected
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="flex-1 text-[11px] font-semibold"
-                onClick={() => {
-                  setSelectedDimIds([]);
-                }}
-              >
-                Done Editing
-              </Button>
-            </div>
-          </div>
-        </Section>
-      ) : (
-        <Section title="Annotation style">
-          <Slider
-            label="Dimension thickness"
-            value={lineW} min={0.5} max={3.5} step={0.1} digits={1}
-            onChange={setLineW}
-          />
-          <Slider
-            label="Text size, pt"
-            value={fontPt} min={8} max={18} step={0.5} digits={1}
-            onChange={setFontPt}
-          />
-          <Slider
-            label="Arrowhead size"
-            value={arrowSize} min={0.5} max={2.5} step={0.1} digits={1}
-            onChange={setArrowSize}
-          />
-          {(type === "front" || type === "combined") && (
-            <Slider
-              label="Diameter annotation layer"
-              value={Math.min(diameterLayer, params.layer_count)}
-              min={1}
-              max={params.layer_count}
-              step={1}
-              digits={0}
-              onChange={setDiameterLayer}
-            />
-          )}
-          <div className="pt-2">
-            <Button
-              variant="outline"
-              size="sm"
-              full
-              className="text-[11px] font-semibold"
-              onClick={() => {
-                let ids: string[] = [];
-                if (type === "top" || type === "combined") {
-                  ids.push("dim_L", "dim_W", "dim_hp");
-                }
-                if (type === "front" || type === "combined") {
-                  ids.push("dim_H", "dim_hl", "dim_d");
-                }
-                if (type === "assembly") {
-                  ids.push("ptr_core", "ptr_border", "ptr_trimmed", "ptr_electrode");
-                }
-                setSelectedDimIds(ids);
-              }}
-            >
-              Select All Dimensions
-            </Button>
           </div>
         </Section>
       )}
@@ -1566,140 +1732,6 @@ export function FiguresTab() {
                 />
               </>
             )}
-          </div>
-        </Section>
-      )}
-
-      {type === "assembly" && (
-        <Section title="Assembly Pointers & Labels">
-          <div className="flex flex-col gap-3">
-            <div className="border-b border-border/40 pb-2.5">
-              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-2">
-                General Style
-              </span>
-              <div className="flex flex-col gap-2">
-                <Slider
-                  label="Pointer line thickness"
-                  value={pointerLineW} min={0.2} max={2.0} step={0.05} digits={2}
-                  onChange={setPointerLineW}
-                />
-                <Slider
-                  label="Target dot radius"
-                  value={pointerDotR} min={0.5} max={4.0} step={0.1} digits={1}
-                  onChange={setPointerDotR}
-                />
-              </div>
-            </div>
-
-            <div className="border-b border-border/40 pb-2.5">
-              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-2">
-                Panel A (Exploded View)
-              </span>
-              <div className="flex flex-col gap-2.5">
-                <div>
-                  <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
-                    Core Scaffold Label
-                  </label>
-                  <input
-                    type="text"
-                    value={customDimensions["ptr_core"]?.labelText ?? getDefaultDimensionConfigs()["ptr_core"].labelText}
-                    onChange={(e) => setCustomDimensions({ ptr_core: { labelText: e.target.value } })}
-                    className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <Slider
-                    label="Core Offset X"
-                    value={customDimensions["ptr_core"]?.ptrX ?? getDefaultDimensionConfigs()["ptr_core"].ptrX} min={-100} max={100} step={1} digits={0}
-                    onChange={(v) => setCustomDimensions({ ptr_core: { ptrX: v } })}
-                  />
-                  <Slider
-                    label="Core Offset Y"
-                    value={customDimensions["ptr_core"]?.ptrY ?? getDefaultDimensionConfigs()["ptr_core"].ptrY} min={-100} max={100} step={1} digits={0}
-                    onChange={(v) => setCustomDimensions({ ptr_core: { ptrY: v } })}
-                  />
-                </div>
-
-                <div className="mt-1">
-                  <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
-                    Sacrificial Border Label
-                  </label>
-                  <input
-                    type="text"
-                    value={customDimensions["ptr_border"]?.labelText ?? getDefaultDimensionConfigs()["ptr_border"].labelText}
-                    onChange={(e) => setCustomDimensions({ ptr_border: { labelText: e.target.value } })}
-                    className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <Slider
-                    label="Border Offset X"
-                    value={customDimensions["ptr_border"]?.ptrX ?? getDefaultDimensionConfigs()["ptr_border"].ptrX} min={0} max={100} step={1} digits={0}
-                    onChange={(v) => setCustomDimensions({ ptr_border: { ptrX: v } })}
-                  />
-                  <Slider
-                    label="Border Offset Y"
-                    value={customDimensions["ptr_border"]?.ptrY ?? getDefaultDimensionConfigs()["ptr_border"].ptrY} min={-100} max={100} step={1} digits={0}
-                    onChange={(v) => setCustomDimensions({ ptr_border: { ptrY: v } })}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider block mb-2">
-                Panel C (Final Stack)
-              </span>
-              <div className="flex flex-col gap-2.5">
-                <div>
-                  <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
-                    Trimmed Scaffold Label
-                  </label>
-                  <input
-                    type="text"
-                    value={customDimensions["ptr_trimmed"]?.labelText ?? getDefaultDimensionConfigs()["ptr_trimmed"].labelText}
-                    onChange={(e) => setCustomDimensions({ ptr_trimmed: { labelText: e.target.value } })}
-                    className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <Slider
-                    label="Trimmed Offset X"
-                    value={customDimensions["ptr_trimmed"]?.ptrX ?? getDefaultDimensionConfigs()["ptr_trimmed"].ptrX} min={-100} max={100} step={1} digits={0}
-                    onChange={(v) => setCustomDimensions({ ptr_trimmed: { ptrX: v } })}
-                  />
-                  <Slider
-                    label="Trimmed Offset Y"
-                    value={customDimensions["ptr_trimmed"]?.ptrY ?? getDefaultDimensionConfigs()["ptr_trimmed"].ptrY} min={-100} max={100} step={1} digits={0}
-                    onChange={(v) => setCustomDimensions({ ptr_trimmed: { ptrY: v } })}
-                  />
-                </div>
-
-                <div className="mt-1">
-                  <label className="text-[10px] font-medium text-muted-foreground mb-1 block">
-                    Silver Electrode Label
-                  </label>
-                  <input
-                    type="text"
-                    value={customDimensions["ptr_electrode"]?.labelText ?? getDefaultDimensionConfigs()["ptr_electrode"].labelText}
-                    onChange={(e) => setCustomDimensions({ ptr_electrode: { labelText: e.target.value } })}
-                    className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <Slider
-                    label="Electrode Offset X"
-                    value={customDimensions["ptr_electrode"]?.ptrX ?? getDefaultDimensionConfigs()["ptr_electrode"].ptrX} min={0} max={100} step={1} digits={0}
-                    onChange={(v) => setCustomDimensions({ ptr_electrode: { ptrX: v } })}
-                  />
-                  <Slider
-                    label="Electrode Offset Y"
-                    value={customDimensions["ptr_electrode"]?.ptrY ?? getDefaultDimensionConfigs()["ptr_electrode"].ptrY} min={-100} max={100} step={1} digits={0}
-                    onChange={(v) => setCustomDimensions({ ptr_electrode: { ptrY: v } })}
-                  />
-                </div>
-              </div>
-            </div>
           </div>
         </Section>
       )}
