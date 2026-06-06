@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
-import { FileText, Loader2, Move3d } from "lucide-react";
+import { FileText, Loader2, Move3d, Compass, RotateCcw } from "lucide-react";
 import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
 import { SimBar } from "@/components/SimBar";
@@ -61,9 +61,12 @@ export function Viewport() {
   const cubeRef    = useRef<HTMLDivElement | null>(null);
   const axisRefs   = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
   const lineRefs   = useRef<Array<SVGLineElement | null>>(Array(6).fill(null));
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const tooltipTextRef = useRef<HTMLSpanElement>(null);
 
   // ── Local state: mesh build progress (two transitions per build, no RAF cost)
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
+  const [showGizmo, setShowGizmo] = useState(true);
 
   const tab        = useApp((s) => s.tab);
   const parsed     = useApp((s) => s.parsed);
@@ -77,6 +80,8 @@ export function Viewport() {
   const material   = useApp((s) => s.material);
   const render     = useApp((s) => s.render);
   const transform  = useApp((s) => s.transform);
+  const setTr      = useApp((s) => s.setTransform);
+  const resetTr    = useApp((s) => s.resetTransform);
   const showGrid   = useApp((s) => s.showGrid);
   const substrate  = useApp((s) => s.substrate);
   const theme      = useApp((s) => s.theme);
@@ -134,6 +139,25 @@ export function Viewport() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Set tooltip refs on mount/update
+  useEffect(() => {
+    localScene.current?.setTooltipRefs(tooltipRef.current, tooltipTextRef.current);
+  });
+
+  // Toggle gizmo visibility based on state
+  useEffect(() => {
+    localScene.current?.setGizmoVisible(showGizmo);
+  }, [showGizmo]);
+
+  // Bind the drag-rotation callback
+  useEffect(() => {
+    if (localScene.current) {
+      localScene.current.onTransformChange = (newTr) => {
+        setTr(newTr);
+      };
+    }
+  }, [setTr]);
 
   // ── Push deltas into the scene (no re-render cost) ────────────────────────
   useEffect(() => {
@@ -483,6 +507,9 @@ export function Viewport() {
     setSim({ progress: p, playing: false });
   }, [getDistanceToTime, setSim]);
 
+  const modelLoaded = parsed !== null;
+  const showTransformPanel = modelLoaded && tab !== "figures" && !sim.mode;
+
   return (
     <div className="absolute inset-0 bg-background overflow-hidden">
 
@@ -583,6 +610,160 @@ export function Viewport() {
           onSeek={seekToProgress}
         />
       )}
+
+      {/* ── Projected Tooltip during drag-rotation ─────────────────────────── */}
+      <div
+        ref={tooltipRef}
+        className="absolute z-30 pointer-events-none rounded-lg glass border border-white/10 dark:border-white/5 px-2 py-1 shadow-xl text-[11px] font-semibold text-foreground bg-background/45 backdrop-blur transition-opacity duration-150 flex items-center justify-center"
+        style={{
+          opacity: 0,
+          transform: "translate(-50%, -50%)",
+        }}
+      >
+        <span ref={tooltipTextRef} className="text-[11px]">Z: +45°</span>
+      </div>
+
+      {/* ── Floating Transform Panel ───────────────────────────────────────── */}
+      <AnimatePresence>
+        {showTransformPanel && (
+          <motion.div
+            initial={{ opacity: 0, y: 15 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 10 }}
+            transition={{ duration: 0.18 }}
+            className="absolute bottom-6 left-0 right-0 flex justify-center pointer-events-none z-10"
+            style={{ paddingLeft: PANEL_W }}
+          >
+            <div className="flex items-center gap-4 px-4 py-2 rounded-2xl glass shadow-2xl pointer-events-auto border border-white/10 dark:border-white/5 backdrop-blur-md bg-background/25">
+              
+              {/* Reset */}
+              <button
+                type="button"
+                onClick={resetTr}
+                title="Reset Transform"
+                className="p-1.5 rounded-lg hover:bg-accent/40 text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1.5 text-[11px] font-medium"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset</span>
+              </button>
+
+              <div className="w-[1px] h-5 bg-border/60" />
+
+              {/* Show Gizmo Toggle */}
+              <button
+                type="button"
+                onClick={() => setShowGizmo(!showGizmo)}
+                title={showGizmo ? "Hide rotation rings" : "Show rotation rings"}
+                className={cn(
+                  "p-1.5 rounded-lg transition-colors flex items-center gap-1.5 text-[11px] font-medium",
+                  showGizmo
+                    ? "bg-primary/15 text-primary hover:bg-primary/20"
+                    : "text-muted-foreground hover:text-foreground hover:bg-accent/40"
+                )}
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>Gizmo</span>
+              </button>
+
+              <div className="w-[1px] h-5 bg-border/60" />
+
+              {/* Place on Bed Checkbox */}
+              <label className="flex items-center gap-2 cursor-pointer select-none text-[11px] font-medium text-muted-foreground hover:text-foreground">
+                <input
+                  type="checkbox"
+                  checked={transform.place_on_bed}
+                  onChange={(e) => setTr({ place_on_bed: e.target.checked })}
+                  className="rounded border-border/80 text-primary focus:ring-primary/20 bg-background/40 w-3.5 h-3.5"
+                />
+                <span>Drop Z</span>
+              </label>
+
+              <div className="w-[1px] h-5 bg-border/60" />
+
+              {/* XY Placement Buttons */}
+              <div className="flex items-center gap-1">
+                {(["corner", "center", "keep"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setTr({ xy: mode })}
+                    className={cn(
+                      "px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors border capitalize",
+                      transform.xy === mode
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-card/30 border-border/50 text-muted-foreground hover:text-foreground hover:bg-accent/40"
+                    )}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+
+              <div className="w-[1px] h-5 bg-border/60" />
+
+              {/* Angle sliders/numeric inputs */}
+              <div className="flex items-center gap-3">
+                {(["rx", "ry", "rz"] as const).map((axis) => {
+                  const label = axis === "rx" ? "X" : axis === "ry" ? "Y" : "Z";
+                  const val = transform[axis];
+                  
+                  // Increment / decrement handlers
+                  const handleIncrement = () => {
+                    let next = val + 5;
+                    if (next > 180) next -= 360;
+                    setTr({ [axis]: next });
+                  };
+                  const handleDecrement = () => {
+                    let next = val - 5;
+                    if (next < -180) next += 360;
+                    setTr({ [axis]: next });
+                  };
+                  
+                  return (
+                    <div key={axis} className="flex items-center gap-1">
+                      <span className="text-[11px] font-bold text-muted-foreground">{label}</span>
+                      <div className="flex items-center rounded-lg border border-border/80 bg-background/40 px-1 py-0.5 h-7">
+                        <button
+                          type="button"
+                          onClick={handleDecrement}
+                          className="text-[10px] text-muted-foreground hover:text-foreground px-1 h-full flex items-center justify-center font-bold"
+                        >
+                          −
+                        </button>
+                        <input
+                          type="number"
+                          value={val}
+                          min={-180}
+                          max={180}
+                          onChange={(e) => {
+                            const parsedVal = parseInt(e.target.value, 10);
+                            if (!isNaN(parsedVal)) {
+                              let clamped = parsedVal;
+                              if (clamped > 180) clamped = 180;
+                              if (clamped < -180) clamped = -180;
+                              setTr({ [axis]: clamped });
+                            }
+                          }}
+                          className="w-8 text-[11px] font-semibold text-center bg-transparent border-0 focus:ring-0 p-0 h-full text-foreground [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        />
+                        <span className="text-[10px] text-muted-foreground select-none pr-1">°</span>
+                        <button
+                          type="button"
+                          onClick={handleIncrement}
+                          className="text-[10px] text-muted-foreground hover:text-foreground px-1 h-full flex items-center justify-center font-bold"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
