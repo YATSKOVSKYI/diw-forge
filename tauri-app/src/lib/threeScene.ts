@@ -355,7 +355,7 @@ export class ThreeScene {
     this.transformControls = new TransformControls(this.camera, canvas);
     this.transformControls.setMode('rotate');
     this.transformControls.size = 0.8;
-    this.scene.add(this.transformControls as any);
+    this.scene.add(this.transformControls.getHelper());
 
     this.transformControls.addEventListener('change', () => {
       if (this.isDraggingGizmo) {
@@ -2357,7 +2357,7 @@ export class ThreeScene {
     this.resizeObs?.disconnect();
     this.controls?.dispose();
     if (this.transformControls) {
-      this.scene.remove(this.transformControls as any);
+      this.scene.remove(this.transformControls.getHelper());
       this.transformControls.dispose();
       this.transformControls = undefined;
     }
