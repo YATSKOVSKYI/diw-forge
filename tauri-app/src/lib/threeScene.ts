@@ -16,6 +16,7 @@
 
 import * as THREE from "three";
 import { OrbitControls }       from "three/examples/jsm/controls/OrbitControls.js";
+import { TransformControls }   from "three/examples/jsm/controls/TransformControls.js";
 import { RoomEnvironment }     from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RGBELoader }          from "three/examples/jsm/loaders/RGBELoader.js";
 import { RoundedBoxGeometry }  from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
@@ -58,6 +59,13 @@ export class ThreeScene {
   /** Half the visible world height (world units) — drives the ortho frustum. */
   private orthoHalfH = 90;
   private controls?: OrbitControls;
+  private transformControls?: TransformControls;
+  private transformPivot: THREE.Object3D = new THREE.Object3D();
+  private isDraggingGizmo = false;
+  private showGizmo = true;
+  private tooltipEl: HTMLElement | null = null;
+  private tooltipTextEl: HTMLElement | null = null;
+  public onTransformChange?: (t: Partial<TransformState>) => void;
 
   private modelGroup: THREE.Group;
   private mesh:     THREE.Mesh | null = null;
@@ -340,6 +348,45 @@ export class ThreeScene {
       RIGHT:  THREE.MOUSE.PAN,
     };
 
+    // Setup transform controls
+    this.transformPivot.rotation.order = 'ZYX';
+    this.scene.add(this.transformPivot);
+
+    this.transformControls = new TransformControls(this.camera, canvas);
+    this.transformControls.setMode('rotate');
+    this.transformControls.size = 0.8;
+    this.scene.add(this.transformControls as any);
+
+    this.transformControls.addEventListener('change', () => {
+      if (this.isDraggingGizmo) {
+        let rx = Math.round(THREE.MathUtils.radToDeg(this.transformPivot.rotation.x));
+        let ry = Math.round(THREE.MathUtils.radToDeg(this.transformPivot.rotation.y));
+        let rz = Math.round(THREE.MathUtils.radToDeg(this.transformPivot.rotation.z));
+        
+        const wrap = (val: number) => {
+          while (val > 180) val -= 360;
+          while (val < -180) val += 360;
+          return val;
+        };
+        rx = wrap(rx);
+        ry = wrap(ry);
+        rz = wrap(rz);
+
+        if (this.onTransformChange) {
+          this.onTransformChange({ rx, ry, rz });
+        }
+      }
+    });
+
+    this.transformControls.addEventListener('dragging-changed', (event: any) => {
+      this.isDraggingGizmo = event.value;
+      if (this.controls) {
+        this.controls.enabled = !event.value;
+      }
+    });
+
+    this.updateGizmoVisibility();
+
     this.resizeObs = new ResizeObserver(() => this.resize());
     this.resizeObs.observe(canvas.parentElement ?? canvas);
     this.resize();
@@ -353,6 +400,7 @@ export class ThreeScene {
       this.renderer.render(this.scene, this.camera);
       this.updateGizmoAxesDom();
       this.updateViewCube();
+      this.updateTransformTooltip();
       this.updateStats(now);
       this.rafId = requestAnimationFrame(this.loopFn!);
     };
@@ -399,6 +447,7 @@ export class ThreeScene {
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
     }
+    this.updateGizmoVisibility();
   }
 
   private updateStats(now: number) {
@@ -520,6 +569,11 @@ export class ThreeScene {
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
     }
+    if (this.lastBounds) {
+      const center = new THREE.Vector3().addVectors(this.lastBounds.min, this.lastBounds.max).multiplyScalar(0.5);
+      this.transformPivot.position.copy(center);
+    }
+    this.updateGizmoVisibility();
   }
 
   setMaterial(m: MaterialState) {
@@ -559,6 +613,21 @@ export class ThreeScene {
     this.applyModelTransform();
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
+    }
+    if (!this.isDraggingGizmo && this.transformPivot) {
+      if (this.lastBounds) {
+        const center = new THREE.Vector3().addVectors(this.lastBounds.min, this.lastBounds.max).multiplyScalar(0.5);
+        this.transformPivot.position.copy(center);
+      } else {
+        this.transformPivot.position.set(0, 0, 0);
+      }
+      this.transformPivot.rotation.set(
+        THREE.MathUtils.degToRad(t.rx),
+        THREE.MathUtils.degToRad(t.ry),
+        THREE.MathUtils.degToRad(t.rz),
+        'ZYX'
+      );
+      this.transformPivot.updateMatrixWorld(true);
     }
   }
 
@@ -2190,11 +2259,90 @@ export class ThreeScene {
     return "model";
   }
 
+  setGizmoVisible(visible: boolean) {
+    this.showGizmo = visible;
+    this.updateGizmoVisibility();
+  }
+
+  private updateGizmoVisibility() {
+    if (!this.transformControls) return;
+    const visible = this.showGizmo &&
+                    this.mesh !== null &&
+                    this.currentTab !== "figures" &&
+                    !this.simAllPositions;
+    
+    (this.transformControls as any).visible = visible;
+    if (visible) {
+      (this.transformControls as any).attach(this.transformPivot);
+    } else {
+      (this.transformControls as any).detach();
+    }
+  }
+
+  setTooltipRefs(el: HTMLElement | null, textEl: HTMLElement | null) {
+    this.tooltipEl = el;
+    this.tooltipTextEl = textEl;
+  }
+
+  private updateTransformTooltip() {
+    if (!this.tooltipEl) return;
+    
+    if (this.isDraggingGizmo && this.transformControls && this.transformControls.axis) {
+      const worldPos = new THREE.Vector3();
+      if (this.lastBounds) {
+        worldPos.addVectors(this.lastBounds.min, this.lastBounds.max).multiplyScalar(0.5);
+      } else {
+        worldPos.set(0, 0, 0);
+      }
+      
+      worldPos.project(this.camera);
+      
+      if (this.canvas) {
+        const w = this.canvas.clientWidth;
+        const h = this.canvas.clientHeight;
+        const x = (worldPos.x * 0.5 + 0.5) * w;
+        const y = (-worldPos.y * 0.5 + 0.5) * h;
+        
+        this.tooltipEl.style.left = `${x}px`;
+        this.tooltipEl.style.top = `${y - 45}px`;
+        this.tooltipEl.style.opacity = "1";
+      }
+      
+      const activeAxis = this.transformControls.axis; // "X", "Y", or "Z"
+      const axisKey = activeAxis.toLowerCase();
+      let angleRad = 0;
+      if (axisKey === 'x') angleRad = this.transformPivot.rotation.x;
+      else if (axisKey === 'y') angleRad = this.transformPivot.rotation.y;
+      else if (axisKey === 'z') angleRad = this.transformPivot.rotation.z;
+      
+      let degVal = Math.round(THREE.MathUtils.radToDeg(angleRad));
+      const wrap = (val: number) => {
+        while (val > 180) val -= 360;
+        while (val < -180) val += 360;
+        return val;
+      };
+      degVal = wrap(degVal);
+      const signStr = degVal >= 0 ? "+" : "";
+      
+      if (this.tooltipTextEl) {
+        this.tooltipTextEl.textContent = `${activeAxis.toUpperCase()}: ${signStr}${degVal}°`;
+      }
+    } else {
+      this.tooltipEl.style.opacity = "0";
+    }
+  }
+
   dispose() {
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.resizeObs?.disconnect();
     this.controls?.dispose();
+    if (this.transformControls) {
+      this.scene.remove(this.transformControls as any);
+      this.transformControls.dispose();
+      this.transformControls = undefined;
+    }
+    this.scene.remove(this.transformPivot);
     this.gizmoRefs = [];
     this.viewCubeEl = null;
     this.cubeAxisEls = [];
@@ -3449,6 +3597,7 @@ export class ThreeScene {
     this.simNozzleGroup.visible = false;
     this.modelGroup.add(this.simNozzleGroup); // Add to modelGroup so it inherits scale, rotation, translation
 
+    this.updateGizmoVisibility();
     return totalDist;
   }
 
@@ -3630,5 +3779,6 @@ export class ThreeScene {
     // proper bounds as soon as the tube mesh is rebuilt after sim exit.
     this.lastBounds = null;
     this.updateGroundAndShadowCamera();
+    this.updateGizmoVisibility();
   }
 }

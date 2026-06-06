@@ -5,7 +5,6 @@ import { FileTab }     from "@/components/tabs/FileTab";
 import { LookTab }     from "@/components/tabs/LookTab";
 import { MaterialTab } from "@/components/tabs/MaterialTab";
 import { SubstrateTab }from "@/components/tabs/SubstrateTab";
-import { ModelTab }    from "@/components/tabs/ModelTab";
 import { LayersTab }   from "@/components/tabs/LayersTab";
 import { ExportTab }   from "@/components/tabs/ExportTab";
 import { ScaffoldTab } from "@/components/tabs/ScaffoldTab";
@@ -22,7 +21,6 @@ const TITLES: Record<Tab, { title: string; sub: string }> = {
   figures:   { title: "Figures",   sub: "Dimensioned views · vector SVG export" },
   material:  { title: "Material",  sub: "Presets · fine-tune · save" },
   render:    { title: "Render",    sub: "Environment · shadows · tube mesh · display" },
-  model:     { title: "Model",     sub: "Transform · orient · place" },
   layers:    { title: "Layers",    sub: "Range and section filters" },
   export:    { title: "Export",    sub: "Triangle mesh · CAD B-Rep · G-code" },
   scaffold:  { title: "Scaffold",  sub: "Parametric U-shape lattice" },
@@ -108,7 +106,6 @@ function TabContent({ tab }: { tab: Tab }) {
     case "file":      return <FileTab />;
     case "material":  return <MaterialTab />;
     case "render":    return <LookTab />;
-    case "model":     return <ModelTab />;
     case "layers":    return <LayersTab />;
     case "export":    return <ExportTab />;
     case "scaffold":  return <ScaffoldTab />;
