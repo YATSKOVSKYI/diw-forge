@@ -1,7 +1,7 @@
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   FileText, Palette, Settings, Layers3, Upload,
-  Wrench, GlassWater, PlayCircle, Sun, Moon, Cpu, Table2, Images,
+  Wrench, GlassWater, PlayCircle, Cpu, Table2, Images,
 } from "lucide-react";
 import { type Tab } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -18,7 +18,6 @@ const TABS: TabDef[] = [
   { key: "file",      label: "File",      Icon: FileText,    tip: "Open file · stats" },
   { key: "project",   label: "Project",   Icon: Table2,      tip: "All structures · parameter tables · copy" },
   { key: "material",  label: "Material",  Icon: Palette,     tip: "Material editor · presets" },
-  { key: "settings",  label: "Settings",  Icon: Settings,    tip: "Global settings · Theme · Precision · Render" },
   { key: "layers",    label: "Layers",    Icon: Layers3,     tip: "Range · section filters" },
   { key: "export",    label: "Export",    Icon: Upload,      tip: "STL · OBJ · STEP · B-Rep" },
   { key: "scaffold",  label: "Build",     Icon: Wrench,      tip: "Scaffold generator" },
@@ -31,8 +30,6 @@ const TABS: TabDef[] = [
 export function ActivityBar() {
   const active      = useApp((s) => s.tab);
   const setTab      = useApp((s) => s.setTab);
-  const theme       = useApp((s) => s.theme);
-  const toggleTheme = useApp((s) => s.toggleTheme);
 
   return (
     <div className="w-[60px] h-full flex flex-col items-stretch py-1.5 gap-0.5 glass-panel">
@@ -47,33 +44,29 @@ export function ActivityBar() {
 
       <div className="flex-1" />
 
-      {/* Theme toggle */}
+      {/* Settings button */}
       <button
         type="button"
-        onClick={toggleTheme}
-        title={theme === "dark" ? "Light theme" : "Dark theme"}
+        onClick={() => setTab("settings")}
+        title="Global Settings"
         className={cn(
           "relative h-11 mx-1 flex flex-col items-center justify-center gap-0.5",
-          "text-muted-foreground hover:text-foreground",
+          active === "settings"
+            ? "text-primary bg-primary/8"
+            : "text-muted-foreground hover:text-foreground",
           "rounded-lg hover:bg-accent/40 transition-colors",
         )}
       >
-        <AnimatePresence mode="wait" initial={false}>
+        {active === "settings" && (
           <motion.span
-            key={theme}
-            initial={{ rotate: -90, opacity: 0 }}
-            animate={{ rotate: 0,   opacity: 1 }}
-            exit   ={{ rotate: 90,  opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="block"
-          >
-            {theme === "dark"
-              ? <Sun  className="w-[16px] h-[16px]" />
-              : <Moon className="w-[16px] h-[16px]" />}
-          </motion.span>
-        </AnimatePresence>
+            layoutId="active-rail"
+            className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-primary"
+            transition={{ type: "spring", stiffness: 380, damping: 32 }}
+          />
+        )}
+        <Settings className="w-[17px] h-[17px]" />
         <span className="text-[8px] font-medium tracking-wide">
-          {theme === "dark" ? "Light" : "Dark"}
+          Settings
         </span>
       </button>
     </div>
