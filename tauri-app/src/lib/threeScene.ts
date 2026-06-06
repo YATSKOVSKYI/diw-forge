@@ -356,6 +356,7 @@ export class ThreeScene {
     this.transformControls.setMode('rotate');
     this.transformControls.size = 0.8;
     this.scene.add(this.transformControls.getHelper());
+    this.customizeGizmoAppearance();
 
     this.transformControls.addEventListener('change', () => {
       if (this.isDraggingGizmo) {
@@ -2296,6 +2297,40 @@ export class ThreeScene {
     computedSize = THREE.MathUtils.clamp(computedSize, 0.6, 2.5);
 
     this.transformControls.size = computedSize;
+  }
+
+  private customizeGizmoAppearance() {
+    if (!this.transformControls) return;
+
+    const helper = this.transformControls.getHelper();
+    helper.traverse((child: any) => {
+      // Hide the screen-space outer rotation ring ("E"), the tracking sphere ("XYZ"),
+      // and any special start markers.
+      if (child.name === 'E' || child.name === 'XYZ' || child.name === 'START') {
+        child.visible = false;
+        if (child.layers) child.layers.disable(0);
+      }
+
+      // Customize visual elements of the X, Y, Z rings
+      if (child.isMesh || child.isLine || child.isLineSegments || child.isPoints) {
+        if (child.material) {
+          child.material = child.material.clone();
+          child.material.transparent = true;
+          child.material.opacity = 0.55;
+          child.material.depthTest = true;
+          child.material.depthWrite = false;
+
+          // Apply modern sleek colors
+          if (child.name === 'X') {
+            child.material.color.set('#ff4757'); // sleek coral red
+          } else if (child.name === 'Y') {
+            child.material.color.set('#2ed573'); // sleek emerald green
+          } else if (child.name === 'Z') {
+            child.material.color.set('#1e90ff'); // sleek electric blue
+          }
+        }
+      }
+    });
   }
 
   setTooltipRefs(el: HTMLElement | null, textEl: HTMLElement | null) {
