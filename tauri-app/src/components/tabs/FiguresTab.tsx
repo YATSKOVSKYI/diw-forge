@@ -227,6 +227,7 @@ export function FiguresTab() {
   const params = useApp((s) => s.scaffold);
   const material = useApp((s) => s.material);
   const parsed = useApp((s) => s.parsed);
+  const transform = useApp((s) => s.transform);
   const structures = useApp((s) => s.structures);
   const activeId = useApp((s) => s.activeId);
   const setFigure = useApp((s) => s.setFigure);
@@ -322,6 +323,7 @@ export function FiguresTab() {
       opts,
       params,
       material,
+      transform,
       parsed: parsed ? {
         layer_count: parsed.layer_count,
         bounds_min: parsed.bounds_min,
@@ -417,7 +419,7 @@ export function FiguresTab() {
     axisConfigs, customTitle, titlePt, labelPt, labelOffsetX, labelOffsetY,
     diameterLayer, cutBaseColorMode, cutStripeColorMode, hatchSpacing, hatchThickness,
     pointerLineW, pointerDotR,
-    params, material, parsed,
+    params, material, parsed, transform,
     customDimensions, selectedDimIds
   ]);
 
