@@ -398,10 +398,10 @@ export class ThreeScene {
       this.advanceSnapAnim();
       this.controls?.update();
       this.updateClipPlanes();
+      this.updateGizmoSize();
       this.renderer.render(this.scene, this.camera);
       this.updateGizmoAxesDom();
       this.updateViewCube();
-      this.updateGizmoSize();
       this.updateTransformTooltip();
       this.updateStats(now);
       this.rafId = requestAnimationFrame(this.loopFn!);
@@ -2282,51 +2282,106 @@ export class ThreeScene {
   }
 
   private updateGizmoSize() {
-    if (!this.transformControls || !this.lastBounds || !this.canvas) return;
+    if (!this.transformControls || !this.lastBounds) return;
 
     const size = new THREE.Vector3().subVectors(this.lastBounds.max, this.lastBounds.min);
     const radius = size.length() * 0.5;
 
-    const viewportHeightWorld = (2 * this.orthoHalfH) / this.camera.zoom;
-    const pixelsPerWorldUnit = this.canvas.clientHeight / viewportHeightWorld;
+    // Desired world-space size of the gizmo (always 1.35x bounding radius)
+    const desiredGizmoRadiusWorld = radius * 1.35;
 
-    const desiredGizmoRadiusWorld = radius * 1.25;
-    const desiredGizmoRadiusPixels = desiredGizmoRadiusWorld * pixelsPerWorldUnit;
-
-    let computedSize = desiredGizmoRadiusPixels / 80.0;
-    computedSize = THREE.MathUtils.clamp(computedSize, 0.6, 2.5);
-
-    this.transformControls.size = computedSize;
+    // We want the scale of the handles to be exactly desiredGizmoRadiusWorld.
+    // In TransformControls.js:
+    //   scale = factor * size / 4
+    // For OrthographicCamera:
+    //   factor = (camera.top - camera.bottom) / camera.zoom
+    // So we solve:
+    //   desiredGizmoRadiusWorld = (camera.top - camera.bottom) / camera.zoom * size / 4
+    //   size = desiredGizmoRadiusWorld * 4 * camera.zoom / (camera.top - camera.bottom)
+    const frustumHeight = this.camera.top - this.camera.bottom;
+    if (frustumHeight > 0) {
+      const computedSize = (desiredGizmoRadiusWorld * 4 * this.camera.zoom) / frustumHeight;
+      this.transformControls.size = computedSize;
+    }
   }
 
   private customizeGizmoAppearance() {
     if (!this.transformControls) return;
 
     const helper = this.transformControls.getHelper();
+    // Get the picker groups so we can distinguish picker meshes from visible gizmos
+    const pickerGroups = (helper as any).picker ? Object.values((helper as any).picker) : [];
+
     helper.traverse((child: any) => {
       // Hide the screen-space outer rotation ring ("E"), the tracking sphere ("XYZ"),
       // and any special start markers.
       if (child.name === 'E' || child.name === 'XYZ' || child.name === 'START') {
         child.visible = false;
         if (child.layers) child.layers.disable(0);
+        return;
       }
 
-      // Customize visual elements of the X, Y, Z rings
-      if (child.isMesh || child.isLine || child.isLineSegments || child.isPoints) {
+      // Check if this child belongs to a picker group
+      let isPicker = false;
+      let parent = child.parent;
+      while (parent) {
+        if (pickerGroups.includes(parent)) {
+          isPicker = true;
+          break;
+        }
+        parent = parent.parent;
+      }
+
+      if (child.isMesh) {
+        if (isPicker) {
+          // Picker meshes are for picking/interaction. Make them invisible to the user
+          // but keep them clickable by disabling colorWrite.
+          if (child.material) {
+            child.material = child.material.clone();
+            child.material.colorWrite = false;
+            child.material.depthWrite = false;
+          }
+        } else {
+          // Visible gizmo meshes: style them as premium, semi-transparent colored rings.
+          // Replace geometry with a smooth, slightly thicker, full torus for premium CAD look.
+          if (child.geometry) {
+            child.geometry = new THREE.TorusGeometry(0.5, 0.012, 16, 100);
+          }
+
+          if (child.material) {
+            child.material = new THREE.MeshBasicMaterial({
+              transparent: true,
+              opacity: 0.65,
+              depthTest: true,
+              depthWrite: false,
+            });
+
+            // Apply modern sleek colors
+            if (child.name === 'X') {
+              child.material.color.set('#ff4757'); // sleek coral red
+            } else if (child.name === 'Y') {
+              child.material.color.set('#2ed573'); // sleek emerald green
+            } else if (child.name === 'Z') {
+              child.material.color.set('#1e90ff'); // sleek electric blue
+            }
+          }
+        }
+      } else if (child.isLine || child.isLineSegments) {
+        // These are the vector lines for axes during dragging
         if (child.material) {
           child.material = child.material.clone();
           child.material.transparent = true;
-          child.material.opacity = 0.55;
+          child.material.opacity = 0.40; // Clean and subtle helper lines
           child.material.depthTest = true;
           child.material.depthWrite = false;
 
           // Apply modern sleek colors
           if (child.name === 'X') {
-            child.material.color.set('#ff4757'); // sleek coral red
+            child.material.color.set('#ff4757');
           } else if (child.name === 'Y') {
-            child.material.color.set('#2ed573'); // sleek emerald green
+            child.material.color.set('#2ed573');
           } else if (child.name === 'Z') {
-            child.material.color.set('#1e90ff'); // sleek electric blue
+            child.material.color.set('#1e90ff');
           }
         }
       }
