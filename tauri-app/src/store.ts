@@ -59,6 +59,10 @@ interface AppState {
   setTheme:  (t: Theme) => void;
   toggleTheme: () => void;
 
+  // Precision
+  precision: number;
+  setPrecision: (v: number) => void;
+
   // File
   fileName: string | null;
   parsed:   ParseResult | null;
@@ -163,25 +167,64 @@ interface AppState {
   bumpCustomTexVersion:  () => void;
 }
 
-// Read initial theme from <html class> so SSR / pre-paint matches
-const initialTheme: Theme =
-  document.documentElement.classList.contains("dark") ? "dark" : "light";
+// Load persisted settings
+const savedTheme = localStorage.getItem("gcode-studio:theme") as Theme | null;
+const initialTheme: Theme = savedTheme || (document.documentElement.classList.contains("dark") ? "dark" : "light");
+
+if (initialTheme === "dark") {
+  document.documentElement.classList.add("dark");
+} else {
+  document.documentElement.classList.remove("dark");
+}
+
+const savedPrecisionStr = localStorage.getItem("gcode-studio:precision");
+const initialPrecision = savedPrecisionStr ? parseInt(savedPrecisionStr, 10) : 3;
+
+let initialRender = DEFAULT_RENDER;
+const savedRenderStr = localStorage.getItem("gcode-studio:render");
+if (savedRenderStr) {
+  try {
+    initialRender = { ...DEFAULT_RENDER, ...JSON.parse(savedRenderStr) };
+  } catch (e) {
+    console.error("Failed to parse saved render settings:", e);
+  }
+}
+
+let initialTube = DEFAULT_TUBE;
+const savedTubeSidesStr = localStorage.getItem("gcode-studio:tube-sides");
+if (savedTubeSidesStr) {
+  const sides = parseInt(savedTubeSidesStr, 10);
+  if (Number.isInteger(sides) && sides >= 3) {
+    initialTube = { ...DEFAULT_TUBE, sides };
+  }
+}
+
+const initialShowGrid = localStorage.getItem("gcode-studio:show-grid") !== "false";
+const initialShowTravel = localStorage.getItem("gcode-studio:show-travel") === "true";
+const initialBrepPreview = localStorage.getItem("gcode-studio:brep-preview") === "true";
 
 const _initialStructure = makeStructure("Structure 1");
 
 export const useApp = create<AppState>((set, get) => ({
   tab:   "file",
   theme: initialTheme,
+  precision: initialPrecision,
   setTab:   (tab)   => set({ tab }),
   setTheme: (theme) => {
     document.documentElement.classList.toggle("dark", theme === "dark");
-    set({ theme, projectDirty: true });
+    localStorage.setItem("gcode-studio:theme", theme);
+    set({ theme });
   },
   toggleTheme: () => set((s) => {
     const next: Theme = s.theme === "dark" ? "light" : "dark";
     document.documentElement.classList.toggle("dark", next === "dark");
-    return { theme: next, projectDirty: true };
+    localStorage.setItem("gcode-studio:theme", next);
+    return { theme: next };
   }),
+  setPrecision: (precision) => {
+    localStorage.setItem("gcode-studio:precision", String(precision));
+    set({ precision });
+  },
 
   fileName: null,
   parsed:   null,
@@ -207,12 +250,21 @@ export const useApp = create<AppState>((set, get) => ({
     ),
   })),
 
-  showGrid:    true,
-  showTravel:  false,
-  brepPreview: false,
-  setShowGrid:    (v) => set({ showGrid:    v, projectDirty: true }),
-  setShowTravel:  (v) => set({ showTravel:  v, projectDirty: true }),
-  setBrepPreview: (v) => set({ brepPreview: v, projectDirty: true }),
+  showGrid:    initialShowGrid,
+  showTravel:  initialShowTravel,
+  brepPreview: initialBrepPreview,
+  setShowGrid:    (v) => {
+    localStorage.setItem("gcode-studio:show-grid", String(v));
+    set({ showGrid: v });
+  },
+  setShowTravel:  (v) => {
+    localStorage.setItem("gcode-studio:show-travel", String(v));
+    set({ showTravel: v });
+  },
+  setBrepPreview: (v) => {
+    localStorage.setItem("gcode-studio:brep-preview", String(v));
+    set({ brepPreview: v });
+  },
 
   material: cloneMaterial(_initialStructure.material),
   setMaterial: (m) => set((s) => {
@@ -230,9 +282,13 @@ export const useApp = create<AppState>((set, get) => ({
     };
   }),
 
-  render: DEFAULT_RENDER,
+  render: initialRender,
   renderStats: DEFAULT_RENDER_STATS,
-  setRender: (r) => set((s) => ({ render: { ...s.render, ...r }, projectDirty: true })),
+  setRender: (r) => set((s) => {
+    const render = { ...s.render, ...r };
+    localStorage.setItem("gcode-studio:render", JSON.stringify(render));
+    return { render };
+  }),
   setRenderStats: (renderStats) => set({ renderStats }),
 
   layerMin: 0,
@@ -260,8 +316,20 @@ export const useApp = create<AppState>((set, get) => ({
     projectDirty: true,
   })),
 
-  tube: DEFAULT_TUBE,
-  setTube: (t) => set((s) => ({ tube: { ...s.tube, ...t }, projectDirty: true })),
+  tube: initialTube,
+  setTube: (t) => set((s) => {
+    const tube = { ...s.tube, ...t };
+    if (t.sides !== undefined) {
+      localStorage.setItem("gcode-studio:tube-sides", String(t.sides));
+    }
+    const projectDirty = t.diameter !== undefined;
+    const structures = t.diameter !== undefined
+      ? s.structures.map((st) =>
+          st.id === s.activeId ? { ...st, tubeDiameter: t.diameter!, thumbnail: null } : st
+        )
+      : s.structures;
+    return { tube, projectDirty: projectDirty || s.projectDirty, structures };
+  }),
 
   transform:    DEFAULT_TRANSFORM,
   setTransform: (t) => set((s) => ({ transform: { ...s.transform, ...t }, projectDirty: true })),
@@ -442,9 +510,6 @@ export const useApp = create<AppState>((set, get) => ({
     const active =
       structures.find((st) => st.id === p.activeId) ?? structures[0];
     const settings = p.settings;
-    if (settings?.theme) {
-      document.documentElement.classList.toggle("dark", settings.theme === "dark");
-    }
     return {
       structures,
       activeId: active.id,
@@ -454,16 +519,16 @@ export const useApp = create<AppState>((set, get) => ({
       fileName: active.fileName ?? (active.parsed ? scaffoldTag(active.scaffold) : null),
       layerMin: settings?.layerMin ?? 0,
       layerMax: settings?.layerMax ?? (active.parsed ? Math.max(0, active.parsed.layer_count - 1) : 0),
-      tube: settings?.tube ?? { ...s.tube, diameter: active.tubeDiameter },
-      render: settings?.render ?? s.render,
+      tube: { ...s.tube, diameter: settings?.tube?.diameter ?? active.tubeDiameter },
+      render: s.render,
       transform: settings?.transform ?? s.transform,
       substrate: settings?.substrate ?? s.substrate,
-      tab: settings?.tab ?? s.tab,
-      theme: settings?.theme ?? s.theme,
+      tab: settings?.tab !== "settings" ? (settings?.tab ?? s.tab) : s.tab,
+      theme: s.theme,
       projectName: settings?.projectName ?? s.projectName,
-      showGrid: settings?.showGrid ?? s.showGrid,
-      showTravel: settings?.showTravel ?? s.showTravel,
-      brepPreview: settings?.brepPreview ?? s.brepPreview,
+      showGrid: s.showGrid,
+      showTravel: s.showTravel,
+      brepPreview: s.brepPreview,
       sectionVisible: settings?.sectionVisible ?? s.sectionVisible,
       userPresets: settings?.userPresets ?? s.userPresets,
       figure: settings?.figure ?? null,

@@ -6,6 +6,7 @@ import { type ReactNode } from "react";
 import { type Structure } from "@/lib/types";
 import { SYM, SYM_PLAIN } from "@/lib/sci";
 import { scaffoldMetrics } from "@/lib/scaffoldMetrics";
+import { useApp } from "@/store";
 
 export interface TableRow {
   /** Scientific symbol for on-screen display. */
@@ -28,15 +29,15 @@ export const PROJECT_ROWS: TableRow[] = [
   { sym: SYM.H, plain: SYM_PLAIN.H, unit: "mm",
     get: (s) => scaffoldMetrics(s.scaffold).H.toFixed(2) },
   { sym: SYM.d, plain: SYM_PLAIN.d, unit: "mm",
-    get: (s) => s.scaffold.filament_diameter.toFixed(2) },
+    get: (s) => s.scaffold.filament_diameter.toFixed(Math.max(2, useApp.getState().precision)) },
   { sym: SYM.hp, plain: SYM_PLAIN.hp, unit: "mm",
-    get: (s) => s.scaffold.filament_spacing.toFixed(4) },
+    get: (s) => s.scaffold.filament_spacing.toFixed(useApp.getState().precision) },
   { sym: SYM.hl, plain: SYM_PLAIN.hl, unit: "mm",
-    get: (s) => s.scaffold.layer_spacing.toFixed(2) },
+    get: (s) => s.scaffold.layer_spacing.toFixed(Math.max(2, useApp.getState().precision)) },
   { sym: SYM.N, plain: SYM_PLAIN.N, unit: "layers",
     get: (s) => String(s.scaffold.layer_count) },
   { sym: SYM.Rp, plain: SYM_PLAIN.Rp, unit: "mm",
-    get: (s) => (s.scaffold.line_path_radius > 0 ? s.scaffold.line_path_radius.toFixed(2) : "—") },
+    get: (s) => (s.scaffold.line_path_radius > 0 ? s.scaffold.line_path_radius.toFixed(Math.max(2, useApp.getState().precision)) : "—") },
   { sym: "Volume", plain: "Volume", unit: "cm³",
     get: (s) => scaffoldMetrics(s.scaffold).volumeCm3.toFixed(3) },
   { sym: "Surface", plain: "Surface area", unit: "cm²",
