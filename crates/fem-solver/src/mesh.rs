@@ -194,8 +194,14 @@ pub fn build_voxel_mesh(
         ];
         let cells = dims[0] as u64 * dims[1] as u64 * dims[2] as u64;
         if cells <= VOXEL_CAP {
+            // Electrode contact depth must be a *physical* depth, independent of
+            // the voxel size.  Defaulting it to `h` made the electrode grab only
+            // the extreme tips on a fine mesh → V_in pinned to one corner.  Use
+            // the filament diameter (≥ one voxel layer) so the plate contacts the
+            // whole scaffold end at any resolution.
+            let cd = Some(contact_depth.unwrap_or(filament_diameter).max(h));
             return finish_voxel_mesh(
-                segments, r, lo, dims, h, current_axis, contact_depth, sigma_scaffold,
+                segments, r, lo, dims, h, current_axis, cd, sigma_scaffold,
                 source_at_max, weld_contacts, report,
             );
         }

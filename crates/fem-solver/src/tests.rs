@@ -269,6 +269,58 @@ fn parallel_solver_matches_analytic_on_large_block() {
 }
 
 #[test]
+fn electrode_contact_is_mesh_independent() {
+    // A straight bar solved coarse vs fine must give a similar resistance.  When
+    // the electrode depth was tied to the voxel size, the fine mesh contacted
+    // only the filament tips → V_in pinned to a corner → wildly different R.
+    use gcode_parser::{Segment, SectionType};
+    let bar = vec![Segment {
+        start: [0.0, 1.0, 0.0],
+        end: [10.0, 1.0, 0.0],
+        section: SectionType::Infill,
+        layer: 0,
+        is_extrusion: true,
+    }];
+    let run = |h: f32| -> (f64, bool) {
+        let mut input = SimulationInput {
+            enabled: true,
+            input_mode: InputMode::Voltage,
+            voltage: 1.0,
+            input_current: 0.0,
+            sigma_scaffold: 1.0,
+            sigma_silver: 6.3e4,
+            electrode_mode: ElectrodeMode::DirichletContact,
+            current_axis: CurrentAxis::X,
+            source_at_max: false,
+            effective_length: EffectiveLengthMode::AutoTrimmed,
+            cross_section: CrossSectionMode::BoundingBox,
+            filament_diameter: 0.8,
+            contact_depth: None, // exercise the physical-depth default
+            mesh: MeshSettings {
+                target_element_size: h,
+                refine_electrodes: false,
+                mesh_type: MeshType::Voxel,
+                weld_contacts: false,
+            },
+            solver: SolverSettings::default(),
+            max_glyphs: 0,
+        };
+        input.solver.max_iterations = 50_000;
+        let sim = crate::run_simulation(1, &bar, &input).expect("runs");
+        (sim.summary.resistance, sim.summary.convergence.converged)
+    };
+    let (r_coarse, c1) = run(0.4);
+    let (r_fine, c2) = run(0.15);
+    assert!(c1 && c2, "both resolutions must converge");
+    assert!(r_coarse.is_finite() && r_fine.is_finite());
+    let ratio = r_fine / r_coarse;
+    assert!(
+        ratio > 0.6 && ratio < 1.6,
+        "R should be mesh-independent: coarse={r_coarse}, fine={r_fine}, ratio={ratio}"
+    );
+}
+
+#[test]
 fn floating_islands_are_dropped() {
     // A conductor spanning both electrodes, plus an isolated island that touches
     // neither electrode.  The island must be removed (else the system is
