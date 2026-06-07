@@ -126,8 +126,10 @@ interface AppState {
   projectPath: string | null;
   projectDirty: boolean;
   autosaveEnabled: boolean;
+  autosaveMinutes: number;
   setProjectName: (n: string) => void;
   setAutosaveEnabled: (v: boolean) => void;
+  setAutosaveMinutes: (m: number) => void;
   markProjectSaved: (path: string | null, name?: string) => void;
   structures: Structure[];
   activeId:   string;
@@ -139,6 +141,7 @@ interface AppState {
   reorderStructure:   (dragId: string, dropId: string) => void;
   setStructureThumbnail: (id: string, dataUrl: string) => void;
   setFemCache:        (data: FemPersisted | null) => void;
+  setFemSettings:     (settings: { input: unknown; vizOpts: unknown; display: unknown; cut: unknown }) => void;
   femLegend:          FemLegendEntry[] | null;
   setFemLegend:       (entries: FemLegendEntry[] | null) => void;
   loadProject:        (p: ProjectFileV1) => void;
@@ -386,8 +389,11 @@ export const useApp = create<AppState>((set, get) => ({
   projectPath: null,
   projectDirty: false,
   autosaveEnabled: true,
+  autosaveMinutes: 5,
   setProjectName: (projectName) => set({ projectName, projectDirty: true }),
   setAutosaveEnabled: (autosaveEnabled) => set({ autosaveEnabled, projectDirty: true }),
+  setAutosaveMinutes: (autosaveMinutes) =>
+    set({ autosaveMinutes: Math.max(1, Math.round(autosaveMinutes)), projectDirty: true }),
   markProjectSaved: (projectPath, projectName) => set((s) => ({
     projectPath,
     projectName: projectName ?? s.projectName,
@@ -532,6 +538,28 @@ export const useApp = create<AppState>((set, get) => ({
     projectDirty: true,
   })),
 
+  // Persist live FEM tab settings (input/viz/display/cut) without touching the
+  // heavy solved blob — so the panel restores exactly even if the user never
+  // re-runs the solve.
+  setFemSettings: (settings) => set((s) => ({
+    structures: s.structures.map((st) => {
+      if (st.id !== s.activeId) return st;
+      const prev = (st.femCache ?? {}) as Record<string, unknown>;
+      return {
+        ...st,
+        femCache: {
+          input: settings.input,
+          vizOpts: settings.vizOpts,
+          display: settings.display,
+          cut: settings.cut,
+          summary: prev.summary ?? null,
+          cache: prev.cache ?? null,
+        },
+      };
+    }),
+    projectDirty: true,
+  })),
+
   // Viewport FEM colour-bar legend (transient, not persisted).
   femLegend: null,
   setFemLegend: (entries) => set({ femLegend: entries }),
@@ -573,6 +601,8 @@ export const useApp = create<AppState>((set, get) => ({
       figure: settings?.figure ?? null,
       customDimensions: settings?.customDimensions ?? getDefaultDimensionConfigs(),
       selectedDimIds: settings?.selectedDimIds ?? [],
+      autosaveEnabled: settings?.autosaveEnabled ?? s.autosaveEnabled,
+      autosaveMinutes: settings?.autosaveMinutes ?? s.autosaveMinutes,
       projectDirty: false,
     };
   }),
@@ -603,6 +633,8 @@ export const useApp = create<AppState>((set, get) => ({
         figure: s.figure,
         customDimensions: s.customDimensions,
         selectedDimIds: s.selectedDimIds,
+        autosaveEnabled: s.autosaveEnabled,
+        autosaveMinutes: s.autosaveMinutes,
       },
     };
   },

@@ -214,6 +214,8 @@ export interface ProjectSettingsV1 {
   figure: FigureResult | null;
   customDimensions?: Record<string, DimensionConfig>;
   selectedDimIds?: string[];
+  autosaveEnabled?: boolean;
+  autosaveMinutes?: number;
 }
 
 /** Versioned on-disk project format. */
