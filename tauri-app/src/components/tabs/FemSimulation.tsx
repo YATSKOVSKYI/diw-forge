@@ -424,6 +424,11 @@ export function FemSimulation() {
             }
           : null,
       );
+      } catch (e) {
+        // A visualization builder failing must never blank the app.
+        console.error("FEM overlay build failed:", e);
+        sceneRef.get()?.clearFemOverlay();
+      }
     })();
     return () => {
       alive = false;

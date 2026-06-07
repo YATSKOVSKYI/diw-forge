@@ -271,6 +271,90 @@ fn finish_voxel_mesh(
         }
     }
 
+    // ── Keep only the conductive region connected to the electrodes ──────────
+    //
+    // The voxel domain can contain several disconnected components (stray
+    // segments, trimmed stubs, isolated junction clusters).  A component that
+    // touches *no* electrode has no Dirichlet condition → its block of the
+    // stiffness matrix is singular and the CG solve produces a garbage,
+    // "only a corner is hot" field.  Standard practice is to solve on the
+    // conductive region wired to the contacts, so we flood-fill the occupancy
+    // (6-connected) and drop every component that reaches neither electrode.
+    {
+        let a = current_axis.index();
+        let band = contact_depth.unwrap_or(h).max(1e-4);
+        // Conductive extent along the current axis (voxel-centre coords).
+        let mut lo_a = f32::MAX;
+        let mut hi_a = f32::MIN;
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    if !occ[cell(i, j, k)] {
+                        continue;
+                    }
+                    let c = origin[a] + ([i, j, k][a] as f32 + 0.5) * h;
+                    lo_a = lo_a.min(c);
+                    hi_a = hi_a.max(c);
+                }
+            }
+        }
+        // A voxel is "at an electrode" if its centre is within `band` of either
+        // extreme plane along the current axis.
+        let is_electrode = |i: usize, j: usize, k: usize| -> bool {
+            let c = origin[a] + ([i, j, k][a] as f32 + 0.5) * h;
+            c <= lo_a + band || c >= hi_a - band
+        };
+
+        // Flood-fill components; record which ones touch an electrode.
+        let mut comp = vec![u32::MAX; nx * ny * nz];
+        let mut comp_has_electrode: Vec<bool> = Vec::new();
+        let mut stack: Vec<(usize, usize, usize)> = Vec::new();
+        let neigh: [[i64; 3]; 6] = [
+            [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1],
+        ];
+        for k0 in 0..nz {
+            for j0 in 0..ny {
+                for i0 in 0..nx {
+                    if !occ[cell(i0, j0, k0)] || comp[cell(i0, j0, k0)] != u32::MAX {
+                        continue;
+                    }
+                    let id = comp_has_electrode.len() as u32;
+                    comp_has_electrode.push(false);
+                    stack.push((i0, j0, k0));
+                    comp[cell(i0, j0, k0)] = id;
+                    while let Some((i, j, k)) = stack.pop() {
+                        if is_electrode(i, j, k) {
+                            comp_has_electrode[id as usize] = true;
+                        }
+                        for off in &neigh {
+                            let (ni, nj, nk) = (i as i64 + off[0], j as i64 + off[1], k as i64 + off[2]);
+                            if ni < 0 || nj < 0 || nk < 0
+                                || ni as usize >= nx || nj as usize >= ny || nk as usize >= nz
+                            {
+                                continue;
+                            }
+                            let (ni, nj, nk) = (ni as usize, nj as usize, nk as usize);
+                            let cid = cell(ni, nj, nk);
+                            if occ[cid] && comp[cid] == u32::MAX {
+                                comp[cid] = id;
+                                stack.push((ni, nj, nk));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Drop voxels in components that reach no electrode.
+        for idx in 0..occ.len() {
+            if occ[idx] {
+                let id = comp[idx];
+                if id == u32::MAX || !comp_has_electrode[id as usize] {
+                    occ[idx] = false;
+                }
+            }
+        }
+    }
+
     // Build the shared node lattice.  Node grid is (nx+1)×(ny+1)×(nz+1); we only
     // materialise nodes that belong to at least one conductive voxel.
     let gnx = nx + 1;
