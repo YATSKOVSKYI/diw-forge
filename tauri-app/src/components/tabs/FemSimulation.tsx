@@ -258,18 +258,31 @@ export function FemSimulation() {
     scene?.clearFemOverlay();
     scene?.setFemClip(null);
 
-    // Restore the saved panel settings (always, even if never solved).
+    // Restore the saved panel settings (always, even if never solved).  MERGE
+    // over the current defaults so a cache saved by an older build (missing
+    // newer fields) can never leave a control with an `undefined` value — that
+    // used to crash the Slider (`undefined.toFixed`) → white screen.
     if (femCache) {
-      if (femCache.input) setInput(femCache.input as SimulationInput);
-      if (femCache.vizOpts) setVizOpts(femCache.vizOpts as FemVizOptions);
-      if (femCache.display) setDisplay(femCache.display as typeof display);
-      if (femCache.cut) setCut(femCache.cut as typeof cut);
+      const mergedInput = femCache.input
+        ? { ...defaultSimulationInput(scaffold.filament_diameter), ...(femCache.input as object) } as SimulationInput
+        : null;
+      const mergedViz = femCache.vizOpts
+        ? { ...DEFAULT_VIZ_OPTIONS, ...(femCache.vizOpts as object) } as FemVizOptions
+        : null;
+      const mergedDisplay = femCache.display
+        ? { ...display, ...(femCache.display as object) }
+        : null;
+      const mergedCut = femCache.cut ? { ...cut, ...(femCache.cut as object) } : null;
+      if (mergedInput) setInput(mergedInput);
+      if (mergedViz) setVizOpts(mergedViz);
+      if (mergedDisplay) setDisplay(mergedDisplay);
+      if (mergedCut) setCut(mergedCut);
       // Mark these as "already persisted" so the sync effect stays quiet.
       lastWritten.current = JSON.stringify({
-        input: femCache.input,
-        vizOpts: femCache.vizOpts,
-        display: femCache.display,
-        cut: femCache.cut,
+        input: mergedInput ?? input,
+        vizOpts: mergedViz ?? vizOpts,
+        display: mergedDisplay ?? display,
+        cut: mergedCut ?? cut,
       });
     }
 
