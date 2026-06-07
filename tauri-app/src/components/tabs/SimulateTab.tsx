@@ -78,7 +78,7 @@ export function SimulateTab() {
   return (
     <>
       {/* ── Activation ─────────────────────────────────────────────────────── */}
-      <Section title="Simulation">
+      <Section title="DIW">
         {!sim.mode ? (
           <>
             <Button
