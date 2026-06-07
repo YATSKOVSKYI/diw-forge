@@ -7,7 +7,8 @@ import {
   type MaterialState, type TubeState, type TransformState,
   type SectionType, type RenderState, type RenderStats,
   type SimState, type SubstrateState, type MaterialPreset,
-  type Structure, type ProjectFileV1, type FigureResult,
+  type Structure, type ProjectFileV1, type FigureResult, type FemPersisted,
+  type FemLegendEntry,
   type DimensionConfig, getDefaultDimensionConfigs,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
@@ -137,6 +138,9 @@ interface AppState {
   renameStructure:    (id: string, name: string) => void;
   reorderStructure:   (dragId: string, dropId: string) => void;
   setStructureThumbnail: (id: string, dataUrl: string) => void;
+  setFemCache:        (data: FemPersisted | null) => void;
+  femLegend:          FemLegendEntry[] | null;
+  setFemLegend:       (entries: FemLegendEntry[] | null) => void;
   loadProject:        (p: ProjectFileV1) => void;
   getProject:         () => ProjectFileV1;
 
@@ -520,6 +524,18 @@ export const useApp = create<AppState>((set, get) => ({
     projectDirty: true,
   })),
 
+  // Persist (or clear) the FEM simulation cache for the active structure.
+  setFemCache: (data) => set((s) => ({
+    structures: s.structures.map((st) =>
+      st.id === s.activeId ? { ...st, femCache: data } : st,
+    ),
+    projectDirty: true,
+  })),
+
+  // Viewport FEM colour-bar legend (transient, not persisted).
+  femLegend: null,
+  setFemLegend: (entries) => set({ femLegend: entries }),
+
   loadProject: (p) => set((s) => {
     const settings = p.settings;
     const structures: Structure[] = p.structures.map((st) => ({
@@ -565,7 +581,7 @@ export const useApp = create<AppState>((set, get) => ({
     const s = get();
     return {
       version: 1,
-      app: "gcode-studio",
+      app: "diw-forge",
       activeId: s.activeId,
       structures: s.structures,
       settings: {

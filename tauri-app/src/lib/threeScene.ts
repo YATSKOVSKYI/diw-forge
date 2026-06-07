@@ -349,6 +349,7 @@ export class ThreeScene {
     this.statsLastTime = performance.now();
     this.loopFn = (now: number) => {
       if (!this.running) return;
+      if (this.femFlow) this.femFlow.uniforms.uTime.value = now * 0.001;
       this.advanceSnapAnim();
       this.controls?.update();
       this.updateClipPlanes();
@@ -559,6 +560,160 @@ export class ThreeScene {
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
     }
+  }
+
+  // ── FEM field visualization host ───────────────────────────────────────────
+  //
+  // The FEM overlay (potential rainbow surface, J-vector glyphs, streamlines,
+  // cut-plane) lives in its own group parented to `modelGroup`, so it inherits
+  // the exact same world transform as the displayed scaffold and stays aligned.
+  // Building/disposing the THREE objects is owned by `lib/femViz.ts`; this scene
+  // only hosts the group and disposes its contents on clear.
+  private femGroup: THREE.Group | null = null;
+  private femFlow: { uniforms: { uTime: { value: number } } } | null = null;
+  private femClipPlanes: THREE.Plane[] | null = null;
+  private femClipActive = false;
+  private femClipSavedMat: THREE.Plane[] | null = null;
+  private femClipSavedEdge: THREE.Plane[] | null = null;
+
+  /** Replace the FEM overlay with `object` (or clear when `null`). */
+  setFemOverlay(object: THREE.Object3D | null) {
+    this.clearFemOverlay();
+    if (!object) return;
+    if (!this.femGroup) {
+      this.femGroup = new THREE.Group();
+      this.femGroup.name = "femOverlay";
+      this.modelGroup.add(this.femGroup);
+    }
+    this.femGroup.add(object);
+    // Newly-built overlay materials inherit the current cut-plane clip.
+    this.applyFemOverlayClip();
+  }
+
+  /** Register the animated-streamline flow uniforms (or clear with `null`). */
+  setFemFlow(flow: { uniforms: { uTime: { value: number } } } | null) {
+    this.femFlow = flow;
+  }
+
+  /**
+   * Cut-plane clipping for FEM inspection: clips the scaffold model + the FEM
+   * field overlay so the user can look *inside* the filaments.  The cut-plane
+   * sample layer (points/vectors on the slice) is exempt so it stays visible.
+   *
+   * `local` is in model-local mm; we transform it through `modelGroup` so it
+   * tracks the displayed model's rotation/placement.  `null` (or `bothHalves`)
+   * removes the clip.  Note: while active this overrides any trim clipping on
+   * the model material — FEM inspection is a separate viewing mode.
+   */
+  setFemClip(
+    local: { axis: 0 | 1 | 2; position: number; invert: boolean; bothHalves: boolean } | null,
+  ) {
+    if (!local || local.bothHalves) {
+      if (this.femClipActive) {
+        this.material.clippingPlanes = this.femClipSavedMat;
+        this.edgeMaterial.clippingPlanes = this.femClipSavedEdge;
+        this.material.needsUpdate = true;
+        this.edgeMaterial.needsUpdate = true;
+        this.femClipActive = false;
+        this.femClipSavedMat = null;
+        this.femClipSavedEdge = null;
+      }
+      this.femClipPlanes = null;
+      this.applyFemOverlayClip();
+      return;
+    }
+
+    // Build the local clip plane.  Keep the half where coord ≤ position
+    // (normal = −axis); invert flips to keep coord ≥ position.
+    const nrm = new THREE.Vector3();
+    nrm.setComponent(local.axis, local.invert ? 1 : -1);
+    const constant = local.invert ? -local.position : local.position;
+    const plane = new THREE.Plane(nrm, constant);
+    this.modelGroup.updateMatrixWorld(true);
+    plane.applyMatrix4(this.modelGroup.matrixWorld);
+    this.femClipPlanes = [plane];
+
+    if (!this.femClipActive) {
+      this.femClipSavedMat = this.material.clippingPlanes ? [...this.material.clippingPlanes] : null;
+      this.femClipSavedEdge = this.edgeMaterial.clippingPlanes
+        ? [...this.edgeMaterial.clippingPlanes]
+        : null;
+      this.femClipActive = true;
+    }
+    this.material.clippingPlanes = this.femClipPlanes;
+    this.edgeMaterial.clippingPlanes = this.femClipPlanes;
+    this.material.needsUpdate = true;
+    this.edgeMaterial.needsUpdate = true;
+    this.applyFemOverlayClip();
+  }
+
+  /** The model geometry (segment-frame positions) for FEM field sampling. */
+  getModelGeometry(): THREE.BufferGeometry | null {
+    return this.mesh?.geometry ?? null;
+  }
+
+  /** Flat copy of model vertex positions in model-local (segment) coords. */
+  getModelPositions(): Float32Array | null {
+    const pos = this.mesh?.geometry.getAttribute("position");
+    if (!pos) return null;
+    return new Float32Array((pos.array as Float32Array).buffer.slice(0));
+  }
+
+  /** Fade the scaffold model so interior fields/streamlines are visible. */
+  setModelOpacity(opacity: number) {
+    this.material.transparent = opacity < 0.999;
+    this.material.opacity = opacity;
+    this.material.depthWrite = opacity >= 0.999;
+    this.material.needsUpdate = true;
+  }
+
+  /** Fade the silver electrode meshes. */
+  setElectrodeOpacity(opacity: number) {
+    if (!this.electrodesGroup) return;
+    this.electrodesGroup.traverse((o) => {
+      const m = (o as any).material as THREE.Material | THREE.Material[] | undefined;
+      if (!m) return;
+      const apply = (mm: any) => {
+        mm.transparent = opacity < 0.999;
+        mm.opacity = opacity;
+        mm.depthWrite = opacity >= 0.999;
+        mm.needsUpdate = true;
+      };
+      if (Array.isArray(m)) m.forEach(apply);
+      else apply(m);
+    });
+  }
+
+  /** Apply the current FEM clip to every overlay material except the slice. */
+  private applyFemOverlayClip() {
+    if (!this.femGroup) return;
+    this.femGroup.traverse((o) => {
+      if (o.userData?.noClip) return;
+      const m = (o as any).material as THREE.Material | THREE.Material[] | undefined;
+      if (!m) return;
+      const apply = (mm: THREE.Material) => {
+        (mm as any).clippingPlanes = this.femClipPlanes;
+        mm.needsUpdate = true;
+      };
+      if (Array.isArray(m)) m.forEach(apply);
+      else apply(m);
+    });
+  }
+
+  /** Dispose and remove all FEM overlay geometry/materials. */
+  clearFemOverlay() {
+    if (!this.femGroup) return;
+    this.femGroup.traverse((o) => {
+      const mesh = o as THREE.Mesh | THREE.LineSegments | THREE.Points;
+      const g = (mesh as any).geometry as THREE.BufferGeometry | undefined;
+      if (g) g.dispose();
+      const m = (mesh as any).material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
+      else if (m) m.dispose();
+    });
+    this.modelGroup.remove(this.femGroup);
+    this.femGroup = null;
+    this.femFlow = null;
   }
 
   setMaterial(m: MaterialState) {
@@ -1513,6 +1668,7 @@ export class ThreeScene {
 
       if (options?.assemblyMode !== undefined && s) {
         const tempScaffoldParams = { ...s };
+        tempScaffoldParams.trim_applied = true;
         if (!tempScaffoldParams.trim_enabled) {
           tempScaffoldParams.trim_enabled = true;
           if (tempScaffoldParams.trim_offset <= 1e-4) {
@@ -2358,8 +2514,8 @@ export class ThreeScene {
     const s = this.currentScaffold;
     const isFemOrFigures = this.currentTab === "fem" || this.currentTab === "figures";
     
-    // Stencil caps are active when in the FEM/Figures tab, trim is enabled, and we have a valid mesh
-    if (!s || !s.trim_enabled || !isFemOrFigures || !this.mesh || !this.mesh.geometry) {
+    // Stencil caps are active when in the FEM/Figures tab, trim is enabled and applied, and we have a valid mesh
+    if (!s || !s.trim_enabled || !s.trim_applied || !isFemOrFigures || !this.mesh || !this.mesh.geometry) {
       return;
     }
 
@@ -2905,7 +3061,7 @@ export class ThreeScene {
     // them from local space to world space using this.modelGroup.matrix to account
     // for translation/centering transforms.
     const clipPlanes: THREE.Plane[] = [];
-    if (s.trim_enabled) {
+    if (s.trim_enabled && s.trim_applied) {
       if (hasLeftY) {
         const p = new THREE.Plane(new THREE.Vector3(0, 1, 0), -yMin);
         p.applyMatrix4(this.modelGroup.matrix);
@@ -2972,32 +3128,41 @@ export class ThreeScene {
     // Create the group
     this.electrodesGroup = new THREE.Group();
 
-    // Compute dimensions dynamically based on yMin/yMax to align perfectly with trimmed boundaries
-    const boundsMinY = s.trim_enabled ? yMin : yStart;
-    const boundsMaxY = s.trim_enabled ? yMax : yEnd;
-
     const r = s.filament_diameter / 2;
+
+    const cleanXIsCenterline = !!(s.structure_length && this.cleanXBounds);
+    const cleanYIsCenterline = !!(s.structure_width && this.cleanYBounds);
+
+    // Compute dimensions dynamically based on yMin/yMax or untrimmed boundaries to align perfectly with boundaries
+    const boundsMinY = (s.trim_enabled && s.trim_applied && hasLeftY)
+      ? yMin
+      : (cleanYIsCenterline ? yStart - r : yStart);
+    const boundsMaxY = (s.trim_enabled && s.trim_applied && hasRightY)
+      ? yMax
+      : (cleanYIsCenterline ? yEnd + r : yEnd);
 
     // Use clean boundaries in X to determine the electrode's bounds, supporting X trimming
     // If not trimmed, the electrode extends one filament radius past the centerline boundary.
-    const electrodeXMin = (s.trim_enabled && hasFrontX)
+    const electrodeXMin = (s.trim_enabled && s.trim_applied && hasFrontX)
       ? xMin
-      : (this.cleanXBounds ? (xStart - r) : xStart);
+      : (cleanXIsCenterline ? xStart - r : xStart);
 
-    const electrodeXMax = (s.trim_enabled && hasBackX)
+    const electrodeXMax = (s.trim_enabled && s.trim_applied && hasBackX)
       ? xMax
-      : (this.cleanXBounds ? (xEnd + r) : xEnd);
+      : (cleanXIsCenterline ? xEnd + r : xEnd);
 
-    const length = electrodeXMax - electrodeXMin;
+    const autoLength = electrodeXMax - electrodeXMin;
+    const length = s.electrode_width > 0 ? s.electrode_width : autoLength;
     const thickness = s.electrode_thickness;
-    const height = this.baseBounds
+    const autoHeight = this.baseBounds
       ? (this.baseBounds.max.z - this.baseBounds.min.z)
       : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter;
+    const height = s.electrode_height > 0 ? s.electrode_height : autoHeight;
 
     const centerX = (electrodeXMin + electrodeXMax) / 2;
     const centerZ = this.baseBounds
       ? (this.baseBounds.min.z + this.baseBounds.max.z) / 2
-      : height / 2;
+      : autoHeight / 2;
 
     // We use a high-fidelity physical material for wowed metallic silver electrodes
     const electrodeMat = new THREE.MeshPhysicalMaterial({

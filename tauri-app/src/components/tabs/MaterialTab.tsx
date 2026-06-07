@@ -347,6 +347,33 @@ export function MaterialTab() {
         </AnimatePresence>
       </Section>
 
+      {/* ── Physical properties (FEM) ──────────────────────────────────── */}
+      <Section title="Physical properties">
+        <label className="flex items-center justify-between gap-2">
+          <div className="flex flex-col">
+            <span className="text-[12px] text-foreground">Electrical conductivity σ</span>
+            <span className="text-[10px] text-muted-foreground">Used by the FEM DC-conduction solver</span>
+          </div>
+          <span className="flex items-center gap-1">
+            <input
+              type="number"
+              step="any"
+              value={mat.conductivity ?? 1.0}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v)) setMaterial({ conductivity: v });
+              }}
+              className="w-24 h-7 px-2 text-right text-[12px] font-mono rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
+            />
+            <span className="text-[10px] text-muted-foreground/70 w-10">S/mm</span>
+          </span>
+        </label>
+        <p className="text-[10px] text-muted-foreground/70 leading-normal">
+          Conductive ceramic composites (graphene / SiC) typically fall in the
+          0.1 – 100 S/mm range depending on filler loading.
+        </p>
+      </Section>
+
       {/* ── Save / Update preset ───────────────────────────────────────── */}
       <Section title="Save preset">
         {/* Update button for active user preset */}

@@ -86,7 +86,7 @@ export function parseProject(text: string): ProjectFileV1 {
   // Only v1 exists today; future versions migrate here.
   return {
     version: 1,
-    app: "gcode-studio",
+    app: "diw-forge",
     activeId: raw.activeId ?? raw.structures[0]?.id ?? "",
     structures: raw.structures,
   };

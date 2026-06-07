@@ -1,0 +1,24 @@
+[package]
+name    = "fem-solver"
+version = "0.1.0"
+edition = "2021"
+
+# Steady-state DC electrical conduction FEM for DIW Forge scaffolds.
+#
+# The crate is intentionally dependency-light: it only needs `serde` for the
+# IPC boundary and `gcode-parser` for the scaffold centreline segments that act
+# as the conductive-domain definition.  The heavy numerics (assembly + CG) are
+# hand-rolled so the solver stays transparent and "based on explicit FEM
+# equations" rather than hidden behind a black-box library.
+
+[dependencies]
+gcode-parser = { path = "../gcode-parser" }
+serde        = { version = "1", features = ["derive"] }
+
+[features]
+default = []
+# Architectural seam for the Tesla V100 path.  When this feature is enabled the
+# solver will attempt to dispatch the sparse CG to the GPU; if CUDA is not
+# present at runtime it transparently falls back to the CPU solver.  The CPU
+# path is always built so the application runs without a GPU.
+cuda = []

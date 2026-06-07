@@ -7,6 +7,7 @@ import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
 import { SimBar } from "@/components/SimBar";
 import { ViewCube } from "@/components/ViewCube";
+import { FemLegend } from "@/components/FemLegend";
 // draggingMaterial is managed by MaterialCard pointer events — no import needed here
 import {
   sectionVisibilityMask, type MeshData,
@@ -604,6 +605,9 @@ export function Viewport() {
           onSnapTo={(dir) => localScene.current?.snapToDirection(dir)}
         />
       )}
+
+      {/* ── FEM colour-bar legend (right side, FEM tab only) ──────────────── */}
+      <FemLegend />
 
       {/* ── Simulation playback bar ───────────────────────────────────────── */}
       {tab !== "figures" && (

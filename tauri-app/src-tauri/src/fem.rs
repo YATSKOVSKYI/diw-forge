@@ -1,0 +1,314 @@
+//! FEM (steady-state DC conduction) Tauri command surface.
+//!
+//! Thin IPC wrappers around the `fem-solver` crate plus an in-memory **result
+//! registry** so the frontend can run a simulation once and then lazily pull
+//! visualization / cut-plane payloads by `result_id` without re-solving.
+//!
+//! Heavy commands (`fem_run_simulation`) are `async` and run the solve on a
+//! blocking worker via `spawn_blocking`, so the WebView UI never freezes.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use fem_solver::types::{
+    CutPlaneOptions, CutPlanePayload, FemResultSummary, MeshInfo, SimulationInput,
+    StreamlineOptions, StreamlinePayload, VisualizationPayload,
+};
+use fem_solver::{run_simulation, CachedSimulation};
+use gcode_parser::{ParseResult, Segment, SectionType};
+use serde::{Deserialize, Serialize};
+
+use crate::fem_prep::{trim_segments, ScaffoldBounds, TrimPlanes, TrimSide};
+
+// ── Result registry ───────────────────────────────────────────────────────────
+
+/// Process-wide store of solved simulations, keyed by `result_id`.
+fn registry() -> &'static Mutex<HashMap<u64, CachedSimulation>> {
+    static REG: OnceLock<Mutex<HashMap<u64, CachedSimulation>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_id() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+// ── Geometry preparation (visibility filter + terminal trim) ───────────────────
+
+/// Optional trim/visibility parameters mirroring `build_mesh`, so the FEM domain
+/// matches exactly what the user sees in the viewport.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FemGeometryOptions {
+    #[serde(default)]
+    pub section_visible: Option<Vec<bool>>,
+    #[serde(default)]
+    pub layer_min: Option<u32>,
+    #[serde(default)]
+    pub layer_max: Option<u32>,
+    #[serde(default)]
+    pub trim_enabled: Option<bool>,
+    #[serde(default)]
+    pub trim_offset: Option<f32>,
+    #[serde(default)]
+    pub trim_side: Option<String>,
+    #[serde(default)]
+    pub structure_width: Option<f32>,
+    #[serde(default)]
+    pub structure_length: Option<f32>,
+    #[serde(default)]
+    pub line_path_radius: Option<f32>,
+}
+
+/// Apply the same layer/section visibility filter + terminal trim used by the
+/// mesh preview, returning the conductive segment set the FEM domain is built
+/// from.
+fn prepare_segments(
+    parsed: &ParseResult,
+    filament_diameter: f32,
+    opts: &FemGeometryOptions,
+) -> Vec<Segment> {
+    let lmin = opts.layer_min.unwrap_or(0);
+    let lmax = opts.layer_max.unwrap_or(u32::MAX);
+    let visible = opts.section_visible.as_ref();
+
+    let filtered: Vec<Segment> = parsed
+        .segments
+        .iter()
+        .filter(|s| {
+            s.is_extrusion
+                && s.layer >= lmin
+                && s.layer <= lmax
+                && visible
+                    .map(|v| {
+                        let idx = s.section as usize;
+                        v.get(idx).copied().unwrap_or(true)
+                    })
+                    .unwrap_or(true)
+                && !matches!(
+                    s.section,
+                    SectionType::Skirt | SectionType::Brim | SectionType::Raft
+                )
+        })
+        .cloned()
+        .collect();
+
+    if !opts.trim_enabled.unwrap_or(false) {
+        return filtered;
+    }
+
+    let bounds = ScaffoldBounds::from_segments(&filtered);
+    let filament_radius = filament_diameter * 0.5;
+    let planes = TrimPlanes::from_params(
+        bounds,
+        filament_radius,
+        opts.trim_offset.unwrap_or(0.0),
+        TrimSide::parse(opts.trim_side.as_deref()),
+        opts.structure_width,
+        opts.structure_length,
+        opts.line_path_radius.unwrap_or(0.0),
+    );
+    trim_segments(&filtered, planes, filament_radius).kept
+}
+
+// ── Commands ───────────────────────────────────────────────────────────────────
+
+/// Generate (only) the FEM mesh and return its size summary — used for the
+/// "Generate mesh" button and progressive visualization (show mesh first).
+#[tauri::command]
+pub fn fem_generate_mesh(
+    parsed: ParseResult,
+    input: SimulationInput,
+    geometry: Option<FemGeometryOptions>,
+) -> Result<MeshInfo, String> {
+    let opts = geometry.unwrap_or_default();
+    let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
+    let mesh = fem_solver::generate_mesh(&segments, &input).map_err(|e| e.to_string())?;
+    Ok(mesh.info())
+}
+
+/// Run a full steady-state conduction simulation.  Stores the solved state in
+/// the registry and returns the scalar summary.  Async + blocking worker so the
+/// UI stays responsive during the solve.
+#[tauri::command]
+pub async fn fem_run_simulation(
+    parsed: ParseResult,
+    input: SimulationInput,
+    geometry: Option<FemGeometryOptions>,
+) -> Result<FemResultSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let opts = geometry.unwrap_or_default();
+        let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
+        let id = next_id();
+        let sim = run_simulation(id, &segments, &input).map_err(|e| e.to_string())?;
+        let cached = sim.into_cached();
+        let summary = cached.summary.clone();
+        registry()
+            .lock()
+            .map_err(|_| "result registry poisoned".to_string())?
+            .insert(id, cached);
+        Ok(summary)
+    })
+    .await
+    .map_err(|e| format!("solve task failed: {e}"))?
+}
+
+/// Fetch the surface + glyph visualization payload for a solved result.
+#[tauri::command]
+pub fn fem_get_visualization_data(result_id: u64) -> Result<VisualizationPayload, String> {
+    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+    let sim = reg
+        .get(&result_id)
+        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+    Ok(sim.visualization())
+}
+
+/// Sample the field on an interactive cut plane.
+#[tauri::command]
+pub fn fem_update_cut_plane(
+    result_id: u64,
+    options: CutPlaneOptions,
+) -> Result<CutPlanePayload, String> {
+    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+    let sim = reg
+        .get(&result_id)
+        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+    Ok(sim.cut_plane(options))
+}
+
+/// Compute current-flow streamlines that stay strictly inside the scaffold body.
+#[tauri::command]
+pub fn fem_compute_streamlines(
+    result_id: u64,
+    options: StreamlineOptions,
+) -> Result<StreamlinePayload, String> {
+    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+    let sim = reg
+        .get(&result_id)
+        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+    Ok(sim.streamlines(options))
+}
+
+/// Sampled field at arbitrary query points (for colouring the real scaffold
+/// mesh with a contour-accurate rainbow).  `points` is a flat `[x,y,z,…]` array.
+#[derive(Serialize)]
+pub struct SampledField {
+    /// Potential at each point (NaN where the point is outside the body).
+    pub potential: Vec<f32>,
+    /// |J| at each point (NaN outside the body).
+    pub j_mag: Vec<f32>,
+    pub potential_range: [f32; 2],
+    pub j_magnitude_range: [f32; 2],
+}
+
+#[tauri::command]
+pub fn fem_sample_field(result_id: u64, points: Vec<f32>) -> Result<SampledField, String> {
+    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+    let sim = reg
+        .get(&result_id)
+        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+    let pts: Vec<[f32; 3]> = points
+        .chunks_exact(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
+    let (potential, j_mag) = sim.sample_field(&pts);
+
+    let finite_range = |v: &[f32]| {
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for &x in v {
+            if x.is_finite() {
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+        if lo.is_finite() {
+            [lo, hi]
+        } else {
+            [0.0, 0.0]
+        }
+    };
+    let potential_range = finite_range(&potential);
+    let j_magnitude_range = finite_range(&j_mag);
+    Ok(SampledField {
+        potential,
+        j_mag,
+        potential_range,
+        j_magnitude_range,
+    })
+}
+
+/// Export the full solved simulation as a serializable cache blob so the
+/// frontend can persist it in the project file and restore it later without
+/// re-meshing / re-solving.
+#[tauri::command]
+pub fn fem_export_cache(result_id: u64) -> Result<CachedSimulation, String> {
+    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+    reg.get(&result_id)
+        .cloned()
+        .ok_or_else(|| format!("unknown result_id {result_id}"))
+}
+
+/// Re-import a previously exported cache blob, registering it under a fresh
+/// `result_id` (returned) so all the visualization commands work against it.
+#[tauri::command]
+pub fn fem_import_cache(cache: CachedSimulation) -> Result<FemResultSummary, String> {
+    let id = next_id();
+    let cached = cache.with_id(id);
+    let summary = cached.summary.clone();
+    registry()
+        .lock()
+        .map_err(|_| "registry poisoned".to_string())?
+        .insert(id, cached);
+    Ok(summary)
+}
+
+/// Cancel / drop a simulation result.
+///
+/// The CG solve is short and runs on a blocking worker, so cancellation in the
+/// MVP simply drops the stored result (freeing memory and invalidating its id).
+/// The cooperative in-solver cancel hook is a Phase-3 addition behind the same
+/// command.
+#[tauri::command]
+pub fn fem_cancel_simulation(result_id: u64) -> Result<(), String> {
+    registry()
+        .lock()
+        .map_err(|_| "registry poisoned".to_string())?
+        .remove(&result_id);
+    Ok(())
+}
+
+/// Export results to disk.  `format` ∈ {"json", "csv"}.
+///
+/// * `json` → the scalar summary.
+/// * `csv`  → per-element centroid + |J| + J components (for external plotting).
+#[tauri::command]
+pub fn fem_export_results(result_id: u64, format: String, path: String) -> Result<String, String> {
+    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+    let sim = reg
+        .get(&result_id)
+        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+
+    match format.as_str() {
+        "json" => {
+            let s = serde_json::to_string_pretty(&sim.summary).map_err(|e| e.to_string())?;
+            std::fs::write(&path, s).map_err(|e| e.to_string())?;
+        }
+        "csv" => {
+            let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+            let mut w = std::io::BufWriter::new(file);
+            writeln!(w, "cx_mm,cy_mm,cz_mm,Jx,Jy,Jz,Jmag,Emag").map_err(|e| e.to_string())?;
+            for f in &sim.fields {
+                writeln!(
+                    w,
+                    "{:.6},{:.6},{:.6},{:.6e},{:.6e},{:.6e},{:.6e},{:.6e}",
+                    f.center[0], f.center[1], f.center[2], f.j[0], f.j[1], f.j[2], f.j_mag, f.e_mag
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        other => return Err(format!("unsupported export format: {other}")),
+    }
+    Ok(path)
+}

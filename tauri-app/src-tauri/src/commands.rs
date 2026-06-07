@@ -607,7 +607,7 @@ fn write_gcode_impl(
     w:      &mut impl Write,
     parsed: &ParseResult,
 ) -> std::io::Result<(u32, u32)> {
-    writeln!(w, "; G-code exported by G-code Studio")?;
+    writeln!(w, "; G-code exported by DIW Forge")?;
     writeln!(w, "; Layers  : {}", parsed.layer_count)?;
     writeln!(w, "; Segments: {}", parsed.segments.len())?;
     writeln!(w, ";")?;

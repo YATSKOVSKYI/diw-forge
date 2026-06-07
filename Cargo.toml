@@ -6,6 +6,7 @@ members = [
     "crates/app",
     "crates/brep",
     "crates/scaffold-gen",
+    "crates/fem-solver",
     "tauri-app/src-tauri",
 ]
 resolver = "2"

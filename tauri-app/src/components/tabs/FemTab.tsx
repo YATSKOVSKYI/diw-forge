@@ -31,6 +31,7 @@ import {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { sceneRef } from "@/lib/sceneRef";
+import { FemSimulation } from "@/components/tabs/FemSimulation";
 
 // ── Sub-components ────────────────────────────────────────────────────────────
 
@@ -352,6 +353,9 @@ export function FemTab() {
   const layerMin    = useApp((s) => s.layerMin);
   const layerMax    = useApp((s) => s.layerMax);
   const secVis      = useApp((s) => s.sectionVisible);
+  const precision   = useApp((s) => s.precision);
+
+  const stepVal = precision === 4 ? 0.0001 : precision === 3 ? 0.001 : precision === 2 ? 0.01 : 0.1;
 
   // ── Trim Diagnostics State ────────────────────────────────────────────────
   const fileName = useApp((s) => s.fileName);
@@ -473,6 +477,8 @@ export function FemTab() {
           electrode_thickness:     scaffold.electrode_thickness,
           electrode_corner_radius: scaffold.electrode_corner_radius ?? 0,
           electrode_corner_mode:   scaffold.electrode_corner_mode ?? "vertical",
+          electrode_width:         scaffold.electrode_width,
+          electrode_height:        scaffold.electrode_height,
           fuse_layers: false,
           layer_spacing: scaffold.layer_spacing,
         };
@@ -524,6 +530,9 @@ export function FemTab() {
 
   return (
     <>
+      {/* ── Steady-state DC conduction solver (V, E, J, I, R, σ_eff) ─────────── */}
+      <FemSimulation />
+
       <Section title="Simulation preparation">
         <Switch
           label="Trim terminals"
@@ -542,7 +551,7 @@ export function FemTab() {
             <Slider
               label="Trimming offset" unit="mm"
               value={scaffold.trim_offset}
-              min={0.0} max={5.0} step={0.001} digits={3}
+              min={0.0} max={5.0} step={stepVal} digits={Math.max(2, precision)}
               onChange={(v) => setScaffold({ trim_offset: v })}
             />
             <div className="space-y-1.5 pt-1">
@@ -681,15 +690,47 @@ export function FemTab() {
           <Slider
             label="Electrode thickness" unit="mm"
             value={scaffold.electrode_thickness}
-            min={0.05} max={5.0} step={0.05} digits={2}
+            min={0.05} max={5.0} step={stepVal} digits={Math.max(2, precision)}
             onChange={(v) => setScaffold({ electrode_thickness: v })}
+          />
+        )}
+        {scaffold.electrodes_enabled && (
+          <Switch
+            label="Custom electrode width"
+            hint="Override auto-calculated width (X-axis)"
+            checked={scaffold.electrode_width > 0}
+            onChange={(v) => setScaffold({ electrode_width: v ? Math.round(scaffold.structure_length) : 0 })}
+          />
+        )}
+        {scaffold.electrodes_enabled && scaffold.electrode_width > 0 && (
+          <Slider
+            label="Electrode width" unit="mm"
+            value={scaffold.electrode_width}
+            min={1.0} max={100.0} step={stepVal} digits={precision}
+            onChange={(v) => setScaffold({ electrode_width: v })}
+          />
+        )}
+        {scaffold.electrodes_enabled && (
+          <Switch
+            label="Custom electrode height"
+            hint="Override auto-calculated height (Z-axis)"
+            checked={scaffold.electrode_height > 0}
+            onChange={(v) => setScaffold({ electrode_height: v ? Math.round(scaffold.layer_spacing * (scaffold.layer_count - 1) + scaffold.filament_diameter) : 0 })}
+          />
+        )}
+        {scaffold.electrodes_enabled && scaffold.electrode_height > 0 && (
+          <Slider
+            label="Electrode height" unit="mm"
+            value={scaffold.electrode_height}
+            min={1.0} max={100.0} step={stepVal} digits={precision}
+            onChange={(v) => setScaffold({ electrode_height: v })}
           />
         )}
         {scaffold.electrodes_enabled && (
           <Slider
             label="Corner fillet radius" unit="mm"
             value={scaffold.electrode_corner_radius ?? 0}
-            min={0.0} max={5.0} step={0.05} digits={2}
+            min={0.0} max={5.0} step={stepVal} digits={Math.max(2, precision)}
             onChange={(v) => setScaffold({ electrode_corner_radius: v })}
           />
         )}
