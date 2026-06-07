@@ -35,7 +35,7 @@ pub struct Csr {
 }
 
 impl Csr {
-    /// y = A·x
+    /// y = A·x (sequential).
     pub fn matvec(&self, x: &[f64], y: &mut [f64]) {
         for r in 0..self.n {
             let mut acc = 0.0;
@@ -44,6 +44,35 @@ impl Csr {
             }
             y[r] = acc;
         }
+    }
+
+    /// y = A·x, split across `nt` worker threads (rows are independent, so each
+    /// thread owns a disjoint slice of `y`).  Falls back to sequential for small
+    /// systems where threading overhead would dominate.
+    pub fn matvec_par(&self, x: &[f64], y: &mut [f64], nt: usize) {
+        if nt <= 1 || self.n < 20_000 {
+            self.matvec(x, y);
+            return;
+        }
+        let chunk = self.n.div_ceil(nt);
+        let row_ptr = &self.row_ptr;
+        let col_idx = &self.col_idx;
+        let vals = &self.vals;
+        std::thread::scope(|s| {
+            for (t, ychunk) in y.chunks_mut(chunk).enumerate() {
+                let base = t * chunk;
+                s.spawn(move || {
+                    for (local, yr) in ychunk.iter_mut().enumerate() {
+                        let r = base + local;
+                        let mut acc = 0.0;
+                        for idx in row_ptr[r]..row_ptr[r + 1] {
+                            acc += vals[idx] * x[col_idx[idx]];
+                        }
+                        *yr = acc;
+                    }
+                });
+            }
+        });
     }
 
     /// Extract the main diagonal (for the Jacobi preconditioner).

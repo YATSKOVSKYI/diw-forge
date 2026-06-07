@@ -33,9 +33,110 @@ pub trait LinearSolver {
     ) -> ConvergenceInfo;
 }
 
+/// Worker-thread count = logical CPUs (so the solve uses the whole processor).
+fn n_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+}
+
+/// Below this many DOFs, threading overhead outweighs the gain.
+const PAR_MIN: usize = 50_000;
+
 #[inline]
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Parallel dot product (chunked reduction across `nt` threads).
+fn pdot(a: &[f64], b: &[f64], nt: usize) -> f64 {
+    let n = a.len();
+    if nt <= 1 || n < PAR_MIN {
+        return dot(a, b);
+    }
+    let chunk = n.div_ceil(nt);
+    std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(nt);
+        for (ac, bc) in a.chunks(chunk).zip(b.chunks(chunk)) {
+            handles.push(s.spawn(move || dot(ac, bc)));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).sum()
+    })
+}
+
+/// Parallel fused update: `x += α·p` and `r -= α·ap`.
+fn par_axpy2(x: &mut [f64], r: &mut [f64], p: &[f64], ap: &[f64], alpha: f64, nt: usize) {
+    let n = x.len();
+    if nt <= 1 || n < PAR_MIN {
+        for i in 0..n {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * ap[i];
+        }
+        return;
+    }
+    let chunk = n.div_ceil(nt);
+    std::thread::scope(|s| {
+        for (((xc, rc), pc), apc) in x
+            .chunks_mut(chunk)
+            .zip(r.chunks_mut(chunk))
+            .zip(p.chunks(chunk))
+            .zip(ap.chunks(chunk))
+        {
+            s.spawn(move || {
+                for i in 0..xc.len() {
+                    xc[i] += alpha * pc[i];
+                    rc[i] -= alpha * apc[i];
+                }
+            });
+        }
+    });
+}
+
+/// Parallel search-direction update: `p = z + β·p`.
+fn par_pupdate(p: &mut [f64], z: &[f64], beta: f64, nt: usize) {
+    let n = p.len();
+    if nt <= 1 || n < PAR_MIN {
+        for i in 0..n {
+            p[i] = z[i] + beta * p[i];
+        }
+        return;
+    }
+    let chunk = n.div_ceil(nt);
+    std::thread::scope(|s| {
+        for (pc, zc) in p.chunks_mut(chunk).zip(z.chunks(chunk)) {
+            s.spawn(move || {
+                for i in 0..pc.len() {
+                    pc[i] = zc[i] + beta * pc[i];
+                }
+            });
+        }
+    });
+}
+
+/// Parallel Jacobi apply (`z = m⊙r`) or copy when there's no preconditioner.
+fn par_precond(z: &mut [f64], r: &[f64], minv: &Option<Vec<f64>>, nt: usize) {
+    let n = z.len();
+    match minv {
+        None => z.copy_from_slice(r),
+        Some(m) => {
+            if nt <= 1 || n < PAR_MIN {
+                for i in 0..n {
+                    z[i] = m[i] * r[i];
+                }
+                return;
+            }
+            let chunk = n.div_ceil(nt);
+            std::thread::scope(|s| {
+                for ((zc, rc), mc) in
+                    z.chunks_mut(chunk).zip(r.chunks(chunk)).zip(m.chunks(chunk))
+                {
+                    s.spawn(move || {
+                        for i in 0..zc.len() {
+                            zc[i] = mc[i] * rc[i];
+                        }
+                    });
+                }
+            });
+        }
+    }
 }
 
 /// CPU (Preconditioned) Conjugate Gradient — always available.
@@ -56,15 +157,21 @@ impl LinearSolver for CpuSolver {
     ) -> ConvergenceInfo {
         let t0 = std::time::Instant::now();
         let n = a.n;
+        let nt = n_threads();
+        let solver_name = if n >= PAR_MIN && nt > 1 {
+            format!("CPU PCG ({nt} threads)")
+        } else {
+            "CPU PCG".to_string()
+        };
 
         // Trivial / empty systems converge immediately.
-        let bnorm = dot(b, b).sqrt();
+        let bnorm = pdot(b, b, nt).sqrt();
         if n == 0 || bnorm == 0.0 {
             for xi in x.iter_mut() {
                 *xi = 0.0;
             }
             return ConvergenceInfo {
-                solver: self.name().to_string(),
+                solver: solver_name,
                 iterations: 0,
                 residual: 0.0,
                 converged: true,
@@ -83,31 +190,22 @@ impl LinearSolver for CpuSolver {
             ),
         };
 
-        let apply_precond = |r: &[f64], z: &mut [f64]| match &minv {
-            Some(m) => {
-                for i in 0..n {
-                    z[i] = m[i] * r[i];
-                }
-            }
-            None => z.copy_from_slice(r),
-        };
-
         let mut r = vec![0.0; n];
         let mut ax = vec![0.0; n];
-        a.matvec(x, &mut ax);
+        a.matvec_par(x, &mut ax, nt);
         for i in 0..n {
             r[i] = b[i] - ax[i];
         }
 
         let mut z = vec![0.0; n];
-        apply_precond(&r, &mut z);
+        par_precond(&mut z, &r, &minv, nt);
         let mut p = z.clone();
-        let mut rz = dot(&r, &z);
+        let mut rz = pdot(&r, &z, nt);
 
         let tol = cfg.tolerance * bnorm;
         let mut ap = vec![0.0; n];
         let mut iterations = 0;
-        let mut residual = dot(&r, &r).sqrt();
+        let mut residual = pdot(&r, &r, nt).sqrt();
         let mut converged = residual <= tol;
 
         // Convergence is geometric in the log of the residual, so map progress
@@ -121,17 +219,14 @@ impl LinearSolver for CpuSolver {
         };
 
         while iterations < cfg.max_iterations && !converged {
-            a.matvec(&p, &mut ap);
-            let p_ap = dot(&p, &ap);
+            a.matvec_par(&p, &mut ap, nt);
+            let p_ap = pdot(&p, &ap, nt);
             if p_ap.abs() < 1e-300 {
                 break;
             }
             let alpha = rz / p_ap;
-            for i in 0..n {
-                x[i] += alpha * p[i];
-                r[i] -= alpha * ap[i];
-            }
-            residual = dot(&r, &r).sqrt();
+            par_axpy2(x, &mut r, &p, &ap, alpha, nt);
+            residual = pdot(&r, &r, nt).sqrt();
             iterations += 1;
             if iterations & 63 == 0 {
                 report("Solving linear system", frac_of(residual, iterations));
@@ -140,17 +235,15 @@ impl LinearSolver for CpuSolver {
                 converged = true;
                 break;
             }
-            apply_precond(&r, &mut z);
-            let rz_new = dot(&r, &z);
+            par_precond(&mut z, &r, &minv, nt);
+            let rz_new = pdot(&r, &z, nt);
             let beta = rz_new / rz;
-            for i in 0..n {
-                p[i] = z[i] + beta * p[i];
-            }
+            par_pupdate(&mut p, &z, beta, nt);
             rz = rz_new;
         }
 
         ConvergenceInfo {
-            solver: self.name().to_string(),
+            solver: solver_name,
             iterations,
             residual: residual / bnorm,
             converged,
