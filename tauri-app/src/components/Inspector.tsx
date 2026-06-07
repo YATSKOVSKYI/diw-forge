@@ -25,7 +25,7 @@ const TITLES: Record<Tab, { title: string; sub: string }> = {
   export:    { title: "Export",    sub: "Triangle mesh · CAD B-Rep · G-code" },
   scaffold:  { title: "Scaffold",  sub: "Parametric U-shape lattice" },
   substrate: { title: "Substrate", sub: "Glass print plate" },
-  simulate:  { title: "Simulate",  sub: "DIW print simulation" },
+  simulate:  { title: "DIW",       sub: "DIW print simulation" },
   fem:       { title: "FEM prep",  sub: "Simulation-ready B-Rep cap sweep" },
 };
 

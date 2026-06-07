@@ -23,7 +23,7 @@ const TABS: TabDef[] = [
   { key: "scaffold",  label: "Build",     Icon: Wrench,      tip: "Scaffold generator" },
   { key: "figures",   label: "Figures",   Icon: Images,      tip: "Publication figures · dimensioned views · vector SVG export" },
   { key: "substrate", label: "Substrate", Icon: GlassWater,  tip: "Glass print plate" },
-  { key: "simulate",  label: "Simulate",  Icon: PlayCircle,  tip: "DIW print simulation" },
+  { key: "simulate",  label: "DIW",       Icon: PlayCircle,  tip: "DIW print simulation" },
   { key: "fem",       label: "FEM",       Icon: Cpu,         tip: "FEM simulation preparation" },
 ];
 

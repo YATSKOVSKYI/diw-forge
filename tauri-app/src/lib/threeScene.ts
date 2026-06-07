@@ -122,6 +122,8 @@ export class ThreeScene {
   private running = true;
   private loopFn?: (now: number) => void;
   private simProgressUniform = { value: 999999.0 };
+  private simTotalDistUniform = { value: 0.0 };
+  private simReverseUniform   = { value: 0.0 };
 
   // ── Orientation gizmo (DOM-driven, no WebGL overhead) ────────────────────
   // Each axis ball is a <button> in React; ThreeScene projects world-axis
@@ -957,6 +959,8 @@ export class ThreeScene {
 
   private injectShaderReveal(shader: any) {
     shader.uniforms.uProgress = this.simProgressUniform;
+    shader.uniforms.uTotalDist = this.simTotalDistUniform;
+    shader.uniforms.uReverse = this.simReverseUniform;
 
     shader.vertexShader = shader.vertexShader.replace(
       "#include <common>",
@@ -980,6 +984,8 @@ export class ThreeScene {
       `
       #include <common>
       uniform float uProgress;
+      uniform float uTotalDist;
+      uniform float uReverse;
       varying float vPathProgress;
       `
     );
@@ -988,7 +994,8 @@ export class ThreeScene {
       "void main() {",
       `
       void main() {
-        if (vPathProgress > uProgress) {
+        float prog = uReverse > 0.5 ? (uTotalDist - vPathProgress) : vPathProgress;
+        if (prog > uProgress) {
           discard;
         }
       `
