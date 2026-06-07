@@ -246,6 +246,61 @@ fn streamlines_stay_inside_domain() {
 }
 
 #[test]
+fn floating_islands_are_dropped() {
+    // A conductor spanning both electrodes, plus an isolated island that touches
+    // neither electrode.  The island must be removed (else the system is
+    // singular) and the solve must converge to a finite, positive resistance.
+    use gcode_parser::{Segment, SectionType};
+    let seg = |a: [f32; 3], b: [f32; 3]| Segment {
+        start: a,
+        end: b,
+        section: SectionType::Infill,
+        layer: 0,
+        is_extrusion: true,
+    };
+    let segments = vec![
+        // Main bar along X, electrode-to-electrode.
+        seg([0.0, 1.0, 0.0], [8.0, 1.0, 0.0]),
+        // Isolated island in the middle, far from both X-ends and disconnected.
+        seg([3.5, 5.0, 0.0], [4.5, 5.0, 0.0]),
+    ];
+
+    let input = SimulationInput {
+        enabled: true,
+        input_mode: InputMode::Voltage,
+        voltage: 1.0,
+        input_current: 0.0,
+        sigma_scaffold: 1.0,
+        sigma_silver: 6.3e4,
+        electrode_mode: ElectrodeMode::DirichletContact,
+        current_axis: CurrentAxis::X,
+        source_at_max: false,
+        effective_length: EffectiveLengthMode::AutoTrimmed,
+        cross_section: CrossSectionMode::BoundingBox,
+        filament_diameter: 0.6,
+        contact_depth: None,
+        mesh: MeshSettings {
+            target_element_size: 0.3,
+            refine_electrodes: false,
+            mesh_type: MeshType::Voxel,
+            weld_contacts: true,
+        },
+        solver: SolverSettings::default(),
+        max_glyphs: 0,
+    };
+
+    let sim = crate::run_simulation(9, &segments, &input).expect("sim runs");
+    assert!(sim.summary.convergence.converged, "should converge after dropping island");
+    assert!(
+        sim.summary.resistance.is_finite() && sim.summary.resistance > 0.0,
+        "R must be finite/positive, got {}",
+        sim.summary.resistance
+    );
+    // Potential must be finite everywhere (no floating NaNs).
+    assert!(sim.potential.iter().all(|v| v.is_finite()));
+}
+
+#[test]
 fn voxel_mesh_from_segments_runs() {
     // A small grid of crossing filaments should mesh and solve without panic,
     // and yield a finite, positive resistance.

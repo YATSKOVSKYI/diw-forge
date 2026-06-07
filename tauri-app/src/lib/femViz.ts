@@ -125,7 +125,12 @@ export function buildMeshWireframe(geo: MeshGeometry, opacity: number): THREE.Li
   const push = (a: number, b: number) => {
     out.push(pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2], pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2]);
   };
-  for (let q = 0; q < quads.length; q += 4) {
+  // Cap the wireframe so a very fine mesh can't blow up the GPU buffer.
+  const faceCount = quads.length / 4;
+  const MAX_FACES = 150_000;
+  const stride = faceCount > MAX_FACES ? Math.ceil(faceCount / MAX_FACES) : 1;
+  for (let f = 0; f < faceCount; f += stride) {
+    const q = f * 4;
     const a = quads[q], b = quads[q + 1], c = quads[q + 2], d = quads[q + 3];
     push(a, b);
     push(b, c);
@@ -294,46 +299,68 @@ export function buildStreamTubes(
   const indices: number[] = [];
   let vbase = 0;
 
-  let v = 0;
+  // Cap the number of tubes so a dense seed/subdiv setting can't OOM the GPU.
+  const MAX_TUBES = 6000;
+  const lineStride = sl.counts.length > MAX_TUBES ? Math.ceil(sl.counts.length / MAX_TUBES) : 1;
+
+  let v = 0; // running vertex index into sl.positions/sl.scalar
   for (let line = 0; line < sl.counts.length; line++) {
     const c = sl.counts[line];
-    if (c >= 2) {
+    if (c >= 2 && line % lineStride === 0) {
+      // Drop consecutive duplicate points — a centripetal Catmull-Rom curve
+      // divides by their spacing and yields NaN geometry on duplicates.
       const pts: THREE.Vector3[] = [];
+      const scalarIdx: number[] = [];
       for (let s = 0; s < c; s++) {
         const a = v + s;
-        pts.push(new THREE.Vector3(sl.positions[a * 3], sl.positions[a * 3 + 1], sl.positions[a * 3 + 2]));
-      }
-      const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
-      const tubularSegments = Math.min(200, Math.max(4, c * 2));
-      const radialSegments = 6;
-      const tube = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
-      const tp = tube.getAttribute("position");
-      const tn = tubularSegments; // rings = segments+1
-      // Mean scalar of the source polyline for colour, plus arc param per ring.
-      for (let i = 0; i < tp.count; i++) {
-        positions.push(tp.getX(i), tp.getY(i), tp.getZ(i));
-        const ring = Math.floor(i / (radialSegments + 1));
-        const t = ring / tn; // 0..1 along tube
-        params.push(t);
-        // Colour by the source scalar interpolated along the polyline.
-        let col: [number, number, number];
-        if (o.streamlineColorMode === "fixed") {
-          col = [fixed.r, fixed.g, fixed.b];
-        } else {
-          const si = v + Math.min(c - 1, Math.round(t * (c - 1)));
-          col = rainbow(norm(sl.scalar[si], lo, hi));
+        const p = new THREE.Vector3(sl.positions[a * 3], sl.positions[a * 3 + 1], sl.positions[a * 3 + 2]);
+        if (pts.length === 0 || pts[pts.length - 1].distanceToSquared(p) > 1e-12) {
+          pts.push(p);
+          scalarIdx.push(a);
         }
-        colors.push(col[0], col[1], col[2]);
       }
-      const tIdx = tube.getIndex()!;
-      for (let i = 0; i < tIdx.count; i++) indices.push(vbase + tIdx.getX(i));
-      vbase += tp.count;
-      tube.dispose();
+      if (pts.length >= 2) {
+        const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
+        const tubularSegments = Math.min(160, Math.max(4, pts.length * 2));
+        const radialSegments = 6;
+        const tube = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
+        const tp = tube.getAttribute("position");
+        for (let i = 0; i < tp.count; i++) {
+          const x = tp.getX(i);
+          if (!Number.isFinite(x)) continue; // skip any degenerate ring
+          positions.push(x, tp.getY(i), tp.getZ(i));
+          const ring = Math.floor(i / (radialSegments + 1));
+          const t = ring / tubularSegments; // 0..1 along the tube
+          params.push(t);
+          let col: [number, number, number];
+          if (o.streamlineColorMode === "fixed") {
+            col = [fixed.r, fixed.g, fixed.b];
+          } else {
+            const si = scalarIdx[Math.min(scalarIdx.length - 1, Math.round(t * (scalarIdx.length - 1)))];
+            col = rainbow(norm(sl.scalar[si], lo, hi));
+          }
+          colors.push(col[0], col[1], col[2]);
+        }
+        // Only emit indices if the whole ring set was finite (keeps it simple
+        // and avoids dangling indices on the rare degenerate tube).
+        if (positions.length / 3 - vbase === tp.count) {
+          const tIdx = tube.getIndex()!;
+          for (let i = 0; i < tIdx.count; i++) indices.push(vbase + tIdx.getX(i));
+          vbase += tp.count;
+        } else {
+          // Roll back this tube's vertices to stay consistent.
+          positions.length = vbase * 3;
+          colors.length = vbase * 3;
+          params.length = vbase;
+        }
+        tube.dispose();
+      }
     }
     v += c;
   }
 
-  if (positions.length === 0) return null;
+  if (positions.length === 0 || indices.length === 0) return null;
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
