@@ -17,7 +17,7 @@ use fem_solver::types::{
     StreamlineOptions, StreamlinePayload, VisualizationPayload,
 };
 use fem_solver::{
-    generate_mesh_with_progress, run_simulation_with_progress, CachedSimulation, FemMesh,
+    generate_mesh_with_progress, solve_on_mesh_with_progress, CachedSimulation, FemMesh,
 };
 use gcode_parser::{ParseResult, Segment, SectionType};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,37 @@ fn registry() -> &'static Mutex<HashMap<u64, CachedSimulation>> {
 fn next_id() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(1);
     COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Most-recently generated mesh, kept so "Run" can reuse it instead of
+/// re-voxelizing when nothing mesh-affecting changed since "Generate mesh".
+fn draft_mesh() -> &'static Mutex<Option<(u64, FemMesh)>> {
+    static DRAFT: OnceLock<Mutex<Option<(u64, FemMesh)>>> = OnceLock::new();
+    DRAFT.get_or_init(|| Mutex::new(None))
+}
+
+/// Hash of everything that affects mesh *geometry* (not σ, which is re-applied
+/// cheaply on reuse).  Computed over the prepared segments + mesh parameters.
+fn mesh_signature(segments: &[Segment], input: &SimulationInput) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    input.filament_diameter.to_bits().hash(&mut h);
+    input.mesh.target_element_size.to_bits().hash(&mut h);
+    input.mesh.weld_contacts.hash(&mut h);
+    (input.mesh.mesh_type as u8).hash(&mut h);
+    input.current_axis.index().hash(&mut h);
+    input.source_at_max.hash(&mut h);
+    input.contact_depth.map(|c| c.to_bits()).unwrap_or(0).hash(&mut h);
+    for s in segments {
+        for p in [s.start, s.end] {
+            for c in p {
+                c.to_bits().hash(&mut h);
+            }
+        }
+        s.is_extrusion.hash(&mut h);
+        (s.section as u8).hash(&mut h);
+    }
+    h.finish()
 }
 
 // ── Geometry preparation (visibility filter + terminal trim) ───────────────────
@@ -181,8 +212,14 @@ pub async fn fem_generate_mesh(
         let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
         let mesh = generate_mesh_with_progress(&segments, &input, &report)
             .map_err(|e| e.to_string())?;
+        let geo = mesh_geometry(&mesh);
+        // Cache the mesh so a following "Run" reuses it instead of re-meshing.
+        let sig = mesh_signature(&segments, &input);
+        if let Ok(mut d) = draft_mesh().lock() {
+            *d = Some((sig, mesh));
+        }
         report("Done", 1.0);
-        Ok(mesh_geometry(&mesh))
+        Ok(geo)
     })
     .await
     .map_err(|e| format!("mesh task failed: {e}"))?
@@ -210,12 +247,37 @@ pub async fn fem_run_simulation(
     geometry: Option<FemGeometryOptions>,
 ) -> Result<FemResultSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if !input.enabled {
+            return Err("FEM simulation is disabled".to_string());
+        }
         let report = emitter(window);
         let opts = geometry.unwrap_or_default();
         let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
+        let sig = mesh_signature(&segments, &input);
+
+        // Reuse the mesh from a prior "Generate mesh" when nothing
+        // mesh-affecting changed — only σ is re-applied (it's cheap and doesn't
+        // change geometry).  Otherwise voxelize fresh.
+        let mesh = {
+            let reuse = draft_mesh()
+                .lock()
+                .ok()
+                .and_then(|d| d.as_ref().filter(|(s, _)| *s == sig).map(|(_, m)| m.clone()));
+            match reuse {
+                Some(mut m) => {
+                    for s in m.element_sigma.iter_mut() {
+                        *s = input.sigma_scaffold;
+                    }
+                    report("Reusing mesh", 0.4);
+                    m
+                }
+                None => generate_mesh_with_progress(&segments, &input, &|st, f| report(st, f * 0.4))
+                    .map_err(|e| e.to_string())?,
+            }
+        };
+
         let id = next_id();
-        let sim = run_simulation_with_progress(id, &segments, &input, &report)
-            .map_err(|e| e.to_string())?;
+        let sim = solve_on_mesh_with_progress(id, mesh, &input, &|st, f| report(st, 0.4 + f * 0.6));
         report("Done", 1.0);
         let cached = sim.into_cached();
         let summary = cached.summary.clone();

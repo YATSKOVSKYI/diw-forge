@@ -586,6 +586,15 @@ export class ThreeScene {
       this.femGroup.name = "femOverlay";
       this.modelGroup.add(this.femGroup);
     }
+    // Harden every overlay object: skip frustum culling (procedural geometry can
+    // yield a NaN bounding sphere → render-time errors) and keep it out of the
+    // shadow pass (avoids custom depth-material shader edge cases).
+    object.traverse((o) => {
+      const r = o as THREE.Mesh;
+      r.frustumCulled = false;
+      r.castShadow = false;
+      r.receiveShadow = false;
+    });
     this.femGroup.add(object);
     // Newly-built overlay materials inherit the current cut-plane clip.
     this.applyFemOverlayClip();
