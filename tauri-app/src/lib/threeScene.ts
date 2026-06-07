@@ -891,6 +891,21 @@ export class ThreeScene {
   }
 
   private applyModelTransform() {
+    if (this.simNozzleGroup) {
+      this.modelGroup.matrix.makeTranslation(0, 0, this.substrateLift);
+      this.modelGroup.matrixWorldNeedsUpdate = true;
+      if (this.baseBounds) {
+        this.lastBounds = {
+          min: this.baseBounds.min.clone().add(new THREE.Vector3(0, 0, this.substrateLift)),
+          max: this.baseBounds.max.clone().add(new THREE.Vector3(0, 0, this.substrateLift)),
+        };
+      } else {
+        this.lastBounds = null;
+      }
+      this.updateGroundAndShadowCamera();
+      return;
+    }
+
     const bounds = this.baseBounds;
     if (!bounds) {
       this.modelGroup.matrix.identity();
@@ -3621,8 +3636,8 @@ export class ThreeScene {
     // centre-line: nozzle_Z = bead_center_Z + bendR.
     this.simNozzleLift = (params.filamentDiameter / 2) * 1.4;
 
-    // Ignore params.zOffset and use 0 because the nozzle group is added as a child of modelGroup
-    const zOff = 0;
+    // Use substrateLift because the nozzle group is added to the scene in world space
+    const zOff = this.substrateLift;
 
     // Keep reference for lightweight colour updates in updateSimMaterial().
     this.simSegments = segments;
@@ -3683,6 +3698,8 @@ export class ThreeScene {
     this.simNozzleGroup.visible = false;
     this.scene.add(this.simNozzleGroup); // Add to scene (world) so it does not inherit parent rotation
 
+    this.applyModelTransform();
+
     return totalDist;
   }
 
@@ -3711,7 +3728,7 @@ export class ThreeScene {
 
     // ── Move nozzle ──────────────────────────────────
     if (this.simNozzleGroup) {
-      if (distanceMm > 0 && segIdx < n) {
+      if (distanceMm >= 0 && segIdx < n) {
         const off0 = segIdx * 6;     // start of segment in position flat-array
         const off1 = segIdx * 6 + 3; // end   of segment
         const pos  = this.simAllPositions;

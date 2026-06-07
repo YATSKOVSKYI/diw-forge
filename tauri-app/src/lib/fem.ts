@@ -254,14 +254,18 @@ export function defaultSimulationInput(filamentDiameter: number): SimulationInpu
     filament_diameter: filamentDiameter,
     contact_depth: null,
     mesh: {
-      // ~3 voxels across the filament resolves inter-layer overlap and gives
-      // several elements per cross-section (more streamlines per filament).
-      target_element_size: Math.max(0.04, filamentDiameter / 3),
+      // ~2 voxels across the filament: keeps the node count (and CG iteration
+      // budget) reasonable while `weld_contacts` still bridges the inter-layer
+      // overlap.  Going finer (e.g. d/3) multiplies nodes and can exceed the CG
+      // iteration cap → a half-solved, "only a corner is hot" field.
+      target_element_size: Math.max(0.05, filamentDiameter / 2),
       refine_electrodes: false,
       mesh_type: "voxel",
       weld_contacts: true,
     },
-    solver: { prefer_gpu: false, tolerance: 1e-8, max_iterations: 5000, preconditioner: "jacobi" },
+    // Generous iteration budget so finer meshes still converge (Jacobi-PCG on a
+    // big Poisson system can need many thousands of iterations).
+    solver: { prefer_gpu: false, tolerance: 1e-7, max_iterations: 30000, preconditioner: "jacobi" },
     max_glyphs: 20000,
   };
 }
