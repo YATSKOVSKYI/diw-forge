@@ -776,7 +776,7 @@ export function FemSimulation() {
           />
           <Switch
             label="Weld filament contacts"
-            hint="Connects overlapping layers / crossings (recommended). Off = ideal cylinders only — layers may disconnect."
+            hint="OFF = true filament radius (honest cross-section / σ_eff). Turn ON only if layers come out disconnected — it thickens filaments and inflates σ_eff."
             checked={input.mesh.weld_contacts}
             onChange={(v) => patch({ mesh: { ...input.mesh, weld_contacts: v } })}
           />
@@ -786,7 +786,7 @@ export function FemSimulation() {
           </p>
           <Switch
             label="Prefer GPU (Tesla V100)"
-            hint="Uses CUDA path when available; CPU fallback otherwise"
+            hint="GPU compute path is a build-time feature; until enabled the solver runs multi-threaded on all CPU cores (see solver name in Results)."
             checked={input.solver.prefer_gpu}
             onChange={(v) => patch({ solver: { ...input.solver, prefer_gpu: v } })}
           />

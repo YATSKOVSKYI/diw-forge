@@ -261,7 +261,10 @@ export function defaultSimulationInput(filamentDiameter: number): SimulationInpu
       target_element_size: Math.max(0.05, filamentDiameter / 2),
       refine_electrodes: false,
       mesh_type: "voxel",
-      weld_contacts: true,
+      // Off: the true radius gives an honest cross-section (correct σ_eff).
+      // Layers still connect at crossings via 26-connectivity.  Turn on only if
+      // a model disconnects.
+      weld_contacts: false,
     },
     // Generous iteration budget so finer meshes still converge (Jacobi-PCG on a
     // big Poisson system can need many thousands of iterations).

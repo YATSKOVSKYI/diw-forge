@@ -246,6 +246,29 @@ fn streamlines_stay_inside_domain() {
 }
 
 #[test]
+fn parallel_solver_matches_analytic_on_large_block() {
+    // Big enough (>50k DOFs) to exercise the multi-threaded CG kernels; result
+    // must still match R = L/(σ·A) exactly.
+    let (lx, ly, lz) = (20.0f32, 10.0f32, 10.0f32);
+    let h = 0.25; // ~136k nodes
+    let sigma = 1.0;
+    let dv = 1.0;
+    let input = block_input(sigma, dv, h);
+    let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
+    assert!(mesh.node_count() > 50_000, "want a large system, got {}", mesh.node_count());
+    let sim = solve_on_mesh(1, mesh, &input);
+
+    let r_expected = lx as f64 / (sigma * (ly * lz) as f64);
+    assert!(
+        (sim.summary.resistance - r_expected).abs() / r_expected < 1e-3,
+        "parallel R {} vs expected {}",
+        sim.summary.resistance,
+        r_expected
+    );
+    assert!(sim.summary.convergence.converged);
+}
+
+#[test]
 fn floating_islands_are_dropped() {
     // A conductor spanning both electrodes, plus an isolated island that touches
     // neither electrode.  The island must be removed (else the system is

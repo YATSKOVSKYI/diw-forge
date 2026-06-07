@@ -173,10 +173,14 @@ pub struct MeshSettings {
     pub refine_electrodes: bool,
     #[serde(default)]
     pub mesh_type: MeshType,
-    /// Weld filament contacts: a voxel is conductive when its cube (not just its
-    /// centre) reaches a filament, guaranteeing overlapping layers / crossings
-    /// stay electrically connected.  Default on.
-    #[serde(default = "default_true")]
+    /// Weld filament contacts: enlarge the occupancy radius to r + ½·h so faint
+    /// contacts bridge.  **Off by default** — it also thickens every filament
+    /// (inflating the conductive cross-section, hence σ_eff) and can merge
+    /// closely-spaced filaments into a solid sheet.  With the true radius,
+    /// overlapping layers still connect at crossings (adjacent voxels share a
+    /// face) via the 26-connectivity component check, so welding is only a
+    /// fallback for geometry that would otherwise disconnect.
+    #[serde(default)]
     pub weld_contacts: bool,
 }
 
@@ -186,7 +190,7 @@ impl Default for MeshSettings {
             target_element_size: 0.2,
             refine_electrodes: false,
             mesh_type: MeshType::Voxel,
-            weld_contacts: true,
+            weld_contacts: false,
         }
     }
 }

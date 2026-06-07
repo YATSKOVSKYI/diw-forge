@@ -153,8 +153,10 @@ impl std::fmt::Display for MeshError {
 }
 impl std::error::Error for MeshError {}
 
-/// Upper bound on grid cells to keep memory/time bounded on the CPU path.
-const VOXEL_CAP: u64 = 8_000_000;
+/// Upper bound on grid cells.  Parallel voxelization + a multi-threaded solver
+/// make large grids practical on a strong workstation, so this is set high; the
+/// effective size is still driven by the user's element-size setting.
+const VOXEL_CAP: u64 = 64_000_000;
 
 /// Voxelize the capsule-union of `segments` into a hex mesh.
 ///
@@ -251,28 +253,43 @@ fn finish_voxel_mesh(
     let mut occ = vec![false; nx * ny * nz];
     let cell = |i: usize, j: usize, k: usize| (k * ny + j) * nx + i;
 
-    for k in 0..nz {
-        // Voxelization dominates meshing time → report progress per Z-slab.
-        report("Meshing scaffold", 0.8 * k as f32 / nz as f32);
-        let cz = origin[2] + (k as f32 + 0.5) * h;
-        for j in 0..ny {
-            let cy = origin[1] + (j as f32 + 0.5) * h;
-            for i in 0..nx {
-                let cx = origin[0] + (i as f32 + 0.5) * h;
-                let p = [cx, cy, cz];
-                // Conductive if the voxel centre is within r of any segment.
-                let mut inside = false;
-                for s in &extr {
-                    if dist2_point_segment(p, s.start, s.end) <= r2 {
-                        inside = true;
-                        break;
+    // Voxelization dominates meshing time and every voxel is independent, so we
+    // split the Z-slabs across all CPU cores.
+    report("Meshing scaffold", 0.1);
+    {
+        let nt = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let slab = ny * nx; // cells per Z-slab
+        let kpt = nz.div_ceil(nt.max(1)); // slabs per thread
+        let chunk_cells = kpt * slab;
+        let extr_ref = &extr;
+        std::thread::scope(|s| {
+            for (t, occ_chunk) in occ.chunks_mut(chunk_cells.max(1)).enumerate() {
+                let k0 = t * kpt;
+                s.spawn(move || {
+                    for (kk, slab_occ) in occ_chunk.chunks_mut(slab).enumerate() {
+                        let k = k0 + kk;
+                        let cz = origin[2] + (k as f32 + 0.5) * h;
+                        for j in 0..ny {
+                            let cy = origin[1] + (j as f32 + 0.5) * h;
+                            for i in 0..nx {
+                                let cx = origin[0] + (i as f32 + 0.5) * h;
+                                let p = [cx, cy, cz];
+                                let mut inside = false;
+                                for sg in extr_ref.iter() {
+                                    if dist2_point_segment(p, sg.start, sg.end) <= r2 {
+                                        inside = true;
+                                        break;
+                                    }
+                                }
+                                if inside {
+                                    slab_occ[j * nx + i] = true;
+                                }
+                            }
+                        }
                     }
-                }
-                if inside {
-                    occ[cell(i, j, k)] = true;
-                }
+                });
             }
-        }
+        });
     }
 
     // ── Keep only the conductive region connected to the electrodes ──────────
