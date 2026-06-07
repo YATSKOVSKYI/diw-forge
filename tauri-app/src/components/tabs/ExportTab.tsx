@@ -14,7 +14,7 @@ import {
   type ExportResult,
   type GcodeExportResult,
 } from "@/lib/types";
-import { applyTransformToParseResult } from "@/lib/transform";
+import { rebuildAndSortParseResult } from "@/lib/transform";
 import { cn } from "@/lib/utils";
 
 type MeshFormat = "stl" | "obj" | "step";
@@ -54,7 +54,7 @@ export function ExportTab() {
       const cmd = format === "stl" ? "export_stl"
                 : format === "obj" ? "export_obj"
                                    : "export_step";
-      const transformedParsed = applyTransformToParseResult(parsed, transform);
+      const transformedParsed = rebuildAndSortParseResult(parsed, transform);
       const res = await invoke<ExportResult>(cmd, {
         parsed: transformedParsed,
         params: tube,
@@ -114,7 +114,7 @@ export function ExportTab() {
         fuse_layers:             false,
         layer_spacing:       scaffold.layer_spacing,
       };
-      const transformedParsed = applyTransformToParseResult(parsed, transform);
+      const transformedParsed = rebuildAndSortParseResult(parsed, transform);
       const res = await invoke<BrepExportResult>("export_brep_step", {
         parsed:         transformedParsed,
         brepParams,
@@ -146,7 +146,7 @@ export function ExportTab() {
     setBusy("gcode");
     setStatus(null);
     try {
-      const transformedParsed = applyTransformToParseResult(parsed, transform);
+      const transformedParsed = rebuildAndSortParseResult(parsed, transform);
       const res = await invoke<GcodeExportResult>("export_gcode", {
         parsed: transformedParsed,
         path,

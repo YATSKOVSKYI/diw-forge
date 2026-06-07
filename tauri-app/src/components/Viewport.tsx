@@ -13,6 +13,7 @@ import {
   sectionVisibilityMask, type MeshData,
 } from "@/lib/types";
 import { useApp } from "@/store";
+import { rebuildAndSortParseResult } from "@/lib/transform";
 import { cn } from "@/lib/utils";
 
 // Width of the floating glass panels (ActivityBar + Inspector).
@@ -221,6 +222,8 @@ export function Viewport() {
       layerMin, layerMax,
       trimActive, activeOffset, activeSide,
       activeWidth, activeLength, activeArcRadius, activeFuse,
+      simMode: sim.mode,
+      transform: sim.mode ? transform : null,
     });
 
     const applyMesh = (data: { geom: THREE.BufferGeometry; edgesGeom: THREE.BufferGeometry | null } | MeshData) => {
@@ -251,8 +254,12 @@ export function Viewport() {
       }, 300);
 
       try {
+        const transformedParsed = sim.mode
+          ? rebuildAndSortParseResult(parsed, transform)
+          : parsed;
+
         const ipcArgs = {
-          parsed,
+          parsed: transformedParsed,
           params: tube,
           showTravel,
           sectionVisible: sectionVisibilityMask(secVis),
@@ -382,20 +389,17 @@ export function Viewport() {
     const scene = localScene.current;
     if (!scene) return;
     if (sim.mode && parsed) {
-      const substrateLift = (transform.place_on_bed && substrate.enabled)
-        ? substrate.thickness : 0;
-      const zOffset = transform.place_on_bed
-        ? -(parsed.bounds_min[2] - scaffold.filament_diameter / 2) + substrateLift : 0;
-      const totalDist = scene.setSimSegments(parsed.segments, showTravel, {
+      const transformedParsed = rebuildAndSortParseResult(parsed, transform);
+      const totalDist = scene.setSimSegments(transformedParsed.segments, showTravel, {
         filamentDiameter: tube.diameter,
         layerSpacing:     scaffold.layer_spacing,
         material,
-        zOffset,
+        zOffset:          0,
       });
       simTotalRef.current = totalDist;
 
       // Compute speed and time mapping for each segment
-      const minLayer = parsed.segments.reduce((min, s) => s.layer < min ? s.layer : min, Infinity);
+      const minLayer = transformedParsed.segments.reduce((min, s) => s.layer < min ? s.layer : min, Infinity);
       let cumTime = 0;
       let cumDist = 0;
       const printSpeedSec = (scaffold.print_speed || 600) / 60;
@@ -404,7 +408,7 @@ export function Viewport() {
       const zSpeedSec = (scaffold.z_speed || 600) / 60;
       const firstLayerMult = scaffold.first_layer_speed !== undefined ? scaffold.first_layer_speed : 0.5;
 
-      const timeSegments = parsed.segments.map((seg) => {
+      const timeSegments = transformedParsed.segments.map((seg) => {
         const dx = seg.end[0] - seg.start[0];
         const dy = seg.end[1] - seg.start[1];
         const dz = seg.end[2] - seg.start[2];
