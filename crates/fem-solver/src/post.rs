@@ -328,6 +328,9 @@ struct NodalField<'a> {
     jn: Vec<[f64; 3]>,
     /// Node potential (for colour-by-V), V.
     vn: &'a [f64],
+    /// Tet meshes have no structured grid → bin tets into voxel cells for
+    /// O(1)-ish point location.  Keyed by `(k*ny+j)*nx+i`.
+    tet_bins: std::collections::HashMap<i64, Vec<u32>>,
 }
 
 impl<'a> NodalField<'a> {
@@ -335,9 +338,11 @@ impl<'a> NodalField<'a> {
         let n = mesh.node_count();
         let mut jn = vec![[0.0f64; 3]; n];
         let mut cnt = vec![0u32; n];
-        for (e, elem) in mesh.elements.iter().enumerate() {
+        // Average each element's J onto its nodes (hexes then tets — matches the
+        // `fields` ordering produced by `element_fields`).
+        for (e, cell) in mesh.cells().enumerate() {
             let j = fields[e].j;
-            for &node in elem {
+            for &node in cell.ids() {
                 let id = node as usize;
                 jn[id][0] += j[0];
                 jn[id][1] += j[1];
@@ -353,16 +358,56 @@ impl<'a> NodalField<'a> {
                 jn[id][2] /= c;
             }
         }
-        Self { mesh, jn, vn: v }
+
+        // Spatial hash for tet point-location.
+        let mut tet_bins = std::collections::HashMap::new();
+        if !mesh.tets.is_empty() {
+            let h = mesh.h;
+            let (nx, ny) = (mesh.dims[0] as i64, mesh.dims[1] as i64);
+            let vox = |c: [f32; 3]| -> [i64; 3] {
+                [
+                    ((c[0] - mesh.origin[0]) / h).floor() as i64,
+                    ((c[1] - mesh.origin[1]) / h).floor() as i64,
+                    ((c[2] - mesh.origin[2]) / h).floor() as i64,
+                ]
+            };
+            for (ti, t) in mesh.tets.iter().enumerate() {
+                let mut lo = [i64::MAX; 3];
+                let mut hi = [i64::MIN; 3];
+                for &nd in t {
+                    let b = vox(mesh.nodes[nd as usize]);
+                    for d in 0..3 {
+                        lo[d] = lo[d].min(b[d]);
+                        hi[d] = hi[d].max(b[d]);
+                    }
+                }
+                for k in lo[2]..=hi[2] {
+                    for j in lo[1]..=hi[1] {
+                        for i in lo[0]..=hi[0] {
+                            let key = (k * ny + j) * nx + i;
+                            tet_bins.entry(key).or_insert_with(Vec::new).push(ti as u32);
+                        }
+                    }
+                }
+            }
+        }
+
+        Self { mesh, jn, vn: v, tet_bins }
     }
 
-    /// Trilinearly sample (J, V) at world point `p`, or `None` if `p` is outside
-    /// the conductive domain (the streamline must then terminate).
+    /// Sample (J, V) at world point `p`, or `None` outside the conductive domain.
     fn sample(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
+        if self.mesh.tets.is_empty() {
+            self.sample_hex(p)
+        } else {
+            self.sample_tet(p)
+        }
+    }
+
+    fn sample_hex(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
         let m = self.mesh;
         let h = m.h;
         let (nx, ny, nz) = (m.dims[0], m.dims[1], m.dims[2]);
-        // Locate the voxel containing p.
         let fi = (p[0] - m.origin[0]) / h;
         let fj = (p[1] - m.origin[1]) / h;
         let fk = (p[2] - m.origin[2]) / h;
@@ -373,14 +418,11 @@ impl<'a> NodalField<'a> {
         if i >= nx || j >= ny || k >= nz {
             return None;
         }
-        // Must be a conductive voxel.
         if m.cell_element[(k * ny + j) * nx + i] < 0 {
             return None;
         }
-        // Local coords within the voxel ∈ [0,1].
         let (lx, ly, lz) = (fi - i as f32, fj - j as f32, fk - k as f32);
         let elem = &m.elements[m.cell_element[(k * ny + j) * nx + i] as usize];
-        // Trilinear weights matching HEX_NODE_OFFSETS ordering.
         let mut jv = [0.0f64; 3];
         let mut vv = 0.0f64;
         for (l, off) in HEX_NODE_OFFSETS.iter().enumerate() {
@@ -397,40 +439,65 @@ impl<'a> NodalField<'a> {
         Some((jv, vv))
     }
 
-    /// Like [`Self::sample`] but, when `p` lands just outside the solid (e.g. a
-    /// scaffold *surface* vertex sitting fractionally beyond the outermost
-    /// voxel centre), snap to the nearest conductive voxel so colouring the real
-    /// mesh has no holes.
+    fn sample_tet(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
+        let m = self.mesh;
+        let h = m.h;
+        let (nx, ny, nz) = (m.dims[0] as i64, m.dims[1] as i64, m.dims[2] as i64);
+        let i = ((p[0] - m.origin[0]) / h).floor() as i64;
+        let j = ((p[1] - m.origin[1]) / h).floor() as i64;
+        let k = ((p[2] - m.origin[2]) / h).floor() as i64;
+        if i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz {
+            return None;
+        }
+        let key = (k * ny + j) * nx + i;
+        let bin = self.tet_bins.get(&key)?;
+        for &ti in bin {
+            let t = &m.tets[ti as usize];
+            let pts = [
+                f3(m.nodes[t[0] as usize]),
+                f3(m.nodes[t[1] as usize]),
+                f3(m.nodes[t[2] as usize]),
+                f3(m.nodes[t[3] as usize]),
+            ];
+            if let Some(w) = tet_bary([p[0] as f64, p[1] as f64, p[2] as f64], pts) {
+                let mut jv = [0.0f64; 3];
+                let mut vv = 0.0f64;
+                for a in 0..4 {
+                    let nid = t[a] as usize;
+                    jv[0] += self.jn[nid][0] * w[a];
+                    jv[1] += self.jn[nid][1] * w[a];
+                    jv[2] += self.jn[nid][2] * w[a];
+                    vv += self.vn[nid] * w[a];
+                }
+                return Some((jv, vv));
+            }
+        }
+        None
+    }
+
+    /// Like [`Self::sample`] but snaps to a nearby in-domain point so surface
+    /// vertices sitting fractionally outside still get a colour (no holes).
     fn sample_or_nearest(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
         if let Some(s) = self.sample(p) {
             return Some(s);
         }
-        let m = self.mesh;
-        let h = m.h;
-        let (nx, ny, nz) = (m.dims[0], m.dims[1], m.dims[2]);
-        let bi = ((p[0] - m.origin[0]) / h).floor() as i64;
-        let bj = ((p[1] - m.origin[1]) / h).floor() as i64;
-        let bk = ((p[2] - m.origin[2]) / h).floor() as i64;
+        let h = self.mesh.h;
         let mut best: Option<([f64; 3], f64)> = None;
         let mut best_d = f64::MAX;
-        for di in -1..=1 {
-            for dj in -1..=1 {
-                for dk in -1..=1 {
-                    let (i, j, k) = (bi + di, bj + dj, bk + dk);
-                    if i < 0 || j < 0 || k < 0 || i as usize >= nx || j as usize >= ny || k as usize >= nz {
+        for di in -1i32..=1 {
+            for dj in -1i32..=1 {
+                for dk in -1i32..=1 {
+                    if di == 0 && dj == 0 && dk == 0 {
                         continue;
                     }
-                    let e = m.cell_element[(k as usize * ny + j as usize) * nx + i as usize];
-                    if e < 0 {
-                        continue;
-                    }
-                    // Sample at this voxel's centre.
-                    let cx = m.origin[0] + (i as f32 + 0.5) * h;
-                    let cy = m.origin[1] + (j as f32 + 0.5) * h;
-                    let cz = m.origin[2] + (k as f32 + 0.5) * h;
-                    let d = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2) + (p[2] - cz).powi(2)) as f64;
-                    if d < best_d {
-                        if let Some(s) = self.sample([cx, cy, cz]) {
+                    let q = [
+                        p[0] + di as f32 * h * 0.5,
+                        p[1] + dj as f32 * h * 0.5,
+                        p[2] + dk as f32 * h * 0.5,
+                    ];
+                    if let Some(s) = self.sample(q) {
+                        let d = (di * di + dj * dj + dk * dk) as f64;
+                        if d < best_d {
                             best = Some(s);
                             best_d = d;
                         }
@@ -440,6 +507,41 @@ impl<'a> NodalField<'a> {
         }
         best
     }
+}
+
+/// Barycentric weights of `p` in tet `pts`, or `None` if outside (small tol).
+fn tet_bary(p: [f64; 3], pts: [[f64; 3]; 4]) -> Option<[f64; 4]> {
+    let v0 = sub(pts[1], pts[0]);
+    let v1 = sub(pts[2], pts[0]);
+    let v2 = sub(pts[3], pts[0]);
+    let vp = sub(p, pts[0]);
+    let det = dot(v0, cross(v1, v2));
+    if det.abs() < 1e-18 {
+        return None;
+    }
+    let b1 = dot(vp, cross(v1, v2)) / det;
+    let b2 = dot(v0, cross(vp, v2)) / det;
+    let b3 = dot(v0, cross(v1, vp)) / det;
+    let b0 = 1.0 - b1 - b2 - b3;
+    let eps = -1e-5;
+    if b0 >= eps && b1 >= eps && b2 >= eps && b3 >= eps {
+        Some([b0, b1, b2, b3])
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+#[inline]
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+#[inline]
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// Sample (potential, |J|) at arbitrary query points — used to colour the real
@@ -587,8 +689,8 @@ pub fn streamlines(
                 })
                 .collect();
             let mut seed_idx = 0usize;
-            for (e, elem) in mesh.elements.iter().enumerate() {
-                if !elem.iter().any(|n| src.contains(n)) {
+            for (e, cell) in mesh.cells().enumerate() {
+                if !cell.ids().iter().any(|n| src.contains(n)) {
                     continue;
                 }
                 if seed_idx % seed_stride == 0 {
@@ -652,13 +754,13 @@ pub fn cut_plane(
     let mut current_density = Vec::new();
     let mut magnitude = Vec::new();
 
-    for (i, f) in fields.iter().enumerate() {
+    for (f, cell) in fields.iter().zip(mesh.cells()) {
         if (f.center[a] - opts.position).abs() > half {
             continue;
         }
-        // Element-centroid potential = mean of its 8 nodal potentials.
-        let elem = &mesh.elements[i];
-        let vc = elem.iter().map(|&n| v[n as usize]).sum::<f64>() / 8.0;
+        // Element-centroid potential = mean of its nodal potentials.
+        let ids = cell.ids();
+        let vc = ids.iter().map(|&n| v[n as usize]).sum::<f64>() / ids.len() as f64;
         positions.extend_from_slice(&f.center);
         potential.push(vc as f32);
         current_density.extend_from_slice(&[f.j[0] as f32, f.j[1] as f32, f.j[2] as f32]);
