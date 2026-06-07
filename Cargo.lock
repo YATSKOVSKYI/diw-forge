@@ -1894,6 +1894,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fem-solver"
+version = "0.1.0"
+dependencies = [
+ "gcode-parser",
+ "serde",
+]
+
+[[package]]
 name = "field-offset"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2084,6 +2092,7 @@ name = "gcode-studio"
 version = "0.1.0"
 dependencies = [
  "brep",
+ "fem-solver",
  "gcode-parser",
  "log",
  "mesh-export",

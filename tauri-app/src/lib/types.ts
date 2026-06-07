@@ -64,6 +64,8 @@ export interface PShapeScaffoldParams {
   electrode_thickness:     number;
   electrode_corner_radius: number;
   electrode_corner_mode:   "corners" | "full";
+  electrode_width:         number;
+  electrode_height:        number;
   fuse_layers:             boolean;
 }
 
@@ -107,6 +109,8 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   electrode_thickness:     0.5,
   electrode_corner_radius: 0.0,
   electrode_corner_mode:   "corners",
+  electrode_width:         0.0,
+  electrode_height:        0.0,
   fuse_layers:             false,
 };
 
@@ -120,6 +124,30 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
  * the viewport.  `parsed` is intentionally **not** persisted to disk — it is
  * regenerated deterministically from `scaffold`, keeping project files tiny.
  */
+/** Persisted FEM simulation cache for one structure.
+ *  Lets a solved simulation (mesh + field + results + view settings) survive
+ *  save/load so the user never re-meshes/re-solves unless the inputs change.
+ *  Types are kept loose (`unknown`) to avoid coupling `types.ts` to the FEM IPC
+ *  module; `FemSimulation` casts them back. */
+export interface FemPersisted {
+  input:   unknown;   // SimulationInput at solve time (for invalidation)
+  vizOpts: unknown;   // FemVizOptions
+  display: unknown;   // scaffold/electrode opacity
+  cut:     unknown;   // cut-plane state
+  summary: unknown;   // FemResultSummary
+  cache:   unknown;   // serialized CachedSimulation blob (mesh + field)
+}
+
+/** One colour-bar entry shown in the viewport FEM legend (right side). */
+export interface FemLegendEntry {
+  title:    string;
+  kind:     "rainbow" | "fixed" | "direction";
+  min?:     number;   // numeric range for `rainbow` (ticks interpolated)
+  max?:     number;
+  unit?:    string;
+  color?:   string;   // for `fixed`
+}
+
 export interface Structure {
   id:           string;
   name:         string;
@@ -131,6 +159,8 @@ export interface Structure {
   parsed:       ParseResult | null;
   thumbnail:    string | null;      // data-URL (small), serialised
   createdAt:    number;
+  /** Cached FEM simulation for this structure (optional). */
+  femCache?:    FemPersisted | null;
 }
 
 /** A structure as written to a `.scaffoldproj` file, including warm caches. */
@@ -189,7 +219,7 @@ export interface ProjectSettingsV1 {
 /** Versioned on-disk project format. */
 export interface ProjectFileV1 {
   version:    1;
-  app:        "gcode-studio";
+  app:        "diw-forge";
   activeId:   string;
   structures: PersistedStructure[];
   settings?:  ProjectSettingsV1;
@@ -356,6 +386,8 @@ export interface BrepParams {
   fillet_radius:       number;
   solid_fillet_radius: number;
   corner_mode:         BrepCornerMode;
+  electrode_width:     number;
+  electrode_height:    number;
 }
 
 export interface ExportResult {
@@ -417,6 +449,12 @@ export interface MaterialState {
   custom_texture_data_url?: string;
   /** Display name for the custom height-map source. */
   custom_texture_name?: string;
+
+  // ── Physical (non-visual) properties ───────────────────────────────────────
+  /** Electrical conductivity σ of the printed scaffold material, in S/mm.
+   *  Consumed by the FEM DC-conduction solver as the default σ_scaffold.
+   *  Conductive ceramic composites (graphene/SiC) ≈ 0.1 – 100 S/mm. */
+  conductivity?: number;
 }
 
 export const DEFAULT_MATERIAL: MaterialState = {
@@ -434,6 +472,7 @@ export const DEFAULT_MATERIAL: MaterialState = {
   texture_strength:    1.0,
   texture_invert:      false,
   texture_rotation:    0,
+  conductivity:        1.0,   // S/mm — sensible default for a conductive composite
 };
 
 export interface RenderState {

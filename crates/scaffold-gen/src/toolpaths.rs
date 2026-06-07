@@ -1289,6 +1289,8 @@ mod tests {
             electrode_thickness:      0.5,
             electrode_corner_radius:  0.0,
             electrode_corner_mode:    crate::params::ElectrodeCornerMode::Corners,
+            electrode_width:          0.0,
+            electrode_height:         0.0,
             fuse_layers:              false,
         }
     }

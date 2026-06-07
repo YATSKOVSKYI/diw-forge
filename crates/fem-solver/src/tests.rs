@@ -1,0 +1,297 @@
+//! Verification tests against analytical references.
+//!
+//! The canonical check is a homogeneous rectangular conductor between two
+//! electrodes, for which Ohm's law gives `R = L / (σ·A)` exactly.  Trilinear
+//! hexes reproduce the resulting linear potential field exactly, so the FEM
+//! result must match the analytical value to solver tolerance at any
+//! resolution.
+
+use crate::mesh::build_solid_box;
+use crate::types::*;
+use crate::{post, solve_on_mesh};
+
+/// Minimal input for a block test: σ, ΔV, axis X, thin contact bands so only
+/// the extreme face plane is a Dirichlet contact (→ full length conducts).
+fn block_input(sigma: f64, voltage: f64, h: f32) -> SimulationInput {
+    SimulationInput {
+        enabled: true,
+        input_mode: InputMode::Voltage,
+        voltage,
+        input_current: 0.0,
+        sigma_scaffold: sigma,
+        sigma_silver: 6.3e4,
+        electrode_mode: ElectrodeMode::DirichletContact,
+        current_axis: CurrentAxis::X,
+        source_at_max: false,
+        effective_length: EffectiveLengthMode::AutoTrimmed,
+        cross_section: CrossSectionMode::BoundingBox,
+        filament_diameter: 0.4,
+        // Grab only the single extreme node plane at each end.
+        contact_depth: Some(h * 0.49),
+        mesh: MeshSettings {
+            target_element_size: h,
+            refine_electrodes: false,
+            mesh_type: MeshType::Voxel,
+        },
+        solver: SolverSettings {
+            prefer_gpu: false,
+            tolerance: 1e-12,
+            max_iterations: 20_000,
+            preconditioner: Preconditioner::Jacobi,
+        },
+        max_glyphs: 0,
+    }
+}
+
+#[test]
+fn rectangular_block_matches_ohms_law() {
+    // L=4, A=2×2=4, σ=2 ⇒ R = L/(σA) = 4/8 = 0.5, I = ΔV/R = 1/0.5 = 2.
+    let (lx, ly, lz) = (4.0f32, 2.0f32, 2.0f32);
+    let h = 0.5;
+    let sigma = 2.0;
+    let dv = 1.0;
+
+    let input = block_input(sigma, dv, h);
+    let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
+    let sim = solve_on_mesh(1, mesh, &input);
+
+    let area = (ly * lz) as f64;
+    let r_expected = lx as f64 / (sigma * area);
+    let i_expected = dv / r_expected;
+
+    assert!(
+        (sim.summary.resistance - r_expected).abs() / r_expected < 1e-4,
+        "R: got {}, expected {}",
+        sim.summary.resistance,
+        r_expected
+    );
+    assert!(
+        (sim.summary.total_current - i_expected).abs() / i_expected < 1e-4,
+        "I: got {}, expected {}",
+        sim.summary.total_current,
+        i_expected
+    );
+    // σ_eff of a solid block with bbox cross-section must recover σ.
+    assert!(
+        (sim.summary.effective_conductivity - sigma).abs() / sigma < 1e-4,
+        "σ_eff: got {}, expected {}",
+        sim.summary.effective_conductivity,
+        sigma
+    );
+    assert!(sim.summary.convergence.converged);
+}
+
+#[test]
+fn mesh_refinement_stays_accurate() {
+    // Linear field ⇒ exact at any h. Check two resolutions both match Ohm's law.
+    let (lx, ly, lz) = (4.0f32, 2.0f32, 2.0f32);
+    let sigma = 1.0;
+    let dv = 1.0;
+    let area = (ly * lz) as f64;
+    let r_expected = lx as f64 / (sigma * area);
+
+    for h in [0.5f32, 0.25] {
+        let input = block_input(sigma, dv, h);
+        let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
+        let sim = solve_on_mesh(1, mesh, &input);
+        let err = (sim.summary.resistance - r_expected).abs() / r_expected;
+        assert!(err < 1e-3, "h={h}: R error {err} too large");
+    }
+}
+
+#[test]
+fn reversing_electrodes_reverses_current_keeps_resistance() {
+    let (lx, ly, lz) = (4.0f32, 2.0f32, 2.0f32);
+    let h = 0.5;
+    let sigma = 1.5;
+
+    let fwd_in = block_input(sigma, 1.0, h);
+    let fwd_mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, fwd_in.contact_depth, sigma);
+    let fwd = solve_on_mesh(1, fwd_mesh, &fwd_in);
+
+    // Reversed bias = electrodes swapped.
+    let rev_in = block_input(sigma, -1.0, h);
+    let rev_mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, rev_in.contact_depth, sigma);
+    let rev = solve_on_mesh(2, rev_mesh, &rev_in);
+
+    // Current flips sign…
+    assert!(
+        fwd.summary.total_current * rev.summary.total_current < 0.0,
+        "currents should have opposite sign: {} vs {}",
+        fwd.summary.total_current,
+        rev.summary.total_current
+    );
+    // …but the resistance magnitude is preserved.
+    assert!(
+        (fwd.summary.resistance.abs() - rev.summary.resistance.abs()).abs()
+            / fwd.summary.resistance.abs()
+            < 1e-6
+    );
+}
+
+#[test]
+fn current_is_conserved() {
+    // Insulating side walls ⇒ input current = −output current.
+    let h = 0.5;
+    let sigma = 1.0;
+    let input = block_input(sigma, 1.0, h);
+    let mesh = build_solid_box([4.0, 2.0, 2.0], h, CurrentAxis::X, input.contact_depth, sigma);
+    let sim = solve_on_mesh(1, mesh, &input);
+
+    let (i_in, i_out) = post::electrode_currents(&sim.mesh, &sim.system, &sim.potential);
+    assert!(
+        (i_in + i_out).abs() / i_in.abs() < 1e-6,
+        "current not conserved: in={i_in}, out={i_out}"
+    );
+}
+
+#[test]
+fn effective_length_scales_sigma_eff() {
+    // σ_eff = I·L_eff/(A·ΔV): halving L_eff must halve σ_eff (same solve).
+    let (lx, ly, lz) = (4.0f32, 2.0f32, 2.0f32);
+    let h = 0.5;
+    let sigma = 1.0;
+
+    let mut input = block_input(sigma, 1.0, h);
+    let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
+    let full = solve_on_mesh(1, mesh, &input);
+
+    input.effective_length = EffectiveLengthMode::UserDefined {
+        value: (lx as f64 / 2.0) as f32,
+    };
+    let mesh2 = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
+    let half = solve_on_mesh(2, mesh2, &input);
+
+    let ratio = half.summary.effective_conductivity / full.summary.effective_conductivity;
+    assert!(
+        (ratio - 0.5).abs() < 1e-6,
+        "σ_eff should halve with half L_eff, ratio={ratio}"
+    );
+}
+
+#[test]
+fn current_drive_matches_voltage_drive() {
+    // Driving by a prescribed current must yield the same R as the equivalent
+    // voltage drive, and reproduce that current exactly.
+    let (lx, ly, lz) = (4.0f32, 2.0f32, 2.0f32);
+    let h = 0.5;
+    let sigma = 2.0;
+
+    // Voltage drive at ΔV = 1 → I = ?
+    let v_in = block_input(sigma, 1.0, h);
+    let v_mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, v_in.contact_depth, sigma);
+    let v_sim = solve_on_mesh(1, v_mesh, &v_in);
+    let i_target = v_sim.summary.total_current;
+
+    // Current drive at that same I → ΔV should come back to ~1, R unchanged.
+    let mut c_in = block_input(sigma, 1.0, h);
+    c_in.input_mode = InputMode::Current;
+    c_in.input_current = i_target;
+    let c_mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, c_in.contact_depth, sigma);
+    let c_sim = solve_on_mesh(2, c_mesh, &c_in);
+
+    assert!(
+        (c_sim.summary.total_current - i_target).abs() / i_target < 1e-9,
+        "current drive should reproduce I: {} vs {}",
+        c_sim.summary.total_current,
+        i_target
+    );
+    assert!(
+        (c_sim.summary.delta_v - 1.0).abs() < 1e-6,
+        "recovered ΔV should be ~1 V, got {}",
+        c_sim.summary.delta_v
+    );
+    assert!(
+        (c_sim.summary.resistance - v_sim.summary.resistance).abs() / v_sim.summary.resistance
+            < 1e-6
+    );
+}
+
+#[test]
+fn streamlines_stay_inside_domain() {
+    // Every streamline vertex must lie within the solid box bounds (with a small
+    // tolerance for the trilinear edge), proving they never leak into the void.
+    let (lx, ly, lz) = (4.0f32, 2.0f32, 2.0f32);
+    let h = 0.5;
+    let input = block_input(1.0, 1.0, h);
+    let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, 1.0);
+    let sim = solve_on_mesh(1, mesh, &input);
+
+    let sl = sim.streamlines(StreamlineOptions {
+        seed_stride: 1,
+        max_steps: 500,
+        step_scale: 0.5,
+        direction: StreamlineDirection::Both,
+        color_by_potential: false,
+        seed_mode: SeedMode::SourceFace,
+    });
+    assert!(!sl.counts.is_empty(), "expected some streamlines");
+    let tol = h; // one cell of slack
+    let n = sl.positions.len() / 3;
+    for i in 0..n {
+        let x = sl.positions[i * 3];
+        let y = sl.positions[i * 3 + 1];
+        let z = sl.positions[i * 3 + 2];
+        assert!(
+            x >= -tol && x <= lx + tol && y >= -tol && y <= ly + tol && z >= -tol && z <= lz + tol,
+            "streamline vertex left domain: ({x},{y},{z})"
+        );
+    }
+    // In a uniform-field block the flow is along +x, so vertices should span a
+    // good fraction of the length.
+    let xmax = (0..n).map(|i| sl.positions[i * 3]).fold(f32::MIN, f32::max);
+    assert!(xmax > lx * 0.5, "streamlines too short, xmax={xmax}");
+}
+
+#[test]
+fn voxel_mesh_from_segments_runs() {
+    // A small grid of crossing filaments should mesh and solve without panic,
+    // and yield a finite, positive resistance.
+    use gcode_parser::{Segment, SectionType};
+    let seg = |a: [f32; 3], b: [f32; 3]| Segment {
+        start: a,
+        end: b,
+        section: SectionType::Infill,
+        layer: 0,
+        is_extrusion: true,
+    };
+    let mut segments = Vec::new();
+    // 3 X-filaments + 3 Y-filaments forming a mesh in a 4×4 area.
+    for y in [1.0, 2.0, 3.0] {
+        segments.push(seg([0.0, y, 0.0], [4.0, y, 0.0]));
+    }
+    for x in [1.0, 2.0, 3.0] {
+        segments.push(seg([x, 0.0, 0.0], [x, 4.0, 0.0]));
+    }
+
+    let input = SimulationInput {
+        enabled: true,
+        input_mode: InputMode::Voltage,
+        voltage: 1.0,
+        input_current: 0.0,
+        sigma_scaffold: 1.0,
+        sigma_silver: 6.3e4,
+        electrode_mode: ElectrodeMode::DirichletContact,
+        current_axis: CurrentAxis::X,
+        source_at_max: false,
+        effective_length: EffectiveLengthMode::AutoTrimmed,
+        cross_section: CrossSectionMode::BoundingBox,
+        filament_diameter: 0.6,
+        contact_depth: None,
+        mesh: MeshSettings {
+            target_element_size: 0.2,
+            refine_electrodes: false,
+            mesh_type: MeshType::Voxel,
+        },
+        solver: SolverSettings::default(),
+        max_glyphs: 5000,
+    };
+
+    let sim = crate::run_simulation(7, &segments, &input).expect("sim runs");
+    assert!(sim.summary.mesh.element_count > 0);
+    assert!(sim.summary.resistance.is_finite() && sim.summary.resistance > 0.0);
+    // Visualization payload is well-formed.
+    let viz = sim.visualization();
+    assert_eq!(viz.node_positions.len(), sim.mesh.node_count() * 3);
+    assert_eq!(viz.potential.len(), sim.mesh.node_count());
+}

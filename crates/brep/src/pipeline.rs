@@ -135,6 +135,12 @@ pub struct BrepParams {
     /// Vertical step between consecutive layers, mm.
     #[serde(default)]
     pub layer_spacing: f64,
+    /// Width of silver plate electrodes along the X-axis (0 = auto-calculate).
+    #[serde(default)]
+    pub electrode_width: f64,
+    /// Height of silver plate electrodes along the Z-axis (0 = auto-calculate).
+    #[serde(default)]
+    pub electrode_height: f64,
 }
 
 impl Default for BrepParams {
@@ -163,6 +169,8 @@ impl Default for BrepParams {
             electrode_corner_mode: String::new(),
             fuse_layers: false,
             layer_spacing: 0.3,
+            electrode_width: 0.0,
+            electrode_height: 0.0,
         }
     }
 }
@@ -348,7 +356,7 @@ pub fn write_brep_step(
             let has_left_x = matches!(trim_side, "both_x" | "front" | "all");
             let has_right_x = matches!(trim_side, "both_x" | "back" | "all");
 
-            let xmin = if params.trim_enabled && has_left_x {
+            let mut xmin = if params.trim_enabled && has_left_x {
                 let mut eff_x = params.trim_offset.max(params.line_path_radius);
                 let min_slab = params.radius * 2.0;
                 eff_x = eff_x.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
@@ -357,7 +365,7 @@ pub fn write_brep_step(
                 x_lo - r
             };
 
-            let xmax = if params.trim_enabled && has_right_x {
+            let mut xmax = if params.trim_enabled && has_right_x {
                 let mut eff_x = params.trim_offset.max(params.line_path_radius);
                 let min_slab = params.radius * 2.0;
                 eff_x = eff_x.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
@@ -366,8 +374,22 @@ pub fn write_brep_step(
                 x_hi + r
             };
 
-            let zmin = z_lo - r;
-            let zmax = z_hi + r;
+            let mut zmin = z_lo - r;
+            let mut zmax = z_hi + r;
+
+            if params.electrode_width > 0.0 {
+                let cx = (xmin + xmax) / 2.0;
+                let half_w = params.electrode_width / 2.0;
+                xmin = cx - half_w;
+                xmax = cx + half_w;
+            }
+
+            if params.electrode_height > 0.0 {
+                let cz = (zmin + zmax) / 2.0;
+                let half_h = params.electrode_height / 2.0;
+                zmin = cz - half_h;
+                zmax = cz + half_h;
+            }
 
         let th = params.electrode_thickness;
         let trim_side = params.trim_side.as_deref().unwrap_or("both");
@@ -1486,6 +1508,74 @@ mod tests {
             "plate not flush at left: export x_min={gx_lo:.4}, expected {ex_lo:.4}");
         assert!((gx_hi - ex_hi).abs() < tol,
             "plate not flush at right: export x_max={gx_hi:.4}, expected {ex_hi:.4}");
+    }
+
+    #[test]
+    fn custom_electrode_width_and_height_override() {
+        let mut scaffold = PShapeScaffoldParams::default();
+        scaffold.layer_count = 4;
+        scaffold.skirt_loops = 0;
+
+        let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
+        let toolpaths =
+            crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
+        assert!(!toolpaths.is_empty(), "scaffold produced no toolpaths");
+
+        let r = scaffold.filament_diameter as f64 * 0.5;
+
+        // Centreline XZ bbox of the actual swept filaments.
+        let (mut cx_lo, mut cx_hi, mut cz_lo, mut cz_hi) =
+            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for tp in &toolpaths {
+            for p in &tp.points {
+                cx_lo = cx_lo.min(p[0]); cx_hi = cx_hi.max(p[0]);
+                cz_lo = cz_lo.min(p[2]); cz_hi = cz_hi.max(p[2]);
+            }
+        }
+        // Expected auto envelope = centreline bbox ± radius.
+        let (ex_lo, ex_hi, ez_lo, ez_hi) =
+            (cx_lo - r, cx_hi + r, cz_lo - r, cz_hi + r);
+        let auto_cx = (ex_lo + ex_hi) / 2.0;
+        let auto_cz = (ez_lo + ez_hi) / 2.0;
+
+        let custom_w = 30.0;
+        let custom_h = 10.0;
+
+        let params = BrepParams {
+            radius: r,
+            structure_length: scaffold.structure_length as f64,
+            structure_width: scaffold.structure_width as f64,
+            layer_spacing: scaffold.layer_spacing as f64,
+            electrodes_enabled: true,
+            electrode_thickness: 0.5,
+            electrode_corner_radius: 0.0,
+            electrode_width: custom_w,
+            electrode_height: custom_h,
+            ..BrepParams::default()
+        };
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step = String::from_utf8(out).unwrap();
+
+        let (gx_lo, gx_hi, gz_lo, gz_hi) = step_xz_bounds(&step);
+
+        let tol = 1.0e-4;
+        // The width must be exactly custom_w, centered around auto_cx.
+        let expected_x_lo = auto_cx - custom_w / 2.0;
+        let expected_x_hi = auto_cx + custom_w / 2.0;
+        assert!((gx_lo - expected_x_lo).abs() < tol,
+            "plate width override fail: x_min={gx_lo:.4}, expected {expected_x_lo:.4}");
+        assert!((gx_hi - expected_x_hi).abs() < tol,
+            "plate width override fail: x_max={gx_hi:.4}, expected {expected_x_hi:.4}");
+
+        // The height must be exactly custom_h, centered around auto_cz.
+        let expected_z_lo = auto_cz - custom_h / 2.0;
+        let expected_z_hi = auto_cz + custom_h / 2.0;
+        assert!((gz_lo - expected_z_lo).abs() < tol,
+            "plate height override fail: z_min={gz_lo:.4}, expected {expected_z_lo:.4}");
+        assert!((gz_hi - expected_z_hi).abs() < tol,
+            "plate height override fail: z_max={gz_hi:.4}, expected {expected_z_hi:.4}");
     }
 
     #[test]

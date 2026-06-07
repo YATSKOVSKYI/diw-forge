@@ -1,0 +1,610 @@
+//! Post-processing: recover E, J, the total current, R, σ_eff and build the
+//! visualization payloads from a solved nodal potential field.
+
+use crate::assemble::System;
+use crate::mesh::{FemMesh, HEX_NODE_OFFSETS};
+use crate::types::{
+    CrossSectionMode, CurrentAxis, CutPlaneOptions, CutPlanePayload, EffectiveLengthMode,
+    SeedMode, StreamlineDirection, StreamlineOptions, StreamlinePayload, VisualizationPayload,
+};
+use std::collections::HashSet;
+
+/// Per-element field sample evaluated at the element centroid.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ElementField {
+    /// Centroid, mm.
+    pub center: [f32; 3],
+    /// Electric field E = -∇V, V/mm.
+    pub e: [f64; 3],
+    /// Current density J = σ·E, A/mm².
+    pub j: [f64; 3],
+    pub j_mag: f64,
+    pub e_mag: f64,
+}
+
+/// Physical gradient of shape function `a` at the element centroid (ξ=η=ζ=0).
+///
+/// At the centre `∂N_a/∂ξ_d = ¼·sign_a,d`, and with `invJ = 2/h` the physical
+/// gradient component is `sign_a,d / (2h)`.
+#[inline]
+fn grad_at_center(h: f64) -> [[f64; 3]; 8] {
+    let mut g = [[0.0; 3]; 8];
+    for (a, off) in HEX_NODE_OFFSETS.iter().enumerate() {
+        for d in 0..3 {
+            let sign = off[d] as f64 * 2.0 - 1.0;
+            g[a][d] = sign / (2.0 * h);
+        }
+    }
+    g
+}
+
+/// Evaluate E and J at every element centroid.
+pub fn element_fields(mesh: &FemMesh, v: &[f64]) -> Vec<ElementField> {
+    let h = mesh.h as f64;
+    let grad = grad_at_center(h);
+    let mut out = Vec::with_capacity(mesh.element_count());
+    for (e, elem) in mesh.elements.iter().enumerate() {
+        let sigma = mesh.element_sigma[e];
+        let mut gradv = [0.0f64; 3];
+        let mut center = [0.0f32; 3];
+        for a in 0..8 {
+            let va = v[elem[a] as usize];
+            for d in 0..3 {
+                gradv[d] += grad[a][d] * va;
+            }
+            let p = mesh.nodes[elem[a] as usize];
+            for d in 0..3 {
+                center[d] += p[d];
+            }
+        }
+        for d in 0..3 {
+            center[d] /= 8.0;
+        }
+        let e_vec = [-gradv[0], -gradv[1], -gradv[2]];
+        let j_vec = [sigma * e_vec[0], sigma * e_vec[1], sigma * e_vec[2]];
+        let e_mag = (e_vec[0].powi(2) + e_vec[1].powi(2) + e_vec[2].powi(2)).sqrt();
+        let j_mag = (j_vec[0].powi(2) + j_vec[1].powi(2) + j_vec[2].powi(2)).sqrt();
+        out.push(ElementField {
+            center,
+            e: e_vec,
+            j: j_vec,
+            j_mag,
+            e_mag,
+        });
+    }
+    out
+}
+
+/// Total current through the electrodes via the **discrete reaction current**.
+///
+/// We form the nodal force `f = K·V` element-by-element (reusing the σ=1 element
+/// matrix scaled per element).  For free interior nodes `f≈0` (current
+/// conservation); at Dirichlet nodes `f` is the reaction = the current the
+/// contact injects/collects.  The net current injected at the input electrode
+/// equals the current collected at the output (Kirchhoff), so either sum gives
+/// the through-current.
+///
+/// **Sign convention:** we return the net current injected at the **input**
+/// (V = V_in) electrode.  For ΔV > 0 current flows input→output and this value
+/// is positive.  It equals `−Σ f` over the output nodes, which is what
+/// "current through the output electrode" means physically.
+pub fn total_current(mesh: &FemMesh, system: &System, v: &[f64]) -> f64 {
+    let n = mesh.node_count();
+    let mut f = vec![0.0f64; n];
+    let ke = &system.ke_unit;
+    for (e, elem) in mesh.elements.iter().enumerate() {
+        let sigma = mesh.element_sigma[e];
+        let ve: [f64; 8] = std::array::from_fn(|a| v[elem[a] as usize]);
+        for a in 0..8 {
+            let mut fa = 0.0;
+            for b in 0..8 {
+                fa += sigma * ke[a][b] * ve[b];
+            }
+            f[elem[a] as usize] += fa;
+        }
+    }
+    mesh.input_nodes.iter().map(|&id| f[id as usize]).sum()
+}
+
+/// Reaction current summed over each electrode band: `(input, output)`.
+///
+/// By Kirchhoff/current-conservation with insulating side walls these must be
+/// equal and opposite: `input + output ≈ 0`.  Exposed for the conservation
+/// test.
+pub fn electrode_currents(mesh: &FemMesh, system: &System, v: &[f64]) -> (f64, f64) {
+    let n = mesh.node_count();
+    let mut f = vec![0.0f64; n];
+    let ke = &system.ke_unit;
+    for (e, elem) in mesh.elements.iter().enumerate() {
+        let sigma = mesh.element_sigma[e];
+        let ve: [f64; 8] = std::array::from_fn(|a| v[elem[a] as usize]);
+        for a in 0..8 {
+            let mut fa = 0.0;
+            for b in 0..8 {
+                fa += sigma * ke[a][b] * ve[b];
+            }
+            f[elem[a] as usize] += fa;
+        }
+    }
+    let inp = mesh.input_nodes.iter().map(|&id| f[id as usize]).sum();
+    let out = mesh.output_nodes.iter().map(|&id| f[id as usize]).sum();
+    (inp, out)
+}
+
+/// Effective length between contacts (mm), per the chosen mode.
+pub fn effective_length(mesh: &FemMesh, axis: CurrentAxis, mode: EffectiveLengthMode) -> f64 {
+    let a = axis.index();
+    match mode {
+        EffectiveLengthMode::UserDefined { value } => value as f64,
+        EffectiveLengthMode::Full => {
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            for n in &mesh.nodes {
+                lo = lo.min(n[a]);
+                hi = hi.max(n[a]);
+            }
+            (hi - lo) as f64
+        }
+        EffectiveLengthMode::AutoTrimmed => {
+            // Distance between the centroids of the two electrode node bands —
+            // the length over which the potential actually drops.
+            let mean = |ids: &[u32]| -> f64 {
+                if ids.is_empty() {
+                    return 0.0;
+                }
+                ids.iter().map(|&i| mesh.nodes[i as usize][a] as f64).sum::<f64>() / ids.len() as f64
+            };
+            (mean(&mesh.output_nodes) - mean(&mesh.input_nodes)).abs()
+        }
+    }
+}
+
+/// Effective cross-section (mm²), per the chosen mode.
+pub fn effective_area(
+    mesh: &FemMesh,
+    axis: CurrentAxis,
+    mode: CrossSectionMode,
+    l_eff: f64,
+) -> f64 {
+    let a = axis.index();
+    let (b, c) = match a {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    match mode {
+        CrossSectionMode::UserDefined { value } => value as f64,
+        CrossSectionMode::BoundingBox => {
+            let mut lo = [f32::MAX; 3];
+            let mut hi = [f32::MIN; 3];
+            for n in &mesh.nodes {
+                for d in 0..3 {
+                    lo[d] = lo[d].min(n[d]);
+                    hi[d] = hi[d].max(n[d]);
+                }
+            }
+            (hi[b] - lo[b]) as f64 * (hi[c] - lo[c]) as f64
+        }
+        CrossSectionMode::Conductive => {
+            // Average solid cross-section = conductive volume / length.
+            let vol = mesh.element_count() as f64 * (mesh.h as f64).powi(3);
+            if l_eff > 0.0 {
+                vol / l_eff
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
+/// Range helper.
+fn range<I: Iterator<Item = f64>>(it: I) -> [f64; 2] {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for v in it {
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    if !lo.is_finite() {
+        [0.0, 0.0]
+    } else {
+        [lo, hi]
+    }
+}
+
+pub fn potential_range(v: &[f64]) -> [f64; 2] {
+    range(v.iter().copied())
+}
+
+pub fn j_magnitude_range(fields: &[ElementField]) -> [f64; 2] {
+    range(fields.iter().map(|f| f.j_mag))
+}
+
+/// Build the full visualization payload (surface + glyphs + ranges).
+pub fn build_visualization(
+    result_id: u64,
+    mesh: &FemMesh,
+    v: &[f64],
+    fields: &[ElementField],
+    max_glyphs: usize,
+) -> VisualizationPayload {
+    // Node positions + potential.
+    let mut node_positions = Vec::with_capacity(mesh.node_count() * 3);
+    for n in &mesh.nodes {
+        node_positions.extend_from_slice(n);
+    }
+    let potential: Vec<f32> = v.iter().map(|&x| x as f32).collect();
+
+    // Boundary quads → triangles.
+    let mut surface_indices = Vec::with_capacity(mesh.boundary_faces.len() * 6);
+    for q in &mesh.boundary_faces {
+        surface_indices.extend_from_slice(&[q[0], q[1], q[2], q[0], q[2], q[3]]);
+    }
+
+    // Glyphs (strided to the cap).
+    let stride = if max_glyphs > 0 && fields.len() > max_glyphs {
+        (fields.len() + max_glyphs - 1) / max_glyphs
+    } else {
+        1
+    };
+    let mut glyph_positions = Vec::new();
+    let mut glyph_vectors = Vec::new();
+    let mut glyph_magnitude = Vec::new();
+    for f in fields.iter().step_by(stride) {
+        glyph_positions.extend_from_slice(&f.center);
+        glyph_vectors.extend_from_slice(&[f.j[0] as f32, f.j[1] as f32, f.j[2] as f32]);
+        glyph_magnitude.push(f.j_mag as f32);
+    }
+
+    let pr = potential_range(v);
+    let er = range(fields.iter().map(|f| f.e_mag));
+    let jr = j_magnitude_range(fields);
+
+    VisualizationPayload {
+        result_id,
+        node_positions,
+        potential,
+        surface_indices,
+        glyph_positions,
+        glyph_vectors,
+        glyph_magnitude,
+        potential_range: [pr[0] as f32, pr[1] as f32],
+        e_magnitude_range: [er[0] as f32, er[1] as f32],
+        j_magnitude_range: [jr[0] as f32, jr[1] as f32],
+    }
+}
+
+// ── Streamlines ─────────────────────────────────────────────────────────────────
+
+/// A continuous J field obtained by averaging element-wise J onto nodes.  This
+/// makes the field C0-continuous across voxel faces (shared nodes), so
+/// streamlines flow smoothly along filaments and across junctions, and — because
+/// it is only defined on conductive voxels — they can never leave the solid.
+struct NodalField<'a> {
+    mesh: &'a FemMesh,
+    /// Node-averaged current density J, A/mm².
+    jn: Vec<[f64; 3]>,
+    /// Node potential (for colour-by-V), V.
+    vn: &'a [f64],
+}
+
+impl<'a> NodalField<'a> {
+    fn build(mesh: &'a FemMesh, fields: &[ElementField], v: &'a [f64]) -> Self {
+        let n = mesh.node_count();
+        let mut jn = vec![[0.0f64; 3]; n];
+        let mut cnt = vec![0u32; n];
+        for (e, elem) in mesh.elements.iter().enumerate() {
+            let j = fields[e].j;
+            for &node in elem {
+                let id = node as usize;
+                jn[id][0] += j[0];
+                jn[id][1] += j[1];
+                jn[id][2] += j[2];
+                cnt[id] += 1;
+            }
+        }
+        for id in 0..n {
+            if cnt[id] > 0 {
+                let c = cnt[id] as f64;
+                jn[id][0] /= c;
+                jn[id][1] /= c;
+                jn[id][2] /= c;
+            }
+        }
+        Self { mesh, jn, vn: v }
+    }
+
+    /// Trilinearly sample (J, V) at world point `p`, or `None` if `p` is outside
+    /// the conductive domain (the streamline must then terminate).
+    fn sample(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
+        let m = self.mesh;
+        let h = m.h;
+        let (nx, ny, nz) = (m.dims[0], m.dims[1], m.dims[2]);
+        // Locate the voxel containing p.
+        let fi = (p[0] - m.origin[0]) / h;
+        let fj = (p[1] - m.origin[1]) / h;
+        let fk = (p[2] - m.origin[2]) / h;
+        if fi < 0.0 || fj < 0.0 || fk < 0.0 {
+            return None;
+        }
+        let (i, j, k) = (fi as usize, fj as usize, fk as usize);
+        if i >= nx || j >= ny || k >= nz {
+            return None;
+        }
+        // Must be a conductive voxel.
+        if m.cell_element[(k * ny + j) * nx + i] < 0 {
+            return None;
+        }
+        // Local coords within the voxel ∈ [0,1].
+        let (lx, ly, lz) = (fi - i as f32, fj - j as f32, fk - k as f32);
+        let elem = &m.elements[m.cell_element[(k * ny + j) * nx + i] as usize];
+        // Trilinear weights matching HEX_NODE_OFFSETS ordering.
+        let mut jv = [0.0f64; 3];
+        let mut vv = 0.0f64;
+        for (l, off) in HEX_NODE_OFFSETS.iter().enumerate() {
+            let wx = if off[0] == 1 { lx } else { 1.0 - lx } as f64;
+            let wy = if off[1] == 1 { ly } else { 1.0 - ly } as f64;
+            let wz = if off[2] == 1 { lz } else { 1.0 - lz } as f64;
+            let w = wx * wy * wz;
+            let nid = elem[l] as usize;
+            jv[0] += self.jn[nid][0] * w;
+            jv[1] += self.jn[nid][1] * w;
+            jv[2] += self.jn[nid][2] * w;
+            vv += self.vn[nid] * w;
+        }
+        Some((jv, vv))
+    }
+
+    /// Like [`Self::sample`] but, when `p` lands just outside the solid (e.g. a
+    /// scaffold *surface* vertex sitting fractionally beyond the outermost
+    /// voxel centre), snap to the nearest conductive voxel so colouring the real
+    /// mesh has no holes.
+    fn sample_or_nearest(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
+        if let Some(s) = self.sample(p) {
+            return Some(s);
+        }
+        let m = self.mesh;
+        let h = m.h;
+        let (nx, ny, nz) = (m.dims[0], m.dims[1], m.dims[2]);
+        let bi = ((p[0] - m.origin[0]) / h).floor() as i64;
+        let bj = ((p[1] - m.origin[1]) / h).floor() as i64;
+        let bk = ((p[2] - m.origin[2]) / h).floor() as i64;
+        let mut best: Option<([f64; 3], f64)> = None;
+        let mut best_d = f64::MAX;
+        for di in -1..=1 {
+            for dj in -1..=1 {
+                for dk in -1..=1 {
+                    let (i, j, k) = (bi + di, bj + dj, bk + dk);
+                    if i < 0 || j < 0 || k < 0 || i as usize >= nx || j as usize >= ny || k as usize >= nz {
+                        continue;
+                    }
+                    let e = m.cell_element[(k as usize * ny + j as usize) * nx + i as usize];
+                    if e < 0 {
+                        continue;
+                    }
+                    // Sample at this voxel's centre.
+                    let cx = m.origin[0] + (i as f32 + 0.5) * h;
+                    let cy = m.origin[1] + (j as f32 + 0.5) * h;
+                    let cz = m.origin[2] + (k as f32 + 0.5) * h;
+                    let d = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2) + (p[2] - cz).powi(2)) as f64;
+                    if d < best_d {
+                        if let Some(s) = self.sample([cx, cy, cz]) {
+                            best = Some(s);
+                            best_d = d;
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// Sample (potential, |J|) at arbitrary query points — used to colour the real
+/// smooth scaffold mesh with the FEM field (contour-accurate rainbow) and to
+/// fill the cut-plane cross-section.  Points outside the body return `NaN` so
+/// the caller can make them transparent.
+pub fn sample_points(
+    mesh: &FemMesh,
+    v: &[f64],
+    fields: &[ElementField],
+    points: &[[f32; 3]],
+) -> (Vec<f32>, Vec<f32>) {
+    let field = NodalField::build(mesh, fields, v);
+    let mut pot = Vec::with_capacity(points.len());
+    let mut jmag = Vec::with_capacity(points.len());
+    for &p in points {
+        match field.sample_or_nearest(p) {
+            Some((j, vv)) => {
+                pot.push(vv as f32);
+                jmag.push((j[0] * j[0] + j[1] * j[1] + j[2] * j[2]).sqrt() as f32);
+            }
+            None => {
+                pot.push(f32::NAN);
+                jmag.push(f32::NAN);
+            }
+        }
+    }
+    (pot, jmag)
+}
+
+/// Integrate current-flow streamlines that stay strictly inside the conductive
+/// scaffold body (they terminate the instant they would leave a filament).
+///
+/// Best-practice scheme:
+/// * **RK4** integration of the *unit* J direction → smooth, accurate curves
+///   whose step length is geometric (independent of |J|).
+/// * **Source-face seeding** (default): seeds sit on the source electrode and
+///   the line follows the current *downstream* to ground, so the streamlines
+///   visibly run the length of the scaffold along its filaments and read in the
+///   true current direction.  `Volume` mode keeps the old volume seeding.
+pub fn streamlines(
+    result_id: u64,
+    mesh: &FemMesh,
+    v: &[f64],
+    fields: &[ElementField],
+    opts: StreamlineOptions,
+) -> StreamlinePayload {
+    let field = NodalField::build(mesh, fields, v);
+    let h = mesh.h;
+    let step = (opts.step_scale.max(0.05) * h) as f64;
+    let max_steps = opts.max_steps.max(2);
+    let seed_stride = opts.seed_stride.max(1);
+    // Minimum advance to keep before recording a vertex (decimate dense points).
+    let min_seg = (0.35 * h) as f64;
+
+    let mut positions: Vec<f32> = Vec::new();
+    let mut scalar: Vec<f32> = Vec::new();
+    let mut counts: Vec<u32> = Vec::new();
+
+    // Unit J direction at a point (or None outside the body).
+    let dir = |p: [f32; 3]| -> Option<([f64; 3], f64, f64)> {
+        let (j, vv) = field.sample(p)?;
+        let mag = (j[0] * j[0] + j[1] * j[1] + j[2] * j[2]).sqrt();
+        if mag <= 0.0 {
+            return None;
+        }
+        Some(([j[0] / mag, j[1] / mag, j[2] / mag], mag, vv))
+    };
+
+    // One RK4 streamline from `seed` in `sign` (+1 downstream / -1 upstream).
+    let integrate = |seed: [f32; 3], sign: f64,
+                     positions: &mut Vec<f32>,
+                     scalar: &mut Vec<f32>,
+                     counts: &mut Vec<u32>| {
+        let start_len = positions.len();
+        let start_scalar = scalar.len();
+        let mut p = seed;
+        let mut verts = 0u32;
+        let mut last_rec = [f32::INFINITY; 3];
+
+        for _ in 0..max_steps {
+            let Some((_d0, mag, vv)) = dir(p) else { break };
+
+            // Record (decimated) vertex.
+            let moved = {
+                let dx = p[0] - last_rec[0];
+                let dy = p[1] - last_rec[1];
+                let dz = p[2] - last_rec[2];
+                ((dx * dx + dy * dy + dz * dz) as f64).sqrt()
+            };
+            if verts == 0 || moved >= min_seg {
+                positions.extend_from_slice(&p);
+                scalar.push(if opts.color_by_potential { vv as f32 } else { mag as f32 });
+                verts += 1;
+                last_rec = p;
+            }
+
+            // RK4 on the unit direction field f(p) = sign * Ĵ(p).
+            let eval = |q: [f32; 3]| dir(q).map(|(d, _, _)| [d[0] * sign, d[1] * sign, d[2] * sign]);
+            let Some(k1) = eval(p) else { break };
+            let s = step as f32;
+            let p2 = [p[0] + k1[0] as f32 * s * 0.5, p[1] + k1[1] as f32 * s * 0.5, p[2] + k1[2] as f32 * s * 0.5];
+            let k2 = eval(p2).unwrap_or(k1);
+            let p3 = [p[0] + k2[0] as f32 * s * 0.5, p[1] + k2[1] as f32 * s * 0.5, p[2] + k2[2] as f32 * s * 0.5];
+            let k3 = eval(p3).unwrap_or(k2);
+            let p4 = [p[0] + k3[0] as f32 * s, p[1] + k3[1] as f32 * s, p[2] + k3[2] as f32 * s];
+            let k4 = eval(p4).unwrap_or(k3);
+            let dpx = (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]) / 6.0;
+            let dpy = (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1]) / 6.0;
+            let dpz = (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2]) / 6.0;
+            p = [p[0] + dpx as f32 * s, p[1] + dpy as f32 * s, p[2] + dpz as f32 * s];
+        }
+
+        if verts < 2 {
+            positions.truncate(start_len);
+            scalar.truncate(start_scalar);
+        } else {
+            counts.push(verts);
+        }
+    };
+
+    match opts.seed_mode {
+        SeedMode::SourceFace => {
+            // Seed at the centroids of elements touching the source electrode,
+            // and follow the current downstream (+Ĵ points source→ground).
+            let src: HashSet<u32> = mesh.input_nodes.iter().copied().collect();
+            let mut seed_idx = 0usize;
+            for (e, elem) in mesh.elements.iter().enumerate() {
+                if !elem.iter().any(|n| src.contains(n)) {
+                    continue;
+                }
+                if seed_idx % seed_stride == 0 {
+                    integrate(fields[e].center, 1.0, &mut positions, &mut scalar, &mut counts);
+                }
+                seed_idx += 1;
+            }
+        }
+        SeedMode::Volume => {
+            for (e, f) in fields.iter().enumerate() {
+                if e % seed_stride != 0 {
+                    continue;
+                }
+                match opts.direction {
+                    StreamlineDirection::Forward => {
+                        integrate(f.center, 1.0, &mut positions, &mut scalar, &mut counts)
+                    }
+                    StreamlineDirection::Backward => {
+                        integrate(f.center, -1.0, &mut positions, &mut scalar, &mut counts)
+                    }
+                    StreamlineDirection::Both => {
+                        integrate(f.center, 1.0, &mut positions, &mut scalar, &mut counts);
+                        integrate(f.center, -1.0, &mut positions, &mut scalar, &mut counts);
+                    }
+                }
+            }
+        }
+    }
+
+    let sr = range(scalar.iter().map(|&x| x as f64));
+    StreamlinePayload {
+        result_id,
+        positions,
+        scalar,
+        counts,
+        scalar_range: [sr[0] as f32, sr[1] as f32],
+    }
+}
+
+/// Sample the field on a cut plane (scalar potential + J vectors per element
+/// whose centroid falls inside the slab).
+pub fn cut_plane(
+    result_id: u64,
+    mesh: &FemMesh,
+    v: &[f64],
+    fields: &[ElementField],
+    opts: CutPlaneOptions,
+) -> CutPlanePayload {
+    let a = opts.axis.index();
+    let half = opts.thickness.unwrap_or(mesh.h * 0.5).max(mesh.h * 0.5);
+
+    let mut positions = Vec::new();
+    let mut potential = Vec::new();
+    let mut current_density = Vec::new();
+    let mut magnitude = Vec::new();
+
+    for (i, f) in fields.iter().enumerate() {
+        if (f.center[a] - opts.position).abs() > half {
+            continue;
+        }
+        // Element-centroid potential = mean of its 8 nodal potentials.
+        let elem = &mesh.elements[i];
+        let vc = elem.iter().map(|&n| v[n as usize]).sum::<f64>() / 8.0;
+        positions.extend_from_slice(&f.center);
+        potential.push(vc as f32);
+        current_density.extend_from_slice(&[f.j[0] as f32, f.j[1] as f32, f.j[2] as f32]);
+        magnitude.push(f.j_mag as f32);
+    }
+
+    let pr = range(potential.iter().map(|&x| x as f64));
+    let jr = range(magnitude.iter().map(|&x| x as f64));
+    CutPlanePayload {
+        result_id,
+        positions,
+        potential,
+        current_density,
+        magnitude,
+        potential_range: [pr[0] as f32, pr[1] as f32],
+        j_magnitude_range: [jr[0] as f32, jr[1] as f32],
+    }
+}

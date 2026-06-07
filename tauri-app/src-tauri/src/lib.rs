@@ -1,9 +1,10 @@
-//! G-code Studio — Tauri backend.
+//! DIW Forge — Tauri backend.
 //!
 //! All heavy lifting lives in `crates/*` and is exposed to the React frontend
 //! via `#[tauri::command]` thin wrappers in `commands.rs`.
 
 mod commands;
+mod fem;
 mod fem_prep;
 
 #[cfg(target_os = "windows")]
@@ -59,7 +60,17 @@ pub fn run() {
             commands::open_project,
             commands::save_text_file,
             commands::save_binary_file,
+            fem::fem_generate_mesh,
+            fem::fem_run_simulation,
+            fem::fem_get_visualization_data,
+            fem::fem_update_cut_plane,
+            fem::fem_compute_streamlines,
+            fem::fem_sample_field,
+            fem::fem_export_cache,
+            fem::fem_import_cache,
+            fem::fem_cancel_simulation,
+            fem::fem_export_results,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running G-code Studio");
+        .expect("error while running DIW Forge");
 }

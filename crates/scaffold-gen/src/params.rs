@@ -185,6 +185,12 @@ pub struct PShapeScaffoldParams {
     /// Corner rounding mode for electrodes.
     #[serde(default)]
     pub electrode_corner_mode: ElectrodeCornerMode,
+    /// Width of silver plate electrodes along the X-axis (0 = auto-calculate).
+    #[serde(default)]
+    pub electrode_width: f32,
+    /// Height of silver plate electrodes along the Z-axis (0 = auto-calculate).
+    #[serde(default)]
+    pub electrode_height: f32,
     /// Toggle to merge all layers into a single B-Rep solid object.
     #[serde(default)]
     pub fuse_layers: bool,
@@ -231,6 +237,8 @@ impl Default for PShapeScaffoldParams {
             electrode_thickness:      0.5,  // 0.5 mm silver plates
             electrode_corner_radius:  0.0,  // sharp by default
             electrode_corner_mode:    ElectrodeCornerMode::Corners,
+            electrode_width:          0.0,
+            electrode_height:         0.0,
             fuse_layers:              false,
         }
     }
@@ -303,6 +311,8 @@ impl PShapeScaffoldParams {
         nonneg("extrusion_multiplier", self.extrusion_multiplier)?;
         nonneg("trim_offset",          self.trim_offset)?;
         nonneg("electrode_thickness",  self.electrode_thickness)?;
+        nonneg("electrode_width",      self.electrode_width)?;
+        nonneg("electrode_height",     self.electrode_height)?;
         if self.first_layer_speed <= 0.0 || self.first_layer_speed > 1.0 {
             return Err(ScaffoldError::NonPositive { field: "first_layer_speed", value: self.first_layer_speed });
         }

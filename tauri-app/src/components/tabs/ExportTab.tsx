@@ -109,6 +109,8 @@ export function ExportTab() {
         electrode_thickness:     scaffold.electrode_thickness,
         electrode_corner_radius: scaffold.electrode_corner_radius ?? 0,
         electrode_corner_mode:   scaffold.electrode_corner_mode ?? "vertical",
+        electrode_width:         scaffold.electrode_width,
+        electrode_height:        scaffold.electrode_height,
         fuse_layers:             false,
         layer_spacing:       scaffold.layer_spacing,
       };

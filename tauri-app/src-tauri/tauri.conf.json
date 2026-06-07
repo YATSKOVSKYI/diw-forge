@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "G-code Studio",
+  "productName": "DIW Forge",
   "version": "0.1.0",
-  "identifier": "com.yatskovskiy.gcode-studio",
+  "identifier": "com.yatskovskiy.diw-forge",
 
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -14,7 +14,7 @@
   "app": {
     "windows": [
       {
-        "title": "G-code Studio",
+        "title": "DIW Forge",
         "width": 1440,
         "height": 900,
         "minWidth": 1024,
@@ -47,6 +47,6 @@
     ],
     "category": "DeveloperTool",
     "shortDescription": "3D G-code viewer with PBR rendering and B-Rep CAD export",
-    "longDescription": "G-code Studio renders G-code files in 3D with physically-based shading and exports B-Rep solids for CAD/CAM workflows via OpenCascade."
+    "longDescription": "DIW Forge renders G-code files in 3D with physically-based shading and exports B-Rep solids for CAD/CAM workflows via OpenCascade."
   }
 }

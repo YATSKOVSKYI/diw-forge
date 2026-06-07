@@ -20,7 +20,7 @@ export function TopBar() {
       <div className="flex items-center gap-2 pointer-events-none">
         <Hexagon className="w-4 h-4 text-primary" strokeWidth={2.25} fill="currentColor" />
         <span className="font-semibold text-[13px] tracking-tight">
-          G-code Studio
+          DIW Forge
         </span>
       </div>
 
