@@ -140,21 +140,8 @@ fn nodal_forces(mesh: &FemMesh, v: &[f64]) -> Vec<f64> {
 /// (V = V_in) electrode.  For ΔV > 0 current flows input→output and this value
 /// is positive.  It equals `−Σ f` over the output nodes, which is what
 /// "current through the output electrode" means physically.
-pub fn total_current(mesh: &FemMesh, system: &System, v: &[f64]) -> f64 {
-    let n = mesh.node_count();
-    let mut f = vec![0.0f64; n];
-    let ke = &system.ke_unit;
-    for (e, elem) in mesh.elements.iter().enumerate() {
-        let sigma = mesh.element_sigma[e];
-        let ve: [f64; 8] = std::array::from_fn(|a| v[elem[a] as usize]);
-        for a in 0..8 {
-            let mut fa = 0.0;
-            for b in 0..8 {
-                fa += sigma * ke[a][b] * ve[b];
-            }
-            f[elem[a] as usize] += fa;
-        }
-    }
+pub fn total_current(mesh: &FemMesh, _system: &System, v: &[f64]) -> f64 {
+    let f = nodal_forces(mesh, v);
     mesh.input_nodes.iter().map(|&id| f[id as usize]).sum()
 }
 
@@ -163,21 +150,8 @@ pub fn total_current(mesh: &FemMesh, system: &System, v: &[f64]) -> f64 {
 /// By Kirchhoff/current-conservation with insulating side walls these must be
 /// equal and opposite: `input + output ≈ 0`.  Exposed for the conservation
 /// test.
-pub fn electrode_currents(mesh: &FemMesh, system: &System, v: &[f64]) -> (f64, f64) {
-    let n = mesh.node_count();
-    let mut f = vec![0.0f64; n];
-    let ke = &system.ke_unit;
-    for (e, elem) in mesh.elements.iter().enumerate() {
-        let sigma = mesh.element_sigma[e];
-        let ve: [f64; 8] = std::array::from_fn(|a| v[elem[a] as usize]);
-        for a in 0..8 {
-            let mut fa = 0.0;
-            for b in 0..8 {
-                fa += sigma * ke[a][b] * ve[b];
-            }
-            f[elem[a] as usize] += fa;
-        }
-    }
+pub fn electrode_currents(mesh: &FemMesh, _system: &System, v: &[f64]) -> (f64, f64) {
+    let f = nodal_forces(mesh, v);
     let inp = mesh.input_nodes.iter().map(|&id| f[id as usize]).sum();
     let out = mesh.output_nodes.iter().map(|&id| f[id as usize]).sum();
     (inp, out)
@@ -239,7 +213,7 @@ pub fn effective_area(
         }
         CrossSectionMode::Conductive => {
             // Average solid cross-section = conductive volume / length.
-            let vol = mesh.element_count() as f64 * (mesh.h as f64).powi(3);
+            let vol = conductive_volume(mesh);
             if l_eff > 0.0 {
                 vol / l_eff
             } else {
@@ -247,6 +221,22 @@ pub fn effective_area(
             }
         }
     }
+}
+
+/// Total conductive volume (mm³): hex voxels (h³) + tet volumes.
+fn conductive_volume(mesh: &FemMesh) -> f64 {
+    let hex_vol = mesh.elements.len() as f64 * (mesh.h as f64).powi(3);
+    let mut tet_vol = 0.0;
+    for t in &mesh.tets {
+        let p = [
+            f3(mesh.nodes[t[0] as usize]),
+            f3(mesh.nodes[t[1] as usize]),
+            f3(mesh.nodes[t[2] as usize]),
+            f3(mesh.nodes[t[3] as usize]),
+        ];
+        tet_vol += crate::assemble::tet_gradients(p).0;
+    }
+    hex_vol + tet_vol
 }
 
 /// Range helper.
@@ -287,10 +277,10 @@ pub fn build_visualization(
     }
     let potential: Vec<f32> = v.iter().map(|&x| x as f32).collect();
 
-    // Boundary quads → triangles.
-    let mut surface_indices = Vec::with_capacity(mesh.boundary_faces.len() * 6);
-    for q in &mesh.boundary_faces {
-        surface_indices.extend_from_slice(&[q[0], q[1], q[2], q[0], q[2], q[3]]);
+    // Boundary surface triangles (unified for hex + tet).
+    let mut surface_indices = Vec::with_capacity(mesh.surface_tris.len() * 3);
+    for t in &mesh.surface_tris {
+        surface_indices.extend_from_slice(&[t[0], t[1], t[2]]);
     }
 
     // Glyphs (strided to the cap).
