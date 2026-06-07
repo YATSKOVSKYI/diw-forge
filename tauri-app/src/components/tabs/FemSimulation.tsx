@@ -318,17 +318,23 @@ export function FemSimulation() {
     if (!scene) return;
     if (!viz || !result) {
       // No solved field yet — still show the generated mesh wireframe if asked.
-      if (meshGeom && vizOpts.showMesh) {
-        const { group } = buildFemOverlay(null, null, meshGeom, null, null, vizOpts, false, false);
-        scene.setFemOverlay(group);
-        scene.setFemFlow(null);
-      } else {
+      try {
+        if (meshGeom && vizOpts.showMesh) {
+          const { group } = buildFemOverlay(null, null, meshGeom, null, null, vizOpts, false, false);
+          scene.setFemOverlay(group);
+          scene.setFemFlow(null);
+        } else {
+          scene.clearFemOverlay();
+        }
+      } catch (e) {
+        console.error("FEM mesh overlay build failed:", e);
         scene.clearFemOverlay();
       }
       return;
     }
     let alive = true;
     (async () => {
+      try {
       // Smooth, contour-accurate potential: colour the REAL scaffold geometry
       // by sampling the FEM field at each of its vertices (not the blocky voxel
       // boundary).  Sampling runs in Rust; rendering on the GPU.

@@ -314,7 +314,7 @@ export function Viewport() {
         if (overlayTimer) clearTimeout(overlayTimer);
         if (!cancelled) setBuildMsg(null);
       }
-    }, 120);
+    }, sim.mode ? 0 : 120);
 
     return () => {
       cancelled = true;
@@ -322,7 +322,7 @@ export function Viewport() {
       if (overlayTimer) clearTimeout(overlayTimer);
       setBuildMsg(null);
     };
-  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, trimActive, activeOffset, activeSide, activeWidth, activeLength, activeArcRadius, activeFuse]);
+  }, [parsed, tube, showTravel, brepPrev, layerMin, layerMax, secVis, fileName, trimActive, activeOffset, activeSide, activeWidth, activeLength, activeArcRadius, activeFuse, sim.mode]);
 
   const getTimeToDistance = useCallback((t: number): number => {
     const segments = simSegmentsRef.current;
