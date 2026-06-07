@@ -327,6 +327,7 @@ export function FemSimulation() {
             direction: vizOpts.streamlineDir,
             color_by_potential: false,
             seed_mode: vizOpts.streamlineSeedMode,
+            seed_subdiv: Math.round(vizOpts.streamlineSubdiv),
           });
         } catch {
           /* result dropped — skip streamlines */
@@ -689,6 +690,16 @@ export function FemSimulation() {
             onChange={(v) => patch({ mesh: { ...input.mesh, target_element_size: v } })}
           />
           <Switch
+            label="Weld filament contacts"
+            hint="Connects overlapping layers / crossings (recommended). Off = ideal cylinders only — layers may disconnect."
+            checked={input.mesh.weld_contacts}
+            onChange={(v) => patch({ mesh: { ...input.mesh, weld_contacts: v } })}
+          />
+          <p className="text-[9px] text-muted-foreground/70 leading-normal">
+            For real conduction between layers, use a fine element size (≈ ⅓ of
+            the filament diameter or less) so the inter-layer overlap is resolved.
+          </p>
+          <Switch
             label="Prefer GPU (Tesla V100)"
             hint="Uses CUDA path when available; CPU fallback otherwise"
             checked={input.solver.prefer_gpu}
@@ -932,14 +943,25 @@ export function FemSimulation() {
                 ]}
               />
               <Slider
-                label="Seed density"
+                label="Seed density (lines)"
                 value={vizOpts.streamlineSeeds}
                 min={4}
-                max={400}
+                max={2000}
                 step={4}
                 digits={0}
                 onChange={(v) => patchViz({ streamlineSeeds: v })}
               />
+              {vizOpts.streamlineSeedMode === "source_face" && (
+                <Slider
+                  label="Seeds per cell (× per filament)"
+                  value={vizOpts.streamlineSubdiv}
+                  min={1}
+                  max={5}
+                  step={1}
+                  digits={0}
+                  onChange={(v) => patchViz({ streamlineSubdiv: v })}
+                />
+              )}
               <Slider
                 label="Max length (steps)"
                 value={vizOpts.streamlineLength}

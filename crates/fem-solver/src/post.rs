@@ -443,6 +443,7 @@ pub fn streamlines(
     mesh: &FemMesh,
     v: &[f64],
     fields: &[ElementField],
+    axis: CurrentAxis,
     opts: StreamlineOptions,
 ) -> StreamlinePayload {
     let field = NodalField::build(mesh, fields, v);
@@ -521,16 +522,42 @@ pub fn streamlines(
 
     match opts.seed_mode {
         SeedMode::SourceFace => {
-            // Seed at the centroids of elements touching the source electrode,
-            // and follow the current downstream (+Ĵ points source→ground).
+            // Seed at elements touching the source electrode and follow the
+            // current downstream (+Ĵ points source→ground).  Each element is
+            // sub-sampled across its cross-section (perpendicular to the current
+            // axis) so many streamlines can be packed into each filament.
             let src: HashSet<u32> = mesh.input_nodes.iter().copied().collect();
+            let a = axis.index();
+            let (b, c) = match a {
+                0 => (1, 2),
+                1 => (0, 2),
+                _ => (0, 1),
+            };
+            let n = opts.seed_subdiv.max(1);
+            // Offsets in [-0.5h(1-1/n) .. +0.5h(1-1/n)] across the cross-section.
+            let offs: Vec<f32> = (0..n)
+                .map(|i| {
+                    if n == 1 {
+                        0.0
+                    } else {
+                        (i as f32 / (n as f32 - 1.0) - 0.5) * h * (1.0 - 1.0 / n as f32) * 2.0
+                    }
+                })
+                .collect();
             let mut seed_idx = 0usize;
             for (e, elem) in mesh.elements.iter().enumerate() {
                 if !elem.iter().any(|n| src.contains(n)) {
                     continue;
                 }
                 if seed_idx % seed_stride == 0 {
-                    integrate(fields[e].center, 1.0, &mut positions, &mut scalar, &mut counts);
+                    for &ob in &offs {
+                        for &oc in &offs {
+                            let mut s = fields[e].center;
+                            s[b] += ob;
+                            s[c] += oc;
+                            integrate(s, 1.0, &mut positions, &mut scalar, &mut counts);
+                        }
+                    }
                 }
                 seed_idx += 1;
             }

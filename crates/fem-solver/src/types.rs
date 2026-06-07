@@ -173,6 +173,11 @@ pub struct MeshSettings {
     pub refine_electrodes: bool,
     #[serde(default)]
     pub mesh_type: MeshType,
+    /// Weld filament contacts: a voxel is conductive when its cube (not just its
+    /// centre) reaches a filament, guaranteeing overlapping layers / crossings
+    /// stay electrically connected.  Default on.
+    #[serde(default = "default_true")]
+    pub weld_contacts: bool,
 }
 
 impl Default for MeshSettings {
@@ -181,6 +186,7 @@ impl Default for MeshSettings {
             target_element_size: 0.2,
             refine_electrodes: false,
             mesh_type: MeshType::Voxel,
+            weld_contacts: true,
         }
     }
 }
@@ -386,6 +392,15 @@ pub struct StreamlineOptions {
     /// Where to place seeds.
     #[serde(default)]
     pub seed_mode: SeedMode,
+    /// Sub-cell seeding: emit `seed_subdiv²` seeds across each source element's
+    /// cross-section (perpendicular to the current axis).  Lets the user pack
+    /// many streamlines into each filament without refining the FE mesh.
+    #[serde(default = "default_subdiv")]
+    pub seed_subdiv: usize,
+}
+
+fn default_subdiv() -> usize {
+    2
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,6 +438,7 @@ impl Default for StreamlineOptions {
             direction: StreamlineDirection::Both,
             color_by_potential: false,
             seed_mode: SeedMode::SourceFace,
+            seed_subdiv: 2,
         }
     }
 }
