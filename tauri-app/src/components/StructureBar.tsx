@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Plus, Copy, Trash2, Box, Layers as LayersIcon,
+  Plus, Copy, Trash2, Box, Layers as LayersIcon, Edit2, AlertTriangle, MoreVertical,
 } from "lucide-react";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
@@ -47,6 +48,9 @@ export function StructureBar() {
 
   const [editingId, setEditingId]   = useState<string | null>(null);
   const [draftName, setDraftName]   = useState("");
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [menuAnchorRect, setMenuAnchorRect] = useState<DOMRect | null>(null);
   const dragId = useRef<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
@@ -99,12 +103,12 @@ export function StructureBar() {
   }
 
   return (
-    <div className="h-[72px] shrink-0 flex items-stretch gap-2 px-3 py-2 glass border-b border-border/50 select-none">
+    <div className="h-[80px] shrink-0 flex items-stretch gap-2 px-3 glass border-b border-border/50 select-none">
       {/* ── Project cluster ───────────────────────────────────────────────── */}
       <button
         type="button"
         onClick={() => setTab("file")}
-        className="flex flex-col justify-center pr-2.5 mr-0.5 border-r border-border/50 min-w-[124px] text-left hover:bg-card/20 rounded-lg -my-1 pl-1 transition-colors"
+        className="flex flex-col justify-center pr-2.5 mr-0.5 border-r border-border/50 min-w-[124px] text-left hover:bg-card/20 rounded-lg my-2 pl-1 transition-colors"
         title="Open project file controls"
       >
         <span className="text-[10px] uppercase tracking-wider text-muted-foreground/70 font-medium">
@@ -122,7 +126,7 @@ export function StructureBar() {
       </button>
 
       {/* ── Structure cards (scrollable) ──────────────────────────────────── */}
-      <div className="flex items-center gap-2 overflow-x-auto overflow-y-hidden flex-1 pr-1 thin-scroll">
+      <div className="flex items-center gap-2 overflow-x-auto overflow-y-hidden flex-1 py-2 pr-1 thin-scroll">
         <AnimatePresence initial={false}>
           {structures.map((s, i) => {
             const isActive = s.id === activeId;
@@ -138,7 +142,14 @@ export function StructureBar() {
                 transition={{ type: "spring", stiffness: 480, damping: 32 }}
                 style={{ willChange: "transform" }}
                 draggable={editingId !== s.id}
-                onDragStart={() => { dragId.current = s.id; }}
+                onDragStart={(e) => {
+                  const target = e.target as HTMLElement;
+                  if (target.closest("button")) {
+                    e.preventDefault();
+                    return;
+                  }
+                  dragId.current = s.id;
+                }}
                 onDragOver={(e) => { e.preventDefault(); setDragOverId(s.id); }}
                 onDragLeave={() => setDragOverId((d) => (d === s.id ? null : d))}
                 onDrop={(e) => {
@@ -148,6 +159,12 @@ export function StructureBar() {
                   }
                   dragId.current = null;
                   setDragOverId(null);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setMenuAnchorRect(rect);
+                  setMenuOpenId(s.id);
                 }}
                 onClick={() => handleSelect(s.id)}
                 className={cn(
@@ -190,13 +207,14 @@ export function StructureBar() {
                 </div>
 
                 {/* Name + params */}
-                <div className="relative z-[1] flex-1 min-w-0">
+                <div className="relative z-[1] flex-1 min-w-0 pr-6">
                   {editingId === s.id ? (
                     <input
                       autoFocus
                       value={draftName}
                       onChange={(e) => setDraftName(e.target.value)}
                       onBlur={commitRename}
+                      onMouseDown={(e) => e.stopPropagation()}
                       onClick={(e) => e.stopPropagation()}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") commitRename();
@@ -227,20 +245,31 @@ export function StructureBar() {
                   )}
                 </div>
 
-                {/* Hover actions */}
-                <div className="absolute top-1 right-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <CardBtn
-                    icon={<Copy className="w-3 h-3" />}
-                    title="Duplicate"
-                    onClick={(e) => { e.stopPropagation(); handleDuplicate(s.id); }}
-                  />
-                  <CardBtn
-                    icon={<Trash2 className="w-3 h-3" />}
-                    title="Delete"
-                    danger
-                    onClick={(e) => { e.stopPropagation(); removeStructure(s.id); }}
-                  />
-                </div>
+                {/* Menu trigger button */}
+                <button
+                  type="button"
+                  title="Actions"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (menuOpenId === s.id) {
+                      setMenuOpenId(null);
+                      setMenuAnchorRect(null);
+                    } else {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setMenuAnchorRect(rect);
+                      setMenuOpenId(s.id);
+                    }
+                  }}
+                  className={cn(
+                    "absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md flex items-center justify-center",
+                    "text-muted-foreground hover:text-foreground hover:bg-accent/40 border border-transparent hover:border-border/50",
+                    "opacity-0 group-hover:opacity-100 transition-opacity z-10",
+                    menuOpenId === s.id ? "opacity-100 bg-accent/40 border-border/50" : ""
+                  )}
+                >
+                  <MoreVertical className="w-3.5 h-3.5" />
+                </button>
               </motion.div>
             );
           })}
@@ -262,32 +291,155 @@ export function StructureBar() {
           <span className="text-[9px] font-medium">Add</span>
         </button>
       </div>
+
+      {/* ── Actions Dropdown Menu (fixed overlay via Portal) ─────────────── */}
+      {createPortal(
+        <AnimatePresence>
+          {menuOpenId && menuAnchorRect && (
+            <>
+              {/* Click-away backdrop */}
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="fixed inset-0 z-30"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpenId(null);
+                  setMenuAnchorRect(null);
+                }}
+              />
+              {/* Dropdown Box */}
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95, y: -4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: -4 }}
+                transition={{ duration: 0.12 }}
+                style={{
+                  position: "fixed",
+                  left: `${menuAnchorRect.right - 130}px`,
+                  top: `${menuAnchorRect.bottom + 4}px`,
+                }}
+                className="w-[130px] rounded-xl border border-border bg-background/95 backdrop-blur-xl shadow-xl py-1 z-40 flex flex-col gap-0.5 select-none"
+              >
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const id = menuOpenId;
+                    setMenuOpenId(null);
+                    setMenuAnchorRect(null);
+                    const stName = structures.find((st) => st.id === id)?.name ?? "";
+                    startRename(id, stName);
+                  }}
+                  className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium text-foreground hover:bg-accent/50 text-left transition-colors"
+                >
+                  <Edit2 className="w-3 h-3 text-muted-foreground" />
+                  <span>Rename</span>
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const id = menuOpenId;
+                    setMenuOpenId(null);
+                    setMenuAnchorRect(null);
+                    handleDuplicate(id);
+                  }}
+                  className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium text-foreground hover:bg-accent/50 text-left transition-colors"
+                >
+                  <Copy className="w-3 h-3 text-muted-foreground" />
+                  <span>Duplicate</span>
+                </button>
+                <div className="h-[1px] bg-border/40 my-0.5" />
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const id = menuOpenId;
+                    setMenuOpenId(null);
+                    setMenuAnchorRect(null);
+                    setDeleteConfirmId(id);
+                  }}
+                  className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-destructive hover:bg-destructive/10 text-left transition-colors"
+                >
+                  <Trash2 className="w-3 h-3 text-destructive" />
+                  <span>Delete</span>
+                </button>
+              </motion.div>
+            </>
+          )}
+        </AnimatePresence>,
+        document.body
+      )}
+
+      {/* ── Delete Confirmation Modal (fixed overlay via Portal) ─────────── */}
+      {createPortal(
+        <AnimatePresence>
+          {deleteConfirmId && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+              {/* Backdrop */}
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => setDeleteConfirmId(null)}
+                className="absolute inset-0 bg-black/60 backdrop-blur-[6px]"
+              />
+              
+              {/* Modal Box */}
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95, y: 16 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 16 }}
+                transition={{ type: "spring", stiffness: 350, damping: 28 }}
+                className="relative w-full max-w-[400px] rounded-2xl border border-white/10 dark:border-white/5 bg-background/70 backdrop-blur-xl p-6 shadow-2xl flex flex-col gap-4 text-foreground z-10"
+              >
+                <div className="flex items-start gap-4">
+                  <div className="w-10 h-10 rounded-full bg-destructive/10 dark:bg-destructive/20 flex items-center justify-center text-destructive shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <h3 className="text-[16px] font-semibold tracking-tight text-foreground">
+                      Delete Structure
+                    </h3>
+                    <p className="text-[13px] text-muted-foreground mt-1.5 leading-relaxed">
+                      Are you sure you want to delete <strong className="text-foreground">"{structures.find(s => s.id === deleteConfirmId)?.name}"</strong>? This will permanently remove it from the project.
+                    </p>
+                  </div>
+                </div>
+                
+                <div className="flex items-center justify-end gap-2.5 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeleteConfirmId(null)}
+                    className="px-4 py-2 text-[12px] font-semibold rounded-xl border border-border/80 bg-card/40 hover:bg-accent/60 transition-colors text-muted-foreground hover:text-foreground"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (deleteConfirmId) {
+                        removeStructure(deleteConfirmId);
+                        setDeleteConfirmId(null);
+                      }
+                    }}
+                    className="px-4 py-2 text-[12px] font-semibold rounded-xl bg-destructive hover:bg-destructive/90 active:scale-98 transition-all text-destructive-foreground shadow-sm shadow-destructive/25"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>,
+        document.body
+      )}
     </div>
   );
 }
 
-function CardBtn({
-  icon, title, onClick, danger,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  onClick: (e: React.MouseEvent) => void;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      title={title}
-      onClick={onClick}
-      className={cn(
-        "w-5 h-5 rounded-md flex items-center justify-center bg-background/80 border border-border/50",
-        "transition-colors",
-        danger
-          ? "text-muted-foreground hover:text-destructive hover:border-destructive/40"
-          : "text-muted-foreground hover:text-foreground hover:border-border",
-      )}
-    >
-      {icon}
-    </button>
-  );
-}

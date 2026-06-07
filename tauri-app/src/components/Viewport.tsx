@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import * as THREE from "three";
 import { AnimatePresence, motion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import { FileText, Loader2, Move3d, RotateCcw } from "lucide-react";
@@ -114,7 +115,7 @@ export function Viewport() {
   // mesh.  Lets switching back to an unchanged structure reuse its mesh with no
   // IPC rebuild (instant).  `parsedIds` assigns a stable id to each parsed
   // object so the signature changes exactly when geometry is re-generated.
-  const meshCache = useRef(new Map<string, MeshData>());
+  const meshCache = useRef(new Map<string, { geom: THREE.BufferGeometry; edgesGeom: THREE.BufferGeometry | null }>());
   const parsedIds = useRef(new WeakMap<object, number>());
   const parsedSeq = useRef(0);
 
@@ -221,7 +222,7 @@ export function Viewport() {
       activeWidth, activeLength, activeArcRadius, activeFuse,
     });
 
-    const applyMesh = (data: MeshData) => {
+    const applyMesh = (data: { geom: THREE.BufferGeometry; edgesGeom: THREE.BufferGeometry | null } | MeshData) => {
       localScene.current?.setMesh(data);
       if (fittedFileName.current !== fileName) {
         localScene.current?.fitToBounds();
@@ -267,15 +268,38 @@ export function Viewport() {
         const data = await invoke<MeshData>(cmd, ipcArgs);
         if (overlayTimer) clearTimeout(overlayTimer);
         if (!cancelled) {
-          // Store in the cache (cap the size so memory stays bounded).
-          const cache = meshCache.current;
-          cache.set(sig, data);
-          if (cache.size > 16) {
-            const oldest = cache.keys().next().value;
-            if (oldest !== undefined) cache.delete(oldest);
+          // Render mesh
+          localScene.current?.setMesh(data);
+
+          // Retrieve built geometries and cache them
+          const scene = localScene.current;
+          if (scene && scene.getMesh()) {
+            const geom = scene.getMesh()!.geometry;
+            const edgesGeom = scene.getEdgeLines() ? scene.getEdgeLines()!.geometry : null;
+            
+            geom.userData.keep = true;
+            if (edgesGeom) edgesGeom.userData.keep = true;
+            
+            const cache = meshCache.current;
+            cache.set(sig, { geom, edgesGeom });
+            if (cache.size > 16) {
+              const oldestKey = cache.keys().next().value;
+              if (oldestKey !== undefined) {
+                const oldest = cache.get(oldestKey);
+                if (oldest) {
+                  oldest.geom.dispose();
+                  if (oldest.edgesGeom) oldest.edgesGeom.dispose();
+                }
+                cache.delete(oldestKey);
+              }
+            }
+          }
+
+          if (fittedFileName.current !== fileName) {
+            localScene.current?.fitToBounds();
+            fittedFileName.current = fileName;
           }
           setBuildMsg(null);
-          applyMesh(data);
         }
       } catch (e) {
         console.error("mesh build failed:", e);

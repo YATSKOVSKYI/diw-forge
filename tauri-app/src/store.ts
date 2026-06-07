@@ -37,6 +37,7 @@ function makeStructure(
   scaffold: PShapeScaffoldParams = SCAFFOLD_DEFAULTS,
   tubeDiameter = DEFAULT_TUBE.diameter,
   material: MaterialState = DEFAULT_MATERIAL,
+  transform: TransformState = DEFAULT_TRANSFORM,
 ): Structure {
   return {
     id: genId(),
@@ -45,6 +46,7 @@ function makeStructure(
     scaffold,
     material: cloneMaterial(material),
     tubeDiameter,
+    transform: { ...transform },
     parsed: null,
     thumbnail: null,
     createdAt: Date.now(),
@@ -239,7 +241,7 @@ export const useApp = create<AppState>((set, get) => ({
     transform: DEFAULT_TRANSFORM,
     structures: s.structures.map((st) =>
       st.id === s.activeId
-        ? { ...st, fileName, parsed, tubeDiameter: s.scaffold.filament_diameter, thumbnail: null }
+        ? { ...st, fileName, parsed, tubeDiameter: s.scaffold.filament_diameter, transform: DEFAULT_TRANSFORM, thumbnail: null }
         : st,
     ),
   })),
@@ -332,8 +334,23 @@ export const useApp = create<AppState>((set, get) => ({
   }),
 
   transform:    DEFAULT_TRANSFORM,
-  setTransform: (t) => set((s) => ({ transform: { ...s.transform, ...t }, projectDirty: true })),
-  resetTransform: () => set({ transform: DEFAULT_TRANSFORM, projectDirty: true }),
+  setTransform: (t) => set((s) => {
+    const nextTransform = { ...s.transform, ...t };
+    return {
+      transform: nextTransform,
+      projectDirty: true,
+      structures: s.structures.map((st) =>
+        st.id === s.activeId ? { ...st, transform: nextTransform } : st
+      ),
+    };
+  }),
+  resetTransform: () => set((s) => ({
+    transform: DEFAULT_TRANSFORM,
+    projectDirty: true,
+    structures: s.structures.map((st) =>
+      st.id === s.activeId ? { ...st, transform: DEFAULT_TRANSFORM } : st
+    ),
+  })),
 
   sim: DEFAULT_SIM,
   setSim:   (s) => set((st) => ({ sim: { ...st.sim, ...s } })),
@@ -406,6 +423,7 @@ export const useApp = create<AppState>((set, get) => ({
       id: genId(),
       name: `${src.name} copy`,
       createdAt: Date.now(),
+      transform: src.transform ? { ...src.transform } : DEFAULT_TRANSFORM,
     };
     const idx = s.structures.findIndex((st) => st.id === id);
     const structures = [...s.structures];
@@ -416,6 +434,7 @@ export const useApp = create<AppState>((set, get) => ({
       activeId: copy.id,
       scaffold: copy.scaffold,
       material: cloneMaterial(copy.material ?? DEFAULT_MATERIAL),
+      transform: copy.transform ?? DEFAULT_TRANSFORM,
       parsed:   copy.parsed,
       fileName: copy.fileName ?? (copy.parsed ? scaffoldTag(copy.scaffold) : null),
       layerMin: 0,
@@ -432,6 +451,7 @@ export const useApp = create<AppState>((set, get) => ({
       activeId: id,
       scaffold: t.scaffold,
       material: cloneMaterial(t.material ?? DEFAULT_MATERIAL),
+      transform: t.transform ?? DEFAULT_TRANSFORM,
       parsed:   t.parsed,
       fileName: t.fileName ?? (t.parsed ? scaffoldTag(t.scaffold) : null),
       layerMin: 0,
@@ -448,6 +468,7 @@ export const useApp = create<AppState>((set, get) => ({
         activeId:   fresh.id,
         scaffold:   fresh.scaffold,
         material:   cloneMaterial(fresh.material),
+        transform:  fresh.transform,
         parsed:     null,
         fileName:   null,
         layerMin: 0, layerMax: 0,
@@ -464,6 +485,7 @@ export const useApp = create<AppState>((set, get) => ({
       activeId: next.id,
       scaffold: next.scaffold,
       material: cloneMaterial(next.material ?? DEFAULT_MATERIAL),
+      transform: next.transform ?? DEFAULT_TRANSFORM,
       parsed:   next.parsed,
       fileName: next.fileName ?? (next.parsed ? scaffoldTag(next.scaffold) : null),
       layerMin: 0,
@@ -499,17 +521,18 @@ export const useApp = create<AppState>((set, get) => ({
   })),
 
   loadProject: (p) => set((s) => {
+    const settings = p.settings;
     const structures: Structure[] = p.structures.map((st) => ({
       ...st,
       fileName: st.fileName ?? null,
       material: cloneMaterial(st.material ?? DEFAULT_MATERIAL),
+      transform: st.transform ?? settings?.transform ?? DEFAULT_TRANSFORM,
       parsed: st.parsed ?? null,
       thumbnail: st.thumbnail ?? null,
     }));
     if (structures.length === 0) return {};
     const active =
       structures.find((st) => st.id === p.activeId) ?? structures[0];
-    const settings = p.settings;
     return {
       structures,
       activeId: active.id,
@@ -521,7 +544,7 @@ export const useApp = create<AppState>((set, get) => ({
       layerMax: settings?.layerMax ?? (active.parsed ? Math.max(0, active.parsed.layer_count - 1) : 0),
       tube: { ...s.tube, diameter: settings?.tube?.diameter ?? active.tubeDiameter },
       render: s.render,
-      transform: settings?.transform ?? s.transform,
+      transform: active.transform ?? DEFAULT_TRANSFORM,
       substrate: settings?.substrate ?? s.substrate,
       tab: settings?.tab !== "settings" ? (settings?.tab ?? s.tab) : s.tab,
       theme: s.theme,
