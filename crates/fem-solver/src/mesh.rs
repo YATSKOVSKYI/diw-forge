@@ -38,22 +38,31 @@ pub struct FemMesh {
     /// Number of elements per axis.
     pub dims: [usize; 3],
 
+    /// Which family this mesh is (voxel hex vs conformal tet).
+    pub kind: MeshType,
+
     /// Node coordinates, mm (`node_count` entries).
     pub nodes: Vec<[f32; 3]>,
-    /// 8 global node indices per element (`element_count` entries).
+    /// 8 global node indices per **hex** element (voxel mesh).  Empty for tets.
     pub elements: Vec<[u32; 8]>,
-    /// Per-element material conductivity, S/mm.
+    /// Per-hex conductivity, S/mm.
     pub element_sigma: Vec<f64>,
 
-    /// Exterior (boundary) quad faces as global node indices `[a,b,c,d]` —
-    /// used for the surface render and for current-flux post-processing.
-    pub boundary_faces: Vec<[u32; 4]>,
+    /// 4 global node indices per **tet** element (conformal mesh).  Empty for
+    /// voxel meshes.
+    pub tets: Vec<[u32; 4]>,
+    /// Per-tet conductivity, S/mm.
+    pub tet_sigma: Vec<f64>,
 
-    /// Structured grid lookup: `cell_element[(k*ny+j)*nx+i]` = element index of
-    /// the voxel at `(i,j,k)`, or `-1` if that voxel is void (non-conductive).
-    /// Enables O(1) point→element location for streamline integration and
-    /// guarantees streamlines stay inside the solid (they stop when this returns
-    /// `-1`).
+    /// Exterior (boundary) quad faces (voxel hexes) — wireframe + flux.
+    pub boundary_faces: Vec<[u32; 4]>,
+    /// Exterior surface triangles (both families) — for rendering the surface
+    /// and the smooth potential field.  Voxel quads are split into two tris.
+    pub surface_tris: Vec<[u32; 3]>,
+
+    /// Structured grid lookup (voxel only): `cell_element[(k*ny+j)*nx+i]` =
+    /// element index of the voxel at `(i,j,k)`, or `-1` if void.  Empty for tets
+    /// (which use a spatial-hash locator instead).
     pub cell_element: Vec<i32>,
 
     /// Dirichlet node set for the input (V = V_in) electrode.
@@ -62,19 +71,55 @@ pub struct FemMesh {
     pub output_nodes: Vec<u32>,
 }
 
+/// One element's global node indices — 8 for a hex, 4 for a tet.
+pub enum CellNodes<'a> {
+    Hex(&'a [u32; 8]),
+    Tet(&'a [u32; 4]),
+}
+
+impl CellNodes<'_> {
+    #[inline]
+    pub fn ids(&self) -> &[u32] {
+        match self {
+            CellNodes::Hex(h) => &h[..],
+            CellNodes::Tet(t) => &t[..],
+        }
+    }
+}
+
 impl FemMesh {
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
+    /// Total element count across both families.
     pub fn element_count(&self) -> usize {
-        self.elements.len()
+        self.elements.len() + self.tets.len()
+    }
+
+    /// Unified element iterator: hexes first, then tets.  Indices from this match
+    /// `cell_sigma(i)` and the per-element field arrays.
+    pub fn cells(&self) -> impl Iterator<Item = CellNodes<'_>> {
+        self.elements
+            .iter()
+            .map(CellNodes::Hex)
+            .chain(self.tets.iter().map(CellNodes::Tet))
+    }
+
+    #[inline]
+    pub fn cell_sigma(&self, i: usize) -> f64 {
+        let nh = self.elements.len();
+        if i < nh {
+            self.element_sigma[i]
+        } else {
+            self.tet_sigma[i - nh]
+        }
     }
 
     pub fn info(&self) -> MeshInfo {
         MeshInfo {
             node_count: self.node_count() as u32,
             element_count: self.element_count() as u32,
-            boundary_face_count: self.boundary_faces.len() as u32,
+            boundary_face_count: (self.boundary_faces.len() + self.surface_tris.len()) as u32,
             element_size: self.h,
             grid_dims: [self.dims[0] as u32, self.dims[1] as u32, self.dims[2] as u32],
             origin: self.origin,
@@ -464,6 +509,7 @@ fn finish_voxel_mesh(
     // it is not conductive (or off-grid).  Faces follow the standard hex face
     // node ordering (outward winding).
     let boundary_faces = extract_boundary_faces(&occ, dims, &node_map, nidx);
+    let surface_tris = quads_to_tris(&boundary_faces);
 
     // Electrodes: nodes on the extreme planes of the *conductive* region along
     // the current axis get tied to the Dirichlet contacts.
@@ -471,17 +517,31 @@ fn finish_voxel_mesh(
         electrode_nodes(&nodes, current_axis, contact_depth.unwrap_or(h), source_at_max);
 
     Ok(FemMesh {
+        kind: MeshType::Voxel,
         h,
         origin,
         dims,
         nodes,
         elements,
         element_sigma,
+        tets: Vec::new(),
+        tet_sigma: Vec::new(),
         boundary_faces,
+        surface_tris,
         cell_element,
         input_nodes,
         output_nodes,
     })
+}
+
+/// Split boundary quads into triangles (for surface rendering).
+fn quads_to_tris(quads: &[[u32; 4]]) -> Vec<[u32; 3]> {
+    let mut tris = Vec::with_capacity(quads.len() * 2);
+    for q in quads {
+        tris.push([q[0], q[1], q[2]]);
+        tris.push([q[0], q[2], q[3]]);
+    }
+    tris
 }
 
 /// The 6 hex faces as local-node quads with outward winding (CCW seen from
@@ -648,25 +708,467 @@ pub fn build_solid_box(
     }
 
     let boundary_faces = extract_boundary_faces(&occ, dims, &node_map, nidx);
+    let surface_tris = quads_to_tris(&boundary_faces);
     let (input_nodes, output_nodes) =
         electrode_nodes(&nodes, current_axis, contact_depth.unwrap_or(h), false);
 
     FemMesh {
+        kind: MeshType::Voxel,
         h,
         origin,
         dims,
         nodes,
         elements,
         element_sigma,
+        tets: Vec::new(),
+        tet_sigma: Vec::new(),
         boundary_faces,
+        surface_tris,
         cell_element,
         input_nodes,
         output_nodes,
     }
 }
 
-/// Reserved discriminator so callers can branch on the requested family without
-/// the mesher silently ignoring `MeshType::Tetrahedral`.
 pub fn supports(mesh_type: MeshType) -> bool {
-    matches!(mesh_type, MeshType::Voxel)
+    matches!(mesh_type, MeshType::Voxel | MeshType::Tetrahedral)
+}
+
+// ── Conformal tetrahedral mesh (marching tetrahedra over the capsule SDF) ──────
+//
+// Professional DC-conduction FEM uses a conformal unstructured mesh that follows
+// the geometry surface rather than a blocky voxel grid.  We build one by:
+//   1. sampling a signed field  f = r − dist(corner, nearest filament)  at every
+//      grid corner (f ≥ 0 inside the capsule union),
+//   2. splitting each grid cube into 6 tetrahedra (Kuhn/Freudenthal — tiles space
+//      consistently), and
+//   3. clipping each tet at the f = 0 isosurface (marching tetrahedra), emitting
+//      solid sub-tets.  Edge-crossing nodes are de-duplicated by the global edge
+//      they lie on, so neighbouring elements share them → the surface conforms
+//      smoothly to the filaments.
+//
+// The result is a genuine linear-tetra mesh (4-node elements) the solver and the
+// renderer both understand, switchable with the voxel mesh.
+
+/// The 6 Kuhn tetrahedra of a cube, by corner id `x + 2y + 4z`.
+const KUHN_TETS: [[usize; 4]; 6] = [
+    [0, 1, 3, 7],
+    [0, 1, 5, 7],
+    [0, 2, 3, 7],
+    [0, 2, 6, 7],
+    [0, 4, 5, 7],
+    [0, 4, 6, 7],
+];
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_tet_mesh(
+    segments: &[Segment],
+    filament_diameter: f32,
+    target_h: f32,
+    current_axis: CurrentAxis,
+    contact_depth: Option<f32>,
+    sigma_scaffold: f64,
+    source_at_max: bool,
+    report: &dyn Fn(&str, f32),
+) -> Result<FemMesh, MeshError> {
+    let r = filament_diameter * 0.5;
+    let (lo, hi) = conductive_bbox(segments, r);
+    let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    if extent.iter().any(|&e| e <= 0.0) {
+        return Err(MeshError::NoGeometry);
+    }
+
+    // Resolve voxel size under the cell cap (corner grid is one larger).
+    let mut h = target_h.max(1e-4).min(filament_diameter.max(1e-4));
+    let (nx, ny, nz);
+    loop {
+        let d = [
+            ((extent[0] / h).ceil() as usize).max(1),
+            ((extent[1] / h).ceil() as usize).max(1),
+            ((extent[2] / h).ceil() as usize).max(1),
+        ];
+        let cells = d[0] as u64 * d[1] as u64 * d[2] as u64;
+        if cells <= VOXEL_CAP {
+            nx = d[0];
+            ny = d[1];
+            nz = d[2];
+            break;
+        }
+        let factor = (cells as f64 / VOXEL_CAP as f64).cbrt() as f32;
+        let new_h = h * factor.max(1.01);
+        if new_h >= extent[0].max(extent[1]).max(extent[2]) {
+            return Err(MeshError::TooManyVoxels { requested: cells, cap: VOXEL_CAP });
+        }
+        h = new_h;
+    }
+
+    let extr: Vec<&Segment> = segments
+        .iter()
+        .filter(|s| {
+            s.is_extrusion
+                && !matches!(
+                    s.section,
+                    SectionType::Skirt | SectionType::Brim | SectionType::Raft
+                )
+        })
+        .collect();
+    if extr.is_empty() {
+        return Err(MeshError::NoGeometry);
+    }
+
+    // ── Signed field at every grid corner (parallel) ─────────────────────────
+    let gnx = nx + 1;
+    let gny = ny + 1;
+    let gnz = nz + 1;
+    report("Sampling field", 0.1);
+    let mut sdf = vec![0.0f32; gnx * gny * gnz];
+    {
+        let nt = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let slab = gny * gnx;
+        let kpt = gnz.div_ceil(nt.max(1));
+        let extr_ref = &extr;
+        std::thread::scope(|s| {
+            for (t, chunk) in sdf.chunks_mut((kpt * slab).max(1)).enumerate() {
+                let k0 = t * kpt;
+                s.spawn(move || {
+                    for (kk, row) in chunk.chunks_mut(slab).enumerate() {
+                        let k = k0 + kk;
+                        let cz = lo[2] + k as f32 * h;
+                        for j in 0..gny {
+                            let cy = lo[1] + j as f32 * h;
+                            for i in 0..gnx {
+                                let cx = lo[0] + i as f32 * h;
+                                let p = [cx, cy, cz];
+                                let mut best = f32::MAX;
+                                for sg in extr_ref.iter() {
+                                    let d2 = dist2_point_segment(p, sg.start, sg.end);
+                                    if d2 < best {
+                                        best = d2;
+                                    }
+                                }
+                                row[j * gnx + i] = r - best.sqrt();
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    let cidx = |i: usize, j: usize, k: usize| (k * gny + j) * gnx + i;
+    let pos_of = corner_pos_for(gnx, gny, lo, h);
+
+    // ── Marching tetrahedra ──────────────────────────────────────────────────
+    use std::collections::HashMap;
+    let mut nodes: Vec<[f32; 3]> = Vec::new();
+    let mut corner_node: HashMap<usize, u32> = HashMap::new();
+    let mut edge_node: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut tets: Vec<[u32; 4]> = Vec::new();
+
+    report("Building tetrahedra", 0.55);
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                // 8 cube corners indexed by id = x + 2y + 4z.
+                let mut cl = [0usize; 8]; // grid-corner linear index
+                let mut cf = [0.0f32; 8]; // field value
+                for id in 0..8 {
+                    let (dx, dy, dz) = (id & 1, (id >> 1) & 1, (id >> 2) & 1);
+                    let l = cidx(i + dx, j + dy, k + dz);
+                    cl[id] = l;
+                    cf[id] = sdf[l];
+                }
+                // Quick reject: cube fully outside.
+                if cf.iter().all(|&f| f < 0.0) {
+                    continue;
+                }
+                for tet in &KUHN_TETS {
+                    emit_marching_tet(
+                        [cl[tet[0]], cl[tet[1]], cl[tet[2]], cl[tet[3]]],
+                        [cf[tet[0]], cf[tet[1]], cf[tet[2]], cf[tet[3]]],
+                        &pos_of,
+                        &mut nodes,
+                        &mut corner_node,
+                        &mut edge_node,
+                        &mut tets,
+                    );
+                }
+            }
+        }
+    }
+
+    if tets.is_empty() {
+        return Err(MeshError::NoGeometry);
+    }
+
+    // ── Drop components not connected to an electrode (well-posedness) ────────
+    let band = contact_depth.unwrap_or(filament_diameter).max(h);
+    keep_tet_components_touching_electrodes(&nodes, &mut tets, current_axis, band);
+    if tets.is_empty() {
+        return Err(MeshError::NoGeometry);
+    }
+
+    // Compact nodes (drop any now-unreferenced ones) so the system is dense.
+    let (nodes, tets) = compact_tet_nodes(nodes, tets);
+
+    report("Extracting surface", 0.92);
+    let surface_tris = tet_boundary_tris(&tets);
+
+    let tet_sigma = vec![sigma_scaffold; tets.len()];
+    let (input_nodes, output_nodes) = electrode_nodes(&nodes, current_axis, band, source_at_max);
+
+    Ok(FemMesh {
+        kind: MeshType::Tetrahedral,
+        h,
+        origin: lo,
+        dims: [nx, ny, nz],
+        nodes,
+        elements: Vec::new(),
+        element_sigma: Vec::new(),
+        tets,
+        tet_sigma,
+        boundary_faces: Vec::new(),
+        surface_tris,
+        cell_element: Vec::new(),
+        input_nodes,
+        output_nodes,
+    })
+}
+
+/// Closure-free corner position resolver (used inside the marching helper).
+fn corner_pos_for(
+    gnx: usize,
+    gny: usize,
+    lo: [f32; 3],
+    h: f32,
+) -> impl Fn(usize) -> [f32; 3] {
+    move |lin: usize| {
+        let i = lin % gnx;
+        let j = (lin / gnx) % gny;
+        let k = lin / (gnx * gny);
+        [lo[0] + i as f32 * h, lo[1] + j as f32 * h, lo[2] + k as f32 * h]
+    }
+}
+
+/// Clip one tetrahedron at f = 0 and append the solid sub-tets.
+#[allow(clippy::too_many_arguments)]
+fn emit_marching_tet(
+    cl: [usize; 4],          // grid-corner linear ids
+    cf: [f32; 4],            // field values
+    pos_of: &dyn Fn(usize) -> [f32; 3],
+    nodes: &mut Vec<[f32; 3]>,
+    corner_node: &mut std::collections::HashMap<usize, u32>,
+    edge_node: &mut std::collections::HashMap<(usize, usize), u32>,
+    tets: &mut Vec<[u32; 4]>,
+) {
+    // Intern a grid-corner node.
+    let mut corner = |a: usize, nodes: &mut Vec<[f32; 3]>, map: &mut std::collections::HashMap<usize, u32>| -> u32 {
+        *map.entry(cl[a]).or_insert_with(|| {
+            nodes.push(pos_of(cl[a]));
+            (nodes.len() - 1) as u32
+        })
+    };
+    // Intern an edge-crossing node between inside `a` and outside `b`.
+    let edge = |a: usize, b: usize,
+                nodes: &mut Vec<[f32; 3]>,
+                emap: &mut std::collections::HashMap<(usize, usize), u32>|
+     -> u32 {
+        let key = (cl[a].min(cl[b]), cl[a].max(cl[b]));
+        *emap.entry(key).or_insert_with(|| {
+            let (fa, fb) = (cf[a] as f64, cf[b] as f64);
+            let t = (fa / (fa - fb)).clamp(0.0, 1.0) as f32;
+            let pa = pos_of(cl[a]);
+            let pb = pos_of(cl[b]);
+            nodes.push([
+                pa[0] + (pb[0] - pa[0]) * t,
+                pa[1] + (pb[1] - pa[1]) * t,
+                pa[2] + (pb[2] - pa[2]) * t,
+            ]);
+            (nodes.len() - 1) as u32
+        })
+    };
+
+    let mut inside = [0usize; 4];
+    let mut nin = 0;
+    let mut out = [0usize; 4];
+    let mut nout = 0;
+    for v in 0..4 {
+        if cf[v] >= 0.0 {
+            inside[nin] = v;
+            nin += 1;
+        } else {
+            out[nout] = v;
+            nout += 1;
+        }
+    }
+
+    match nin {
+        4 => {
+            let n0 = corner(0, nodes, corner_node);
+            let n1 = corner(1, nodes, corner_node);
+            let n2 = corner(2, nodes, corner_node);
+            let n3 = corner(3, nodes, corner_node);
+            push_tet(tets, [n0, n1, n2, n3]);
+        }
+        1 => {
+            let a = inside[0];
+            let na = corner(a, nodes, corner_node);
+            let e0 = edge(a, out[0], nodes, edge_node);
+            let e1 = edge(a, out[1], nodes, edge_node);
+            let e2 = edge(a, out[2], nodes, edge_node);
+            push_tet(tets, [na, e0, e1, e2]);
+        }
+        3 => {
+            // Inside triangle (a,b,c), outside vertex d → prism (a,b,c)/(qa,qb,qc).
+            let d = out[0];
+            // Pivot on the lowest global id for cross-element consistency.
+            let mut tri = [inside[0], inside[1], inside[2]];
+            tri.sort_by_key(|&v| cl[v]);
+            let (a, b, c) = (tri[0], tri[1], tri[2]);
+            let pa = corner(a, nodes, corner_node);
+            let pb = corner(b, nodes, corner_node);
+            let pc = corner(c, nodes, corner_node);
+            let qa = edge(a, d, nodes, edge_node);
+            let qb = edge(b, d, nodes, edge_node);
+            let qc = edge(c, d, nodes, edge_node);
+            // Prism (pa,pb,pc)/(qa,qb,qc) → 3 tets.
+            push_tet(tets, [pa, pb, pc, qc]);
+            push_tet(tets, [pa, pb, qc, qb]);
+            push_tet(tets, [pa, qb, qc, qa]);
+        }
+        2 => {
+            // Inside edge (a,b); outside (c,d).  Triangular prism
+            // (a,ac,ad)/(b,bc,bd).
+            let (mut a, mut b) = (inside[0], inside[1]);
+            if cl[b] < cl[a] {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let (c, d) = (out[0], out[1]);
+            let pa = corner(a, nodes, corner_node);
+            let pb = corner(b, nodes, corner_node);
+            let ac = edge(a, c, nodes, edge_node);
+            let ad = edge(a, d, nodes, edge_node);
+            let bc = edge(b, c, nodes, edge_node);
+            let bd = edge(b, d, nodes, edge_node);
+            // Prism (pa,ac,ad)/(pb,bc,bd) → 3 tets.
+            push_tet(tets, [pa, ac, ad, bd]);
+            push_tet(tets, [pa, ac, bd, bc]);
+            push_tet(tets, [pa, bc, bd, pb]);
+        }
+        _ => {}
+    }
+}
+
+/// Append a tet, skipping degenerate (repeated-index) ones.
+#[inline]
+fn push_tet(tets: &mut Vec<[u32; 4]>, t: [u32; 4]) {
+    if t[0] != t[1] && t[0] != t[2] && t[0] != t[3] && t[1] != t[2] && t[1] != t[3] && t[2] != t[3] {
+        tets.push(t);
+    }
+}
+
+/// Keep only tets in connected components (via shared nodes) that reach an
+/// electrode band, mirroring the voxel-path well-posedness fix.
+fn keep_tet_components_touching_electrodes(
+    nodes: &[[f32; 3]],
+    tets: &mut Vec<[u32; 4]>,
+    axis: CurrentAxis,
+    band: f32,
+) {
+    let a = axis.index();
+    let mut lo = f32::MAX;
+    let mut hi = f32::MIN;
+    for n in nodes {
+        lo = lo.min(n[a]);
+        hi = hi.max(n[a]);
+    }
+    let is_electrode_node = |id: u32| {
+        let c = nodes[id as usize][a];
+        c <= lo + band || c >= hi - band
+    };
+
+    // Union-find over tets sharing a node.
+    let mut node_to_tets: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    for (ti, t) in tets.iter().enumerate() {
+        for &n in t {
+            node_to_tets.entry(n).or_default().push(ti);
+        }
+    }
+    let mut comp = vec![u32::MAX; tets.len()];
+    let mut comp_elec: Vec<bool> = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..tets.len() {
+        if comp[start] != u32::MAX {
+            continue;
+        }
+        let id = comp_elec.len() as u32;
+        comp_elec.push(false);
+        comp[start] = id;
+        stack.push(start);
+        while let Some(ti) = stack.pop() {
+            for &n in &tets[ti] {
+                if is_electrode_node(n) {
+                    comp_elec[id as usize] = true;
+                }
+                if let Some(neigh) = node_to_tets.get(&n) {
+                    for &nt in neigh {
+                        if comp[nt] == u32::MAX {
+                            comp[nt] = id;
+                            stack.push(nt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut idx = 0;
+    tets.retain(|_| {
+        let keep = comp_elec[comp[idx] as usize];
+        idx += 1;
+        keep
+    });
+}
+
+/// Re-index nodes so only those referenced by `tets` remain.
+fn compact_tet_nodes(nodes: Vec<[f32; 3]>, tets: Vec<[u32; 4]>) -> (Vec<[f32; 3]>, Vec<[u32; 4]>) {
+    let mut remap = vec![u32::MAX; nodes.len()];
+    let mut out_nodes = Vec::new();
+    let mut out_tets = Vec::with_capacity(tets.len());
+    for t in &tets {
+        let mut nt = [0u32; 4];
+        for (c, &n) in t.iter().enumerate() {
+            let id = &mut remap[n as usize];
+            if *id == u32::MAX {
+                *id = out_nodes.len() as u32;
+                out_nodes.push(nodes[n as usize]);
+            }
+            nt[c] = *id;
+        }
+        out_tets.push(nt);
+    }
+    (out_nodes, out_tets)
+}
+
+/// Boundary triangles = tet faces that belong to exactly one tet.
+fn tet_boundary_tris(tets: &[[u32; 4]]) -> Vec<[u32; 3]> {
+    use std::collections::HashMap;
+    // Map sorted-face → (count, one representative oriented face).
+    let mut faces: HashMap<[u32; 3], (u32, [u32; 3])> = HashMap::new();
+    // The 4 faces of a tet (outward-ish ordering for [0,1,2,3]).
+    const TF: [[usize; 3]; 4] = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]];
+    for t in tets {
+        for f in &TF {
+            let tri = [t[f[0]], t[f[1]], t[f[2]]];
+            let mut key = tri;
+            key.sort_unstable();
+            let e = faces.entry(key).or_insert((0, tri));
+            e.0 += 1;
+            e.1 = tri;
+        }
+    }
+    faces
+        .into_values()
+        .filter(|(c, _)| *c == 1)
+        .map(|(_, tri)| tri)
+        .collect()
 }

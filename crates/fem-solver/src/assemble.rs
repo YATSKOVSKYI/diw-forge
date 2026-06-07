@@ -137,6 +137,89 @@ pub fn hex_unit_stiffness(h: f64) -> [[f64; 8]; 8] {
     ke
 }
 
+/// σ = 1 stiffness of a linear 4-node tetrahedron from its node coordinates.
+///
+/// `Ke[i][j] = V · (∇N_i · ∇N_j)`; the shape-function gradients are constant
+/// over the element.  `∇N_{1,2,3}` are the rows of `J⁻¹` (J = [p1−p0, p2−p0,
+/// p3−p0]) and `∇N_0 = −(∇N_1+∇N_2+∇N_3)`.
+pub fn tet_stiffness(p: [[f64; 3]; 4]) -> [[f64; 4]; 4] {
+    let (vol, g) = tet_gradients(p);
+    let mut ke = [[0.0f64; 4]; 4];
+    for a in 0..4 {
+        for b in 0..4 {
+            ke[a][b] = vol * (g[a][0] * g[b][0] + g[a][1] * g[b][1] + g[a][2] * g[b][2]);
+        }
+    }
+    ke
+}
+
+/// Volume and constant shape-function gradients (`∇N_0..∇N_3`) of a linear tet.
+pub fn tet_gradients(p: [[f64; 3]; 4]) -> (f64, [[f64; 3]; 4]) {
+    let e1 = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+    let e2 = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+    let e3 = [p[3][0] - p[0][0], p[3][1] - p[0][1], p[3][2] - p[0][2]];
+    let det = e1[0] * (e2[1] * e3[2] - e2[2] * e3[1])
+        - e2[0] * (e1[1] * e3[2] - e1[2] * e3[1])
+        + e3[0] * (e1[1] * e2[2] - e1[2] * e2[1]);
+    let vol = det.abs() / 6.0;
+    if vol < 1e-18 {
+        return (0.0, [[0.0; 3]; 4]);
+    }
+    let inv_det = 1.0 / det;
+    let g1 = [
+        (e2[1] * e3[2] - e2[2] * e3[1]) * inv_det,
+        (e3[0] * e2[2] - e2[0] * e3[2]) * inv_det,
+        (e2[0] * e3[1] - e3[0] * e2[1]) * inv_det,
+    ];
+    let g2 = [
+        (e3[1] * e1[2] - e1[1] * e3[2]) * inv_det,
+        (e1[0] * e3[2] - e3[0] * e1[2]) * inv_det,
+        (e3[0] * e1[1] - e1[0] * e3[1]) * inv_det,
+    ];
+    let g3 = [
+        (e1[1] * e2[2] - e2[1] * e1[2]) * inv_det,
+        (e2[0] * e1[2] - e1[0] * e2[2]) * inv_det,
+        (e1[0] * e2[1] - e2[0] * e1[1]) * inv_det,
+    ];
+    let g0 = [-(g1[0] + g2[0] + g3[0]), -(g1[1] + g2[1] + g3[1]), -(g1[2] + g2[2] + g3[2])];
+    (vol, [g0, g1, g2, g3])
+}
+
+/// Local σ = 1 stiffness for cell `e`, padded into an 8×8 with its node ids.
+/// `n` is the real node count (8 hex / 4 tet); only the top-left `n×n` of `ke`
+/// and the first `n` of `ids` are valid.  Hexes reuse the uniform `ke_unit`.
+pub fn cell_unit_stiffness(
+    mesh: &FemMesh,
+    e: usize,
+    ke_unit: &[[f64; 8]; 8],
+) -> (usize, [[f64; 8]; 8], [u32; 8]) {
+    let nh = mesh.elements.len();
+    if e < nh {
+        (8, *ke_unit, mesh.elements[e])
+    } else {
+        let t = mesh.tets[e - nh];
+        let p = [
+            cf64(mesh.nodes[t[0] as usize]),
+            cf64(mesh.nodes[t[1] as usize]),
+            cf64(mesh.nodes[t[2] as usize]),
+            cf64(mesh.nodes[t[3] as usize]),
+        ];
+        let k4 = tet_stiffness(p);
+        let mut full = [[0.0f64; 8]; 8];
+        for a in 0..4 {
+            for b in 0..4 {
+                full[a][b] = k4[a][b];
+            }
+        }
+        (4, full, [t[0], t[1], t[2], t[3], 0, 0, 0, 0])
+    }
+}
+
+#[inline]
+fn cf64(p: [f32; 3]) -> [f64; 3] {
+    [p[0] as f64, p[1] as f64, p[2] as f64]
+}
+
 /// The reduced SPD system on the free degrees of freedom, plus the bookkeeping
 /// needed to reconstruct the full nodal solution.
 pub struct System {
@@ -188,17 +271,18 @@ pub fn assemble(mesh: &FemMesh, v_in: f64) -> System {
     let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); n_free];
     let mut rhs = vec![0.0f64; n_free];
 
-    for (e, elem) in mesh.elements.iter().enumerate() {
-        let sigma = mesh.element_sigma[e];
-        for a in 0..8 {
-            let ga = elem[a] as usize;
+    for e in 0..mesh.element_count() {
+        let sigma = mesh.cell_sigma(e);
+        let (nn, ke, ids) = cell_unit_stiffness(mesh, e, &ke_unit);
+        for a in 0..nn {
+            let ga = ids[a] as usize;
             if is_fixed[ga] {
                 continue;
             }
             let ra = free_of_node[ga];
-            for b in 0..8 {
-                let gb = elem[b] as usize;
-                let kab = sigma * ke_unit[a][b];
+            for b in 0..nn {
+                let gb = ids[b] as usize;
+                let kab = sigma * ke[a][b];
                 if is_fixed[gb] {
                     // Move known value to RHS: b_a -= K_ab · g_b.
                     rhs[ra] -= kab * fixed_value[gb];
