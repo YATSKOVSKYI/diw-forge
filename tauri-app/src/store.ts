@@ -144,6 +144,8 @@ interface AppState {
   setFemSettings:     (settings: { input: unknown; vizOpts: unknown; display: unknown; cut: unknown }) => void;
   femLegend:          FemLegendEntry[] | null;
   setFemLegend:       (entries: FemLegendEntry[] | null) => void;
+  femProgress:        { active: boolean; stage: string; fraction: number };
+  setFemProgress:     (p: Partial<{ active: boolean; stage: string; fraction: number }>) => void;
   loadProject:        (p: ProjectFileV1) => void;
   getProject:         () => ProjectFileV1;
 
@@ -563,6 +565,10 @@ export const useApp = create<AppState>((set, get) => ({
   // Viewport FEM colour-bar legend (transient, not persisted).
   femLegend: null,
   setFemLegend: (entries) => set({ femLegend: entries }),
+
+  // FEM mesh/solve progress (transient).
+  femProgress: { active: false, stage: "", fraction: 0 },
+  setFemProgress: (p) => set((s) => ({ femProgress: { ...s.femProgress, ...p } })),
 
   loadProject: (p) => set((s) => {
     const settings = p.settings;

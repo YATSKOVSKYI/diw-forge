@@ -21,8 +21,16 @@ use crate::types::{ConvergenceInfo, Preconditioner, SolverSettings};
 pub trait LinearSolver {
     fn name(&self) -> &'static str;
     /// Solve in place into `x` (which also seeds the initial guess).  Returns
-    /// the iteration/residual report.
-    fn solve(&self, a: &Csr, b: &[f64], x: &mut [f64], cfg: &SolverSettings) -> ConvergenceInfo;
+    /// the iteration/residual report.  `report(stage, frac)` is called
+    /// periodically with `frac ∈ [0,1]` so callers can drive a progress UI.
+    fn solve(
+        &self,
+        a: &Csr,
+        b: &[f64],
+        x: &mut [f64],
+        cfg: &SolverSettings,
+        report: &dyn Fn(&str, f32),
+    ) -> ConvergenceInfo;
 }
 
 #[inline]
@@ -38,7 +46,14 @@ impl LinearSolver for CpuSolver {
         "CPU PCG"
     }
 
-    fn solve(&self, a: &Csr, b: &[f64], x: &mut [f64], cfg: &SolverSettings) -> ConvergenceInfo {
+    fn solve(
+        &self,
+        a: &Csr,
+        b: &[f64],
+        x: &mut [f64],
+        cfg: &SolverSettings,
+        report: &dyn Fn(&str, f32),
+    ) -> ConvergenceInfo {
         let t0 = std::time::Instant::now();
         let n = a.n;
 
@@ -95,6 +110,16 @@ impl LinearSolver for CpuSolver {
         let mut residual = dot(&r, &r).sqrt();
         let mut converged = residual <= tol;
 
+        // Convergence is geometric in the log of the residual, so map progress
+        // on a log scale from the initial residual toward the tolerance.
+        let res0 = residual.max(tol).max(1e-300);
+        let log_span = (res0.ln() - tol.max(1e-300).ln()).max(1e-9);
+        let frac_of = |res: f64, it: usize| -> f32 {
+            let by_res = ((res0.ln() - res.max(1e-300).ln()) / log_span) as f32;
+            let by_iter = it as f32 / cfg.max_iterations as f32;
+            by_res.max(by_iter).clamp(0.0, 1.0)
+        };
+
         while iterations < cfg.max_iterations && !converged {
             a.matvec(&p, &mut ap);
             let p_ap = dot(&p, &ap);
@@ -108,6 +133,9 @@ impl LinearSolver for CpuSolver {
             }
             residual = dot(&r, &r).sqrt();
             iterations += 1;
+            if iterations & 63 == 0 {
+                report("Solving linear system", frac_of(residual, iterations));
+            }
             if residual <= tol {
                 converged = true;
                 break;
@@ -160,9 +188,16 @@ impl LinearSolver for GpuSolver {
             "GPU PCG (CPU fallback)"
         }
     }
-    fn solve(&self, a: &Csr, b: &[f64], x: &mut [f64], cfg: &SolverSettings) -> ConvergenceInfo {
+    fn solve(
+        &self,
+        a: &Csr,
+        b: &[f64],
+        x: &mut [f64],
+        cfg: &SolverSettings,
+        report: &dyn Fn(&str, f32),
+    ) -> ConvergenceInfo {
         // Real device dispatch goes here; until then defer to the CPU path.
-        let mut info = self.cpu.solve(a, b, x, cfg);
+        let mut info = self.cpu.solve(a, b, x, cfg, report);
         info.solver = self.name().to_string();
         info
     }

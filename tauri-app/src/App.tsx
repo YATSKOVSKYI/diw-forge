@@ -1,7 +1,9 @@
 import { useEffect } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { message } from "@tauri-apps/plugin-dialog";
+import { FemProgressOverlay } from "@/components/FemProgressOverlay";
 import { saveProjectToPath, saveProjectAsToDisk, pathStem } from "@/lib/project";
 import { TopBar }      from "@/components/TopBar";
 import { StructureBar } from "@/components/StructureBar";
@@ -120,6 +122,18 @@ export default function App() {
     };
   }, []);
 
+  // ── FEM progress events → store (drives the blurred progress overlay) ─────
+  useEffect(() => {
+    if (!isTauri()) return;
+    const unlistenP = listen<{ stage: string; fraction: number }>("fem-progress", (e) => {
+      useApp.getState().setFemProgress({
+        stage: e.payload.stage,
+        fraction: e.payload.fraction,
+      });
+    });
+    return () => { unlistenP.then((u) => u()); };
+  }, []);
+
   // ── Periodic autosave (global, tab-independent) ───────────────────────────
   // Saves the whole project — including all FEM tab settings & cached results —
   // every `autosaveMinutes`, but only when there are unsaved changes and a file
@@ -166,6 +180,9 @@ export default function App() {
       </div>
 
       <StatusBar />
+
+      {/* Blurred FEM progress modal (mesh generation / solve) */}
+      <FemProgressOverlay />
     </div>
   );
 }

@@ -171,6 +171,7 @@ pub fn build_voxel_mesh(
     sigma_scaffold: f64,
     source_at_max: bool,
     weld_contacts: bool,
+    report: &dyn Fn(&str, f32),
 ) -> Result<FemMesh, MeshError> {
     let r = filament_diameter * 0.5;
 
@@ -193,7 +194,7 @@ pub fn build_voxel_mesh(
         if cells <= VOXEL_CAP {
             return finish_voxel_mesh(
                 segments, r, lo, dims, h, current_axis, contact_depth, sigma_scaffold,
-                source_at_max, weld_contacts,
+                source_at_max, weld_contacts, report,
             );
         }
         // Grow voxel size by the cube-root overshoot so we converge in 1-2 steps.
@@ -221,6 +222,7 @@ fn finish_voxel_mesh(
     sigma_scaffold: f64,
     source_at_max: bool,
     weld_contacts: bool,
+    report: &dyn Fn(&str, f32),
 ) -> Result<FemMesh, MeshError> {
     // Occupancy radius.  "Welding" makes a voxel conductive when its *cube*
     // (not just its centre) reaches the filament, i.e. r_eff = r + ½·h.  This
@@ -250,6 +252,8 @@ fn finish_voxel_mesh(
     let cell = |i: usize, j: usize, k: usize| (k * ny + j) * nx + i;
 
     for k in 0..nz {
+        // Voxelization dominates meshing time → report progress per Z-slab.
+        report("Meshing scaffold", 0.8 * k as f32 / nz as f32);
         let cz = origin[2] + (k as f32 + 0.5) * h;
         for j in 0..ny {
             let cy = origin[1] + (j as f32 + 0.5) * h;
@@ -354,6 +358,8 @@ fn finish_voxel_mesh(
             }
         }
     }
+
+    report("Building elements", 0.9);
 
     // Build the shared node lattice.  Node grid is (nx+1)×(ny+1)×(nz+1); we only
     // materialise nodes that belong to at least one conductive voxel.
