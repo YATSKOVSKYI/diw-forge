@@ -120,6 +120,24 @@ export default function App() {
     };
   }, []);
 
+  // ── Periodic autosave (global, tab-independent) ───────────────────────────
+  // Saves the whole project — including all FEM tab settings & cached results —
+  // every `autosaveMinutes`, but only when there are unsaved changes and a file
+  // path is known.  Never writes on every edit; just marks the project dirty.
+  const autosaveEnabled = useApp((s) => s.autosaveEnabled);
+  const autosaveMinutes = useApp((s) => s.autosaveMinutes);
+  useEffect(() => {
+    if (!isTauri() || !autosaveEnabled) return;
+    const periodMs = Math.max(1, autosaveMinutes) * 60_000;
+    const id = setInterval(async () => {
+      const { projectDirty, projectPath, getProject, markProjectSaved } = useApp.getState();
+      if (!projectDirty || !projectPath) return;
+      const res = await saveProjectToPath(projectPath, getProject());
+      if (res.path) markProjectSaved(res.path);
+    }, periodMs);
+    return () => clearInterval(id);
+  }, [autosaveEnabled, autosaveMinutes]);
+
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden text-foreground">
       <TopBar />
