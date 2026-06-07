@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { message } from "@tauri-apps/plugin-dialog";
 import { FemProgressOverlay } from "@/components/FemProgressOverlay";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { saveProjectToPath, saveProjectAsToDisk, pathStem } from "@/lib/project";
 import { TopBar }      from "@/components/TopBar";
 import { StructureBar } from "@/components/StructureBar";
@@ -175,7 +176,10 @@ export default function App() {
         {/* Panels float over the canvas — backdrop-filter blurs the 3D scene */}
         <div className="absolute inset-y-0 left-0 flex z-20 pointer-events-auto">
           <ActivityBar />
-          <Inspector />
+          {/* Keep the 3D viewport alive even if an inspector panel errors. */}
+          <ErrorBoundary>
+            <Inspector />
+          </ErrorBoundary>
         </div>
       </div>
 

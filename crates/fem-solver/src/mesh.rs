@@ -313,9 +313,32 @@ fn finish_voxel_mesh(
         let mut comp = vec![u32::MAX; nx * ny * nz];
         let mut comp_has_electrode: Vec<bool> = Vec::new();
         let mut stack: Vec<(usize, usize, usize)> = Vec::new();
-        let neigh: [[i64; 3]; 6] = [
-            [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1],
-        ];
+        // 26-connectivity (face + edge + corner): two voxels that share *any*
+        // node are coupled in the FE stiffness matrix, so they must count as one
+        // electrical component.  Using only 6 (face) connectivity wrongly splits
+        // edge/corner-touching filaments into separate components and can drop
+        // most of the structure, leaving the field pinned in a single corner.
+        let neigh: [[i64; 3]; 26] = {
+            let mut n = [[0i64; 3]; 26];
+            let mut idx = 0;
+            let mut di = -1i64;
+            while di <= 1 {
+                let mut dj = -1i64;
+                while dj <= 1 {
+                    let mut dk = -1i64;
+                    while dk <= 1 {
+                        if !(di == 0 && dj == 0 && dk == 0) {
+                            n[idx] = [di, dj, dk];
+                            idx += 1;
+                        }
+                        dk += 1;
+                    }
+                    dj += 1;
+                }
+                di += 1;
+            }
+            n
+        };
         for k0 in 0..nz {
             for j0 in 0..ny {
                 for i0 in 0..nx {
