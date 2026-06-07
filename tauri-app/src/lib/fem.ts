@@ -77,6 +77,12 @@ export interface MeshInfo {
   origin: [number, number, number];
 }
 
+export interface MeshGeometry {
+  info: MeshInfo;
+  node_positions: number[];
+  boundary_quads: number[];
+}
+
 export interface ConvergenceInfo {
   solver: string;
   iterations: number;
@@ -156,8 +162,12 @@ export function femGenerateMesh(
   parsed: ParseResult,
   input: SimulationInput,
   geometry?: FemGeometryOptions,
-): Promise<MeshInfo> {
-  return invoke<MeshInfo>("fem_generate_mesh", { parsed, input, geometry });
+): Promise<MeshGeometry> {
+  return invoke<MeshGeometry>("fem_generate_mesh", { parsed, input, geometry });
+}
+
+export function femMeshGeometry(resultId: number): Promise<MeshGeometry> {
+  return invoke<MeshGeometry>("fem_mesh_geometry", { resultId });
 }
 
 export function femRunSimulation(

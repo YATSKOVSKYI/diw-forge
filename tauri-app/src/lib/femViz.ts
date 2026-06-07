@@ -17,6 +17,7 @@ import type {
   VisualizationPayload,
   CutPlanePayload,
   StreamlinePayload,
+  MeshGeometry,
   CurrentAxis,
 } from "@/lib/fem";
 
@@ -58,6 +59,9 @@ export type LineColorMode = "magnitude" | "potential" | "fixed";
 export interface FemVizOptions {
   elementSize: number;
 
+  showMesh: boolean;
+  meshOpacity: number;
+
   showPotential: boolean;
   potentialOpacity: number;
 
@@ -83,6 +87,8 @@ export interface FemVizOptions {
 
 export const DEFAULT_VIZ_OPTIONS: FemVizOptions = {
   elementSize: 0.2,
+  showMesh: false,
+  meshOpacity: 0.5,
   showPotential: true,
   potentialOpacity: 1.0,
   showVectors: true,
@@ -103,6 +109,40 @@ export const DEFAULT_VIZ_OPTIONS: FemVizOptions = {
   streamlineSeedMode: "source_face",
   streamlineSubdiv: 2,
 };
+
+// ── FEM mesh wireframe ──────────────────────────────────────────────────────────
+
+/**
+ * Wireframe of the generated voxel/hex mesh, drawn from the boundary quad faces
+ * (clean voxel grid lines — one segment per quad edge).  Lets the user toggle
+ * the generated mesh on/off and dial its opacity.
+ */
+export function buildMeshWireframe(geo: MeshGeometry, opacity: number): THREE.LineSegments | null {
+  const quads = geo.boundary_quads;
+  if (quads.length === 0) return null;
+  const pos = geo.node_positions;
+  const out: number[] = [];
+  const push = (a: number, b: number) => {
+    out.push(pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2], pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2]);
+  };
+  for (let q = 0; q < quads.length; q += 4) {
+    const a = quads[q], b = quads[q + 1], c = quads[q + 2], d = quads[q + 3];
+    push(a, b);
+    push(b, c);
+    push(c, d);
+    push(d, a);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(out, 3));
+  const mat = new THREE.LineBasicMaterial({
+    color: 0x8aa0b8,
+    transparent: opacity < 1,
+    opacity,
+  });
+  const lines = new THREE.LineSegments(g, mat);
+  lines.renderOrder = 2;
+  return lines;
+}
 
 // ── Potential rainbow surface ───────────────────────────────────────────────────
 
@@ -399,8 +439,9 @@ export interface FemOverlayResult {
 }
 
 export function buildFemOverlay(
-  payload: VisualizationPayload,
+  payload: VisualizationPayload | null,
   potentialMesh: THREE.Mesh | null,
+  meshGeom: MeshGeometry | null,
   streamlines: StreamlinePayload | null,
   cut: CutPlanePayload | null,
   o: FemVizOptions,
@@ -411,10 +452,14 @@ export function buildFemOverlay(
   group.name = "femLayers";
   let flow: FemOverlayResult["flow"] = null;
 
+  if (o.showMesh && meshGeom) {
+    const w = buildMeshWireframe(meshGeom, o.meshOpacity);
+    if (w) group.add(w);
+  }
   if (o.showPotential && potentialMesh) {
     group.add(potentialMesh);
   }
-  if (o.showVectors) {
+  if (o.showVectors && payload) {
     const g = buildVectorGlyphs(payload, o);
     if (g) group.add(g);
   }
