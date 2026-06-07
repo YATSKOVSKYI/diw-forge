@@ -174,10 +174,14 @@ fn prepare_segments(
 #[derive(Serialize)]
 pub struct MeshGeometry {
     pub info: MeshInfo,
+    /// `"voxel"` or `"tetrahedral"`.
+    pub kind: String,
     /// Node coordinates, mm — `[x,y,z,…]`.
     pub node_positions: Vec<f32>,
-    /// Boundary faces as flat quads `[a,b,c,d, …]` into the node array.
+    /// Boundary faces as flat quads `[a,b,c,d, …]` (voxel mesh; empty for tets).
     pub boundary_quads: Vec<u32>,
+    /// Boundary surface triangles `[a,b,c,…]` (both families; used for tets).
+    pub surface_tris: Vec<u32>,
 }
 
 fn mesh_geometry(mesh: &FemMesh) -> MeshGeometry {
@@ -189,10 +193,21 @@ fn mesh_geometry(mesh: &FemMesh) -> MeshGeometry {
     for q in &mesh.boundary_faces {
         boundary_quads.extend_from_slice(q);
     }
+    let mut surface_tris = Vec::with_capacity(mesh.surface_tris.len() * 3);
+    for t in &mesh.surface_tris {
+        surface_tris.extend_from_slice(t);
+    }
+    let kind = match mesh.kind {
+        fem_solver::types::MeshType::Voxel => "voxel",
+        fem_solver::types::MeshType::Tetrahedral => "tetrahedral",
+    }
+    .to_string();
     MeshGeometry {
         info: mesh.info(),
+        kind,
         node_positions,
         boundary_quads,
+        surface_tris,
     }
 }
 

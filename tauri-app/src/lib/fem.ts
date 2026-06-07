@@ -79,8 +79,10 @@ export interface MeshInfo {
 
 export interface MeshGeometry {
   info: MeshInfo;
+  kind: "voxel" | "tetrahedral";
   node_positions: number[];
   boundary_quads: number[];
+  surface_tris: number[];
 }
 
 export interface ConvergenceInfo {
