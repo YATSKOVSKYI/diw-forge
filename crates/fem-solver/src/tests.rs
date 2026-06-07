@@ -32,6 +32,7 @@ fn block_input(sigma: f64, voltage: f64, h: f32) -> SimulationInput {
             target_element_size: h,
             refine_electrodes: false,
             mesh_type: MeshType::Voxel,
+            weld_contacts: true,
         },
         solver: SolverSettings {
             prefer_gpu: false,
@@ -224,6 +225,7 @@ fn streamlines_stay_inside_domain() {
         direction: StreamlineDirection::Both,
         color_by_potential: false,
         seed_mode: SeedMode::SourceFace,
+        seed_subdiv: 1,
     });
     assert!(!sl.counts.is_empty(), "expected some streamlines");
     let tol = h; // one cell of slack
@@ -282,6 +284,7 @@ fn voxel_mesh_from_segments_runs() {
             target_element_size: 0.2,
             refine_electrodes: false,
             mesh_type: MeshType::Voxel,
+            weld_contacts: true,
         },
         solver: SolverSettings::default(),
         max_glyphs: 5000,

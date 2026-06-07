@@ -66,7 +66,14 @@ impl CachedSimulation {
         post::cut_plane(self.summary.result_id, &self.mesh, &self.potential, &self.fields, opts)
     }
     pub fn streamlines(&self, opts: StreamlineOptions) -> StreamlinePayload {
-        post::streamlines(self.summary.result_id, &self.mesh, &self.potential, &self.fields, opts)
+        post::streamlines(
+            self.summary.result_id,
+            &self.mesh,
+            &self.potential,
+            &self.fields,
+            self.input.current_axis,
+            opts,
+        )
     }
     /// Sample (potential, |J|) at arbitrary points for colouring the real mesh.
     pub fn sample_field(&self, points: &[[f32; 3]]) -> (Vec<f32>, Vec<f32>) {
@@ -124,6 +131,7 @@ pub fn generate_mesh(segments: &[Segment], input: &SimulationInput) -> Result<Fe
         input.contact_depth,
         input.sigma_scaffold,
         input.source_at_max,
+        input.mesh.weld_contacts,
     )?;
     Ok(m)
 }
@@ -263,6 +271,7 @@ impl SolvedSimulation {
             &self.mesh,
             &self.potential,
             &self.fields,
+            self.input.current_axis,
             opts,
         )
     }

@@ -932,6 +932,7 @@ export class ThreeScene {
       .multiply(rotateAroundCenter);
     this.modelGroup.matrix.copy(finalMatrix);
     this.modelGroup.matrixWorldNeedsUpdate = true;
+    this.simReverseUniform.value = this.isReverseSimulation() ? 1.0 : 0.0;
 
     const offset = new THREE.Vector3(tx, ty, tz);
     const finalBox = rotatedBox.translate(offset);
@@ -3587,6 +3588,11 @@ export class ThreeScene {
     return group;
   }
 
+  private isReverseSimulation(): boolean {
+    const zDir = new THREE.Vector3(0, 0, 1).applyMatrix4(this.modelGroup.matrix);
+    return zDir.z < -0.01;
+  }
+
   /**
    * Load all segments into GPU buffers and return total path length (mm).
    * Travel segments move the nozzle but leave no visual trace.
@@ -3668,6 +3674,8 @@ export class ThreeScene {
     this.simAllPositions   = allPos;
     this.simAllCumDist     = cumDist;
     this.simTotalDist      = totalDist;
+    this.simTotalDistUniform.value = totalDist;
+    this.simReverseUniform.value   = this.isReverseSimulation() ? 1.0 : 0.0;
 
     // Update shadow-camera frustum in world space by transforming raw bounds
     const rawBounds = {
@@ -3681,7 +3689,7 @@ export class ThreeScene {
     this.simNozzleMaterials = [];
     this.simNozzleGroup     = this.buildSimNozzle(params.filamentDiameter);
     this.simNozzleGroup.visible = false;
-    this.modelGroup.add(this.simNozzleGroup); // Add to modelGroup so it inherits scale, rotation, translation
+    this.scene.add(this.simNozzleGroup); // Add to scene (world) so it does not inherit parent rotation
 
     return totalDist;
   }
@@ -3700,11 +3708,14 @@ export class ThreeScene {
     const cumDist = this.simAllCumDist;
     const n       = cumDist.length;
 
-    // Binary search — first segment whose cumDist >= distanceMm
+    const reverse = this.isReverseSimulation();
+    const targetDist = reverse ? (this.simTotalDist - distanceMm) : distanceMm;
+
+    // Binary search — first segment whose cumDist >= targetDist
     let lo = 0, hi = n - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (cumDist[mid] < distanceMm) lo = mid + 1;
+      if (cumDist[mid] < targetDist) lo = mid + 1;
       else                            hi = mid;
     }
     const segIdx = Math.min(lo, n - 1);
@@ -3724,7 +3735,7 @@ export class ThreeScene {
         const prevDist = segIdx > 0 ? cumDist[segIdx - 1] : 0;
         const segDist  = cumDist[segIdx] - prevDist;
         const t        = segDist > 1e-6
-          ? Math.min(1.0, (distanceMm - prevDist) / segDist)
+          ? Math.min(1.0, (targetDist - prevDist) / segDist)
           : 1.0;
 
         const baseX = pos[off0]     + dx * t;
@@ -3737,16 +3748,23 @@ export class ThreeScene {
         const fwdX = dLen > 1e-6 ? (dx / dLen) * stubLen : 0;
         const fwdY = dLen > 1e-6 ? (dy / dLen) * stubLen : 0;
 
-        this.simNozzleGroup.position.set(
+        const localTip = new THREE.Vector3(
           baseX + fwdX,
           baseY + fwdY,
           baseZ + nozzleLift,
         );
+        const worldTip = localTip.clone().applyMatrix4(this.modelGroup.matrix);
+        this.simNozzleGroup.position.copy(worldTip);
 
         // ── Rotate extrusion elbow to trail behind the nozzle ─────────────
         const elbowGroup = this.simNozzleGroup.userData.elbowGroup as THREE.Group | null;
         if (elbowGroup) {
-          elbowGroup.rotation.z = Math.atan2(dy, dx);
+          const rotationMatrix = new THREE.Matrix4().extractRotation(this.modelGroup.matrix);
+          const localDir = reverse
+            ? new THREE.Vector3(-dx, -dy, -dz)
+            : new THREE.Vector3(dx, dy, dz);
+          const worldDir = localDir.applyMatrix4(rotationMatrix).normalize();
+          elbowGroup.rotation.z = Math.atan2(worldDir.y, worldDir.x);
         }
 
         // ── Sync extrusion colour to current section / material override ───
@@ -3844,7 +3862,7 @@ export class ThreeScene {
     this.simProgressUniform.value = 999999.0;
 
     if (this.simNozzleGroup) {
-      this.modelGroup.remove(this.simNozzleGroup);
+      this.scene.remove(this.simNozzleGroup);
       this.simNozzleGroup.traverse((obj) => {
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });

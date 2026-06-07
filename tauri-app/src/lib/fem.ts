@@ -27,6 +27,7 @@ export interface MeshSettings {
   target_element_size: number;
   refine_electrodes: boolean;
   mesh_type: MeshType;
+  weld_contacts: boolean;
 }
 
 export interface SolverSettings {
@@ -122,6 +123,7 @@ export interface StreamlineOptions {
   direction: StreamlineDirection;
   color_by_potential: boolean;
   seed_mode: SeedMode;
+  seed_subdiv: number;
 }
 
 export interface StreamlinePayload {
@@ -241,7 +243,14 @@ export function defaultSimulationInput(filamentDiameter: number): SimulationInpu
     cross_section: { mode: "bounding_box" },
     filament_diameter: filamentDiameter,
     contact_depth: null,
-    mesh: { target_element_size: Math.max(0.05, filamentDiameter / 2), refine_electrodes: false, mesh_type: "voxel" },
+    mesh: {
+      // ~3 voxels across the filament resolves inter-layer overlap and gives
+      // several elements per cross-section (more streamlines per filament).
+      target_element_size: Math.max(0.04, filamentDiameter / 3),
+      refine_electrodes: false,
+      mesh_type: "voxel",
+      weld_contacts: true,
+    },
     solver: { prefer_gpu: false, tolerance: 1e-8, max_iterations: 5000, preconditioner: "jacobi" },
     max_glyphs: 20000,
   };

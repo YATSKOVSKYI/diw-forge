@@ -78,6 +78,7 @@ export interface FemVizOptions {
   streamlineRadius: number; // tube radius (× elementSize)
   streamlineAnimate: boolean; // animate current flow along tubes
   streamlineSeedMode: "source_face" | "volume";
+  streamlineSubdiv: number; // seeds per cell across a filament cross-section
 }
 
 export const DEFAULT_VIZ_OPTIONS: FemVizOptions = {
@@ -100,6 +101,7 @@ export const DEFAULT_VIZ_OPTIONS: FemVizOptions = {
   streamlineRadius: 0.18,
   streamlineAnimate: true,
   streamlineSeedMode: "source_face",
+  streamlineSubdiv: 2,
 };
 
 // ── Potential rainbow surface ───────────────────────────────────────────────────

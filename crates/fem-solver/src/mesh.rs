@@ -170,9 +170,9 @@ pub fn build_voxel_mesh(
     contact_depth: Option<f32>,
     sigma_scaffold: f64,
     source_at_max: bool,
+    weld_contacts: bool,
 ) -> Result<FemMesh, MeshError> {
     let r = filament_diameter * 0.5;
-    let r2 = r * r;
 
     let (lo, hi) = conductive_bbox(segments, r);
     let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
@@ -192,8 +192,8 @@ pub fn build_voxel_mesh(
         let cells = dims[0] as u64 * dims[1] as u64 * dims[2] as u64;
         if cells <= VOXEL_CAP {
             return finish_voxel_mesh(
-                segments, r2, lo, dims, h, current_axis, contact_depth, sigma_scaffold,
-                source_at_max,
+                segments, r, lo, dims, h, current_axis, contact_depth, sigma_scaffold,
+                source_at_max, weld_contacts,
             );
         }
         // Grow voxel size by the cube-root overshoot so we converge in 1-2 steps.
@@ -212,7 +212,7 @@ pub fn build_voxel_mesh(
 #[allow(clippy::too_many_arguments)]
 fn finish_voxel_mesh(
     segments: &[Segment],
-    r2: f32,
+    r: f32,
     origin: [f32; 3],
     dims: [usize; 3],
     h: f32,
@@ -220,7 +220,16 @@ fn finish_voxel_mesh(
     contact_depth: Option<f32>,
     sigma_scaffold: f64,
     source_at_max: bool,
+    weld_contacts: bool,
 ) -> Result<FemMesh, MeshError> {
+    // Occupancy radius.  "Welding" makes a voxel conductive when its *cube*
+    // (not just its centre) reaches the filament, i.e. r_eff = r + ½·h.  This
+    // robustly connects overlapping layers and filament crossings regardless of
+    // grid alignment — and reflects that DIW filaments flatten/bond over a
+    // finite contact area at junctions.  Without it the thin inter-layer overlap
+    // is missed and current can only flow along continuous filaments.
+    let r_eff = if weld_contacts { r + 0.5 * h } else { r };
+    let r2 = r_eff * r_eff;
     let extr: Vec<&Segment> = segments
         .iter()
         .filter(|s| {
