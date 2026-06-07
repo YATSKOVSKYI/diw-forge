@@ -157,6 +157,7 @@ export function FemSimulation() {
     (s) => s.structures.find((st) => st.id === s.activeId)?.femCache ?? null,
   );
   const setFemCache = useApp((s) => s.setFemCache);
+  const setFemSettings = useApp((s) => s.setFemSettings);
   const setFemLegend = useApp((s) => s.setFemLegend);
 
   const [input, setInput] = useState<SimulationInput>(() => {
@@ -235,6 +236,7 @@ export function FemSimulation() {
   // first mount).  Re-imports the cached field into the Rust registry so all the
   // visualization works again — without re-meshing or re-solving.
   const lastActive = useRef<string | null>(null);
+  const justHydrated = useRef(false);
   useEffect(() => {
     if (lastActive.current === activeId) return; // ignore our own femCache writes
     lastActive.current = activeId;
@@ -247,16 +249,23 @@ export function FemSimulation() {
     scene?.clearFemOverlay();
     scene?.setFemClip(null);
 
+    // Restore the saved panel settings (always, even if never solved).  Mark
+    // `justHydrated` so the live-sync effect doesn't immediately re-dirty the
+    // project with the values we just loaded.
+    if (femCache) {
+      justHydrated.current = true;
+      if (femCache.input) setInput(femCache.input as SimulationInput);
+      if (femCache.vizOpts) setVizOpts(femCache.vizOpts as FemVizOptions);
+      if (femCache.display) setDisplay(femCache.display as typeof display);
+      if (femCache.cut) setCut(femCache.cut as typeof cut);
+    }
+
     if (!femCache?.cache) return;
     let alive = true;
     (async () => {
       try {
         const summary = await femImportCache(femCache.cache);
         if (!alive) return;
-        if (femCache.input) setInput(femCache.input as SimulationInput);
-        if (femCache.vizOpts) setVizOpts(femCache.vizOpts as FemVizOptions);
-        if (femCache.display) setDisplay(femCache.display as typeof display);
-        if (femCache.cut) setCut(femCache.cut as typeof cut);
         setResult(summary);
         setMesh(summary.mesh);
         const payload = await femGetVisualizationData(summary.result_id);
@@ -269,6 +278,16 @@ export function FemSimulation() {
       alive = false;
     };
   }, [activeId, femCache]);
+
+  // Live-persist FEM tab settings to the project (in-memory; marks dirty).
+  // Disk writes happen on manual save or the autosave interval — not here.
+  useEffect(() => {
+    if (justHydrated.current) {
+      justHydrated.current = false;
+      return; // skip the write triggered by restoring saved values
+    }
+    setFemSettings({ input, vizOpts, display, cut });
+  }, [input, vizOpts, display, cut, setFemSettings]);
 
   // Rebuild the 3D overlay whenever the field data, the display options, or the
   // cut-plane settings change.  Cut-plane samples are fetched from the backend
