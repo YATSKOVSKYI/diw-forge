@@ -236,7 +236,11 @@ export function FemSimulation() {
   // first mount).  Re-imports the cached field into the Rust registry so all the
   // visualization works again — without re-meshing or re-solving.
   const lastActive = useRef<string | null>(null);
-  const justHydrated = useRef(false);
+  // JSON of the settings last written to the store — lets the live-sync effect
+  // distinguish a genuine user change from the values we just restored, so
+  // loading a project never spuriously marks it dirty.
+  const lastWritten = useRef<string | null>(null);
+  const firstSync = useRef(true);
   useEffect(() => {
     if (lastActive.current === activeId) return; // ignore our own femCache writes
     lastActive.current = activeId;
@@ -249,15 +253,19 @@ export function FemSimulation() {
     scene?.clearFemOverlay();
     scene?.setFemClip(null);
 
-    // Restore the saved panel settings (always, even if never solved).  Mark
-    // `justHydrated` so the live-sync effect doesn't immediately re-dirty the
-    // project with the values we just loaded.
+    // Restore the saved panel settings (always, even if never solved).
     if (femCache) {
-      justHydrated.current = true;
       if (femCache.input) setInput(femCache.input as SimulationInput);
       if (femCache.vizOpts) setVizOpts(femCache.vizOpts as FemVizOptions);
       if (femCache.display) setDisplay(femCache.display as typeof display);
       if (femCache.cut) setCut(femCache.cut as typeof cut);
+      // Mark these as "already persisted" so the sync effect stays quiet.
+      lastWritten.current = JSON.stringify({
+        input: femCache.input,
+        vizOpts: femCache.vizOpts,
+        display: femCache.display,
+        cut: femCache.cut,
+      });
     }
 
     if (!femCache?.cache) return;
@@ -279,13 +287,16 @@ export function FemSimulation() {
     };
   }, [activeId, femCache]);
 
-  // Live-persist FEM tab settings to the project (in-memory; marks dirty).
-  // Disk writes happen on manual save or the autosave interval — not here.
+  // Live-persist FEM tab settings to the project (in-memory only; marks dirty).
+  // Disk writes happen on manual save or the autosave interval — never here.
   useEffect(() => {
-    if (justHydrated.current) {
-      justHydrated.current = false;
-      return; // skip the write triggered by restoring saved values
+    const json = JSON.stringify({ input, vizOpts, display, cut });
+    if (firstSync.current) {
+      firstSync.current = false;
+      return; // don't persist on the initial mount render
     }
+    if (json === lastWritten.current) return; // unchanged / just restored
+    lastWritten.current = json;
     setFemSettings({ input, vizOpts, display, cut });
   }, [input, vizOpts, display, cut, setFemSettings]);
 

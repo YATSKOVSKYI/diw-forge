@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -29,8 +29,10 @@ export function FileTab() {
   const projectPath = useApp((s) => s.projectPath);
   const projectDirty = useApp((s) => s.projectDirty);
   const autosaveEnabled = useApp((s) => s.autosaveEnabled);
+  const autosaveMinutes = useApp((s) => s.autosaveMinutes);
   const setProjectName = useApp((s) => s.setProjectName);
   const setAutosaveEnabled = useApp((s) => s.setAutosaveEnabled);
+  const setAutosaveMinutes = useApp((s) => s.setAutosaveMinutes);
   const markProjectSaved = useApp((s) => s.markProjectSaved);
   const loadProject = useApp((s) => s.loadProject);
   const getProject = useApp((s) => s.getProject);
@@ -41,7 +43,6 @@ export function FileTab() {
   const [showProject, setShowProject] = useState(true);
   const [busy, setBusy] = useState<"save" | "saveAs" | "open" | null>(null);
   const [projectStatus, setProjectStatus] = useState<{ ok: boolean; msg: string } | null>(null);
-  const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   async function generateActiveIfMissing() {
     const st = useApp.getState();
@@ -94,25 +95,8 @@ export function FileTab() {
     }
   }
 
-  useEffect(() => {
-    if (autosaveTimer.current) {
-      clearTimeout(autosaveTimer.current);
-      autosaveTimer.current = null;
-    }
-    if (!autosaveEnabled || !projectPath || !projectDirty || busy) return;
-    autosaveTimer.current = setTimeout(async () => {
-      const res = await saveProjectToPath(projectPath, useApp.getState().getProject());
-      if (res.path) {
-        useApp.getState().markProjectSaved(res.path);
-        setProjectStatus({ ok: true, msg: "Autosaved" });
-      } else if (res.error) {
-        setProjectStatus({ ok: false, msg: `Autosave failed: ${res.error}` });
-      }
-    }, 2500);
-    return () => {
-      if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
-    };
-  }, [autosaveEnabled, projectPath, projectDirty, busy]);
+  // Periodic autosave is handled globally in App.tsx (tab-independent, every
+  // `autosaveMinutes`).  Nothing to do here per-tab.
 
   async function pickAndOpen() {
     const path = await open({
@@ -239,6 +223,24 @@ export function FileTab() {
               />
               Autosave to current project file
             </label>
+            {autosaveEnabled && (
+              <label className="flex items-center gap-2 text-[11px] text-muted-foreground pl-5.5">
+                Every
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  step={1}
+                  value={autosaveMinutes}
+                  onChange={(e) => {
+                    const v = parseInt(e.target.value, 10);
+                    if (Number.isFinite(v)) setAutosaveMinutes(v);
+                  }}
+                  className="w-14 h-7 px-2 text-right text-[12px] font-mono rounded-md border border-border/50 bg-card/50 focus:outline-none focus:ring-1 focus:ring-primary/40"
+                />
+                min (only when there are changes)
+              </label>
+            )}
 
             {projectStatus && (
               <p className={cn(
