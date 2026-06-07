@@ -161,6 +161,7 @@ export function FemSimulation() {
   const setFemCache = useApp((s) => s.setFemCache);
   const setFemSettings = useApp((s) => s.setFemSettings);
   const setFemLegend = useApp((s) => s.setFemLegend);
+  const setFemProgress = useApp((s) => s.setFemProgress);
 
   const [input, setInput] = useState<SimulationInput>(() => {
     const base = defaultSimulationInput(scaffold.filament_diameter);
@@ -490,6 +491,7 @@ export function FemSimulation() {
     if (!parsed) return;
     setBusy("mesh");
     setError(null);
+    setFemProgress({ active: true, stage: "Meshing scaffold", fraction: 0 });
     try {
       const geo = await femGenerateMesh(parsed, input, geometry);
       setMesh(geo.info);
@@ -498,6 +500,7 @@ export function FemSimulation() {
       setError(String(e));
     } finally {
       setBusy(null);
+      setFemProgress({ active: false });
     }
   }
 
@@ -505,6 +508,7 @@ export function FemSimulation() {
     if (!parsed) return;
     setBusy("solve");
     setError(null);
+    setFemProgress({ active: true, stage: "Starting…", fraction: 0 });
     try {
       const res = await femRunSimulation(parsed, input, geometry);
       setResult(res);
@@ -545,6 +549,7 @@ export function FemSimulation() {
       setError(String(e));
     } finally {
       setBusy(null);
+      setFemProgress({ active: false });
     }
   }
 

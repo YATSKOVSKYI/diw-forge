@@ -16,9 +16,33 @@ use fem_solver::types::{
     CutPlaneOptions, CutPlanePayload, FemResultSummary, MeshInfo, SimulationInput,
     StreamlineOptions, StreamlinePayload, VisualizationPayload,
 };
-use fem_solver::{run_simulation, CachedSimulation, FemMesh};
+use fem_solver::{
+    generate_mesh_with_progress, run_simulation_with_progress, CachedSimulation, FemMesh,
+};
 use gcode_parser::{ParseResult, Segment, SectionType};
 use serde::{Deserialize, Serialize};
+use tauri::Emitter;
+
+/// Progress event payload emitted on the `fem-progress` channel.
+#[derive(Clone, Serialize)]
+struct FemProgress {
+    stage: String,
+    fraction: f32,
+}
+
+/// Build a progress callback that emits throttled `fem-progress` events.  The
+/// `base`/`span` map a command's local 0..1 into a global bar range.
+fn emitter(window: tauri::Window) -> impl Fn(&str, f32) {
+    move |stage: &str, fraction: f32| {
+        let _ = window.emit(
+            "fem-progress",
+            FemProgress {
+                stage: stage.to_string(),
+                fraction: fraction.clamp(0.0, 1.0),
+            },
+        );
+    }
+}
 
 use crate::fem_prep::{trim_segments, ScaffoldBounds, TrimPlanes, TrimSide};
 
@@ -145,15 +169,23 @@ fn mesh_geometry(mesh: &FemMesh) -> MeshGeometry {
 /// used for the "Generate mesh" button and progressive visualization (show
 /// mesh first, before the solve).
 #[tauri::command]
-pub fn fem_generate_mesh(
+pub async fn fem_generate_mesh(
+    window: tauri::Window,
     parsed: ParseResult,
     input: SimulationInput,
     geometry: Option<FemGeometryOptions>,
 ) -> Result<MeshGeometry, String> {
-    let opts = geometry.unwrap_or_default();
-    let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
-    let mesh = fem_solver::generate_mesh(&segments, &input).map_err(|e| e.to_string())?;
-    Ok(mesh_geometry(&mesh))
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = emitter(window);
+        let opts = geometry.unwrap_or_default();
+        let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
+        let mesh = generate_mesh_with_progress(&segments, &input, &report)
+            .map_err(|e| e.to_string())?;
+        report("Done", 1.0);
+        Ok(mesh_geometry(&mesh))
+    })
+    .await
+    .map_err(|e| format!("mesh task failed: {e}"))?
 }
 
 /// Fetch the boundary geometry of an already-solved result's mesh (for the
@@ -172,15 +204,19 @@ pub fn fem_mesh_geometry(result_id: u64) -> Result<MeshGeometry, String> {
 /// UI stays responsive during the solve.
 #[tauri::command]
 pub async fn fem_run_simulation(
+    window: tauri::Window,
     parsed: ParseResult,
     input: SimulationInput,
     geometry: Option<FemGeometryOptions>,
 ) -> Result<FemResultSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let report = emitter(window);
         let opts = geometry.unwrap_or_default();
         let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
         let id = next_id();
-        let sim = run_simulation(id, &segments, &input).map_err(|e| e.to_string())?;
+        let sim = run_simulation_with_progress(id, &segments, &input, &report)
+            .map_err(|e| e.to_string())?;
+        report("Done", 1.0);
         let cached = sim.into_cached();
         let summary = cached.summary.clone();
         registry()

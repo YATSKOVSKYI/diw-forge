@@ -121,8 +121,20 @@ impl From<MeshError> for FemError {
     }
 }
 
+/// No-op progress sink for callers that don't drive a progress UI (tests, etc.).
+fn noop_progress(_stage: &str, _frac: f32) {}
+
 /// Generate just the mesh (for the "Generate mesh" button / progressive UI).
 pub fn generate_mesh(segments: &[Segment], input: &SimulationInput) -> Result<FemMesh, FemError> {
+    generate_mesh_with_progress(segments, input, &noop_progress)
+}
+
+/// Mesh generation with a progress callback (`stage`, `frac ∈ [0,1]`).
+pub fn generate_mesh_with_progress(
+    segments: &[Segment],
+    input: &SimulationInput,
+    report: &dyn Fn(&str, f32),
+) -> Result<FemMesh, FemError> {
     let m = mesh::build_voxel_mesh(
         segments,
         input.filament_diameter,
@@ -132,6 +144,7 @@ pub fn generate_mesh(segments: &[Segment], input: &SimulationInput) -> Result<Fe
         input.sigma_scaffold,
         input.source_at_max,
         input.mesh.weld_contacts,
+        report,
     )?;
     Ok(m)
 }
@@ -143,12 +156,27 @@ pub fn run_simulation(
     segments: &[Segment],
     input: &SimulationInput,
 ) -> Result<SolvedSimulation, FemError> {
+    run_simulation_with_progress(result_id, segments, input, &noop_progress)
+}
+
+/// Full simulation with a progress callback.  Meshing occupies the first ~40 %
+/// of the bar, the assemble+solve+post stages the rest.
+pub fn run_simulation_with_progress(
+    result_id: u64,
+    segments: &[Segment],
+    input: &SimulationInput,
+    report: &dyn Fn(&str, f32),
+) -> Result<SolvedSimulation, FemError> {
     if !input.enabled {
         return Err(FemError::Disabled);
     }
 
-    let mesh = generate_mesh(segments, input)?;
-    Ok(solve_on_mesh(result_id, mesh, input))
+    let mesh = generate_mesh_with_progress(segments, input, &|stage, f| {
+        report(stage, f * 0.4)
+    })?;
+    Ok(solve_on_mesh_with_progress(result_id, mesh, input, &|stage, f| {
+        report(stage, 0.4 + f * 0.6)
+    }))
 }
 
 /// Assemble + solve + post-process on an already-built mesh.  Split out so the
@@ -157,6 +185,16 @@ pub fn solve_on_mesh(
     result_id: u64,
     mesh: FemMesh,
     input: &SimulationInput,
+) -> SolvedSimulation {
+    solve_on_mesh_with_progress(result_id, mesh, input, &noop_progress)
+}
+
+/// As [`solve_on_mesh`] but with a progress callback.
+pub fn solve_on_mesh_with_progress(
+    result_id: u64,
+    mesh: FemMesh,
+    input: &SimulationInput,
+    report: &dyn Fn(&str, f32),
 ) -> SolvedSimulation {
     // Reference excitation: in current-drive mode we apply a unit voltage and
     // then rescale the (linear) solution so the through-current matches the
@@ -168,13 +206,18 @@ pub fn solve_on_mesh(
     };
 
     // Assemble the reduced SPD system with the two Dirichlet electrodes.
+    report("Assembling system", 0.02);
     let system = assemble::assemble(&mesh, v_ref);
 
-    // Solve K·V = b.
+    // Solve K·V = b.  The linear solve dominates run time → it gets the bulk of
+    // the progress band (0.1 … 0.9 here).
     let solver = solver::select_solver(input.solver.prefer_gpu);
     let mut x_free = vec![0.0f64; system.csr.n];
-    let convergence = solver.solve(&system.csr, &system.rhs, &mut x_free, &input.solver);
+    let convergence = solver.solve(&system.csr, &system.rhs, &mut x_free, &input.solver, &|stage, f| {
+        report(stage, 0.1 + f * 0.8)
+    });
     let mut potential = system.expand(&x_free);
+    report("Post-processing fields", 0.92);
 
     // Current at the reference excitation.
     let i_ref = post::total_current(&mesh, &system, &potential);
