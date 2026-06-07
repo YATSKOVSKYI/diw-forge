@@ -1,7 +1,7 @@
 //! Post-processing: recover E, J, the total current, R, σ_eff and build the
 //! visualization payloads from a solved nodal potential field.
 
-use crate::assemble::System;
+use crate::assemble::{cell_unit_stiffness, hex_unit_stiffness, tet_gradients, System};
 use crate::mesh::{FemMesh, HEX_NODE_OFFSETS};
 use crate::types::{
     CrossSectionMode, CurrentAxis, CutPlaneOptions, CutPlanePayload, EffectiveLengthMode,
@@ -38,11 +38,26 @@ fn grad_at_center(h: f64) -> [[f64; 3]; 8] {
     g
 }
 
-/// Evaluate E and J at every element centroid.
+/// Evaluate E and J at every element centroid (hexes then tets).
 pub fn element_fields(mesh: &FemMesh, v: &[f64]) -> Vec<ElementField> {
     let h = mesh.h as f64;
-    let grad = grad_at_center(h);
+    let hex_grad = grad_at_center(h);
+    let nh = mesh.elements.len();
     let mut out = Vec::with_capacity(mesh.element_count());
+
+    let finish = |sigma: f64, gradv: [f64; 3], center: [f32; 3]| -> ElementField {
+        let e_vec = [-gradv[0], -gradv[1], -gradv[2]];
+        let j_vec = [sigma * e_vec[0], sigma * e_vec[1], sigma * e_vec[2]];
+        ElementField {
+            center,
+            e: e_vec,
+            j: j_vec,
+            e_mag: (e_vec[0].powi(2) + e_vec[1].powi(2) + e_vec[2].powi(2)).sqrt(),
+            j_mag: (j_vec[0].powi(2) + j_vec[1].powi(2) + j_vec[2].powi(2)).sqrt(),
+        }
+    };
+
+    // Hex elements (centre gradient).
     for (e, elem) in mesh.elements.iter().enumerate() {
         let sigma = mesh.element_sigma[e];
         let mut gradv = [0.0f64; 3];
@@ -50,29 +65,66 @@ pub fn element_fields(mesh: &FemMesh, v: &[f64]) -> Vec<ElementField> {
         for a in 0..8 {
             let va = v[elem[a] as usize];
             for d in 0..3 {
-                gradv[d] += grad[a][d] * va;
+                gradv[d] += hex_grad[a][d] * va;
             }
             let p = mesh.nodes[elem[a] as usize];
             for d in 0..3 {
-                center[d] += p[d];
+                center[d] += p[d] / 8.0;
             }
         }
-        for d in 0..3 {
-            center[d] /= 8.0;
-        }
-        let e_vec = [-gradv[0], -gradv[1], -gradv[2]];
-        let j_vec = [sigma * e_vec[0], sigma * e_vec[1], sigma * e_vec[2]];
-        let e_mag = (e_vec[0].powi(2) + e_vec[1].powi(2) + e_vec[2].powi(2)).sqrt();
-        let j_mag = (j_vec[0].powi(2) + j_vec[1].powi(2) + j_vec[2].powi(2)).sqrt();
-        out.push(ElementField {
-            center,
-            e: e_vec,
-            j: j_vec,
-            j_mag,
-            e_mag,
-        });
+        out.push(finish(sigma, gradv, center));
     }
+    // Tet elements (constant gradient).
+    for (t, tet) in mesh.tets.iter().enumerate() {
+        let sigma = mesh.tet_sigma[t];
+        let p = [
+            f3(mesh.nodes[tet[0] as usize]),
+            f3(mesh.nodes[tet[1] as usize]),
+            f3(mesh.nodes[tet[2] as usize]),
+            f3(mesh.nodes[tet[3] as usize]),
+        ];
+        let (_, g) = tet_gradients(p);
+        let mut gradv = [0.0f64; 3];
+        for a in 0..4 {
+            let va = v[tet[a] as usize];
+            for d in 0..3 {
+                gradv[d] += g[a][d] * va;
+            }
+        }
+        let center = [
+            (p[0][0] + p[1][0] + p[2][0] + p[3][0]) as f32 / 4.0,
+            (p[0][1] + p[1][1] + p[2][1] + p[3][1]) as f32 / 4.0,
+            (p[0][2] + p[1][2] + p[2][2] + p[3][2]) as f32 / 4.0,
+        ];
+        out.push(finish(sigma, gradv, center));
+    }
+    let _ = nh;
     out
+}
+
+#[inline]
+fn f3(p: [f32; 3]) -> [f64; 3] {
+    [p[0] as f64, p[1] as f64, p[2] as f64]
+}
+
+/// Nodal forces `f = K·V` accumulated over all cells (hex + tet).
+fn nodal_forces(mesh: &FemMesh, v: &[f64]) -> Vec<f64> {
+    let n = mesh.node_count();
+    let mut f = vec![0.0f64; n];
+    let ke_unit = hex_unit_stiffness(mesh.h as f64);
+    for e in 0..mesh.element_count() {
+        let sigma = mesh.cell_sigma(e);
+        let (nn, ke, ids) = cell_unit_stiffness(mesh, e, &ke_unit);
+        let ve: [f64; 8] = std::array::from_fn(|a| if a < nn { v[ids[a] as usize] } else { 0.0 });
+        for a in 0..nn {
+            let mut fa = 0.0;
+            for b in 0..nn {
+                fa += sigma * ke[a][b] * ve[b];
+            }
+            f[ids[a] as usize] += fa;
+        }
+    }
+    f
 }
 
 /// Total current through the electrodes via the **discrete reaction current**.
