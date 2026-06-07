@@ -767,6 +767,20 @@ export function FemSimulation() {
 
       {input.enabled && (
         <Section title="Mesh & solver">
+          <Segmented<"voxel" | "tetrahedral">
+            label="Mesh type"
+            value={input.mesh.mesh_type}
+            onChange={(v) => patch({ mesh: { ...input.mesh, mesh_type: v } })}
+            options={[
+              { value: "voxel", label: "Voxel (hex)" },
+              { value: "tetrahedral", label: "Tetrahedral" },
+            ]}
+          />
+          <p className="text-[9px] text-muted-foreground/70 leading-normal">
+            {input.mesh.mesh_type === "tetrahedral"
+              ? "Conformal tetrahedral mesh (marching-tets) following the filament surfaces — like professional FEM. Accurate but heavier to build."
+              : "Structured voxel/hex mesh — fast to build, blocky surface."}
+          </p>
           <NumField
             label="Mesh resolution (element size)"
             unit="mm"
@@ -774,12 +788,14 @@ export function FemSimulation() {
             step={0.01}
             onChange={(v) => patch({ mesh: { ...input.mesh, target_element_size: v } })}
           />
-          <Switch
-            label="Weld filament contacts"
-            hint="OFF = true filament radius (honest cross-section / σ_eff). Turn ON only if layers come out disconnected — it thickens filaments and inflates σ_eff."
-            checked={input.mesh.weld_contacts}
-            onChange={(v) => patch({ mesh: { ...input.mesh, weld_contacts: v } })}
-          />
+          {input.mesh.mesh_type === "voxel" && (
+            <Switch
+              label="Weld filament contacts"
+              hint="OFF = true filament radius (honest cross-section / σ_eff). Turn ON only if layers come out disconnected — it thickens filaments and inflates σ_eff."
+              checked={input.mesh.weld_contacts}
+              onChange={(v) => patch({ mesh: { ...input.mesh, weld_contacts: v } })}
+            />
+          )}
           <p className="text-[9px] text-muted-foreground/70 leading-normal">
             For real conduction between layers, use a fine element size (≈ ⅓ of
             the filament diameter or less) so the inter-layer overlap is resolved.

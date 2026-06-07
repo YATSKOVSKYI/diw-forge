@@ -118,25 +118,43 @@ export const DEFAULT_VIZ_OPTIONS: FemVizOptions = {
  * the generated mesh on/off and dial its opacity.
  */
 export function buildMeshWireframe(geo: MeshGeometry, opacity: number): THREE.LineSegments | null {
-  const quads = geo.boundary_quads;
-  if (quads.length === 0) return null;
   const pos = geo.node_positions;
   const out: number[] = [];
   const push = (a: number, b: number) => {
     out.push(pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2], pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2]);
   };
-  // Cap the wireframe so a very fine mesh can't blow up the GPU buffer.
-  const faceCount = quads.length / 4;
-  const MAX_FACES = 150_000;
-  const stride = faceCount > MAX_FACES ? Math.ceil(faceCount / MAX_FACES) : 1;
-  for (let f = 0; f < faceCount; f += stride) {
-    const q = f * 4;
-    const a = quads[q], b = quads[q + 1], c = quads[q + 2], d = quads[q + 3];
-    push(a, b);
-    push(b, c);
-    push(c, d);
-    push(d, a);
+
+  if (geo.boundary_quads.length > 0) {
+    // Voxel mesh: clean quad edges.
+    const quads = geo.boundary_quads;
+    const faceCount = quads.length / 4;
+    const MAX_FACES = 150_000;
+    const stride = faceCount > MAX_FACES ? Math.ceil(faceCount / MAX_FACES) : 1;
+    for (let f = 0; f < faceCount; f += stride) {
+      const q = f * 4;
+      const a = quads[q], b = quads[q + 1], c = quads[q + 2], d = quads[q + 3];
+      push(a, b);
+      push(b, c);
+      push(c, d);
+      push(d, a);
+    }
+  } else if (geo.surface_tris.length > 0) {
+    // Tet mesh: triangle edges of the conformal surface.
+    const tris = geo.surface_tris;
+    const triCount = tris.length / 3;
+    const MAX_TRIS = 300_000;
+    const stride = triCount > MAX_TRIS ? Math.ceil(triCount / MAX_TRIS) : 1;
+    for (let f = 0; f < triCount; f += stride) {
+      const q = f * 3;
+      const a = tris[q], b = tris[q + 1], c = tris[q + 2];
+      push(a, b);
+      push(b, c);
+      push(c, a);
+    }
+  } else {
+    return null;
   }
+  if (out.length === 0) return null;
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(out, 3));
   const mat = new THREE.LineBasicMaterial({
