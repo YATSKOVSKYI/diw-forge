@@ -449,50 +449,76 @@ export class ThreeScene {
   }
 
   /** Replace the model.  Cleans up the previous mesh's GPU resources. */
-  setMesh(data: MeshData | null) {
+  setMesh(data: MeshData | { geom: THREE.BufferGeometry; edgesGeom: THREE.BufferGeometry | null } | null) {
     this.clearMesh();
-    if (!data || data.vertex_count === 0) {
+    if (!data) {
       this.lastBounds = null;
       this.cleanYBounds = null;
       this.cleanXBounds = null;
       this.updateGroundAndShadowCamera();
       return;
     }
-    if (data.clean_y_bounds) {
-      this.cleanYBounds = [data.clean_y_bounds[0], data.clean_y_bounds[1]];
+
+    let geom: THREE.BufferGeometry;
+    let edgesGeom: THREE.BufferGeometry | null = null;
+    let cleanY: number[] | null = null;
+    let cleanX: number[] | null = null;
+
+    if ("geom" in data) {
+      geom = data.geom;
+      edgesGeom = data.edgesGeom;
+      cleanY = geom.userData.cleanYBounds || null;
+      cleanX = geom.userData.cleanXBounds || null;
+    } else {
+      if (data.vertex_count === 0) {
+        this.lastBounds = null;
+        this.cleanYBounds = null;
+        this.cleanXBounds = null;
+        this.updateGroundAndShadowCamera();
+        return;
+      }
+      cleanY = data.clean_y_bounds || null;
+      cleanX = data.clean_x_bounds || null;
+
+      geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(data.positions), 3));
+      geom.setAttribute("normal",   new THREE.BufferAttribute(new Float32Array(data.normals),   3));
+      geom.setAttribute("color",    new THREE.BufferAttribute(new Float32Array(data.colors),    4));
+      if (data.progress && data.progress.length > 0) {
+        geom.setAttribute("pathProgress", new THREE.BufferAttribute(new Float32Array(data.progress), 1));
+      }
+
+      // UV = planar XY projection (world space, mm units).
+      // texture.repeat = 1/scale tiles the pattern every `scale` mm.
+      // No UV seams — works on any geometry without Rust-side UV generation.
+      {
+        const pos  = data.positions;
+        const uvs  = new Float32Array(data.vertex_count * 2);
+        for (let vi = 0; vi < data.vertex_count; vi++) {
+          uvs[vi * 2]     = pos[vi * 3];       // u = x
+          uvs[vi * 2 + 1] = pos[vi * 3 + 1];  // v = y
+        }
+        geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+      }
+
+      geom.setIndex(new THREE.BufferAttribute(new Uint32Array(data.indices), 1));
+      geom.computeBoundingBox();
+      geom.computeBoundingSphere();
+
+      if (cleanY) geom.userData.cleanYBounds = cleanY;
+      if (cleanX) geom.userData.cleanXBounds = cleanX;
+    }
+
+    if (cleanY) {
+      this.cleanYBounds = [cleanY[0], cleanY[1]];
     } else {
       this.cleanYBounds = null;
     }
-    if (data.clean_x_bounds) {
-      this.cleanXBounds = [data.clean_x_bounds[0], data.clean_x_bounds[1]];
+    if (cleanX) {
+      this.cleanXBounds = [cleanX[0], cleanX[1]];
     } else {
       this.cleanXBounds = null;
     }
-
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(data.positions), 3));
-    geom.setAttribute("normal",   new THREE.BufferAttribute(new Float32Array(data.normals),   3));
-    geom.setAttribute("color",    new THREE.BufferAttribute(new Float32Array(data.colors),    4));
-    if (data.progress && data.progress.length > 0) {
-      geom.setAttribute("pathProgress", new THREE.BufferAttribute(new Float32Array(data.progress), 1));
-    }
-
-    // UV = planar XY projection (world space, mm units).
-    // texture.repeat = 1/scale tiles the pattern every `scale` mm.
-    // No UV seams — works on any geometry without Rust-side UV generation.
-    {
-      const pos  = data.positions;
-      const uvs  = new Float32Array(data.vertex_count * 2);
-      for (let vi = 0; vi < data.vertex_count; vi++) {
-        uvs[vi * 2]     = pos[vi * 3];       // u = x
-        uvs[vi * 2 + 1] = pos[vi * 3 + 1];  // v = y
-      }
-      geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-    }
-
-    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(data.indices), 1));
-    geom.computeBoundingBox();
-    geom.computeBoundingSphere();
 
     this.mesh = new THREE.Mesh(geom, this.material);
     this.mesh.castShadow = true;
@@ -510,7 +536,18 @@ export class ThreeScene {
     this.mesh.customDistanceMaterial = customDistanceMat;
 
     this.modelGroup.add(this.mesh);
-    this.rebuildEdgeLines(geom);
+
+    if ("geom" in data) {
+      if (edgesGeom && this.renderState.cad_edges) {
+        this.edgeLines = new THREE.LineSegments(edgesGeom, this.edgeMaterial);
+        this.edgeLines.renderOrder = 2;
+        this.edgeLines.visible = true;
+        this.edgeLines.userData.threshold = this.renderState.cad_edge_threshold;
+        this.modelGroup.add(this.edgeLines);
+      }
+    } else {
+      this.rebuildEdgeLines(geom);
+    }
 
     if (geom.boundingBox) {
       this.baseBounds = {
@@ -1229,6 +1266,9 @@ export class ThreeScene {
     this.grid.rotation.x = Math.PI / 2;
     this.gridGroup.add(this.grid);
   }
+
+  getMesh(): THREE.Mesh | null { return this.mesh; }
+  getEdgeLines(): THREE.LineSegments | null { return this.edgeLines; }
 
   /** Returns the XY centre of the current model in world space, or null. */
   getModelCenter(): [number, number] | null {
@@ -2250,7 +2290,9 @@ export class ThreeScene {
   private rebuildEdgeLines(source: THREE.BufferGeometry) {
     if (this.edgeLines) {
       this.modelGroup.remove(this.edgeLines);
-      this.edgeLines.geometry.dispose();
+      if (!this.edgeLines.geometry.userData.keep) {
+        this.edgeLines.geometry.dispose();
+      }
       this.edgeLines = null;
     }
 
@@ -2258,16 +2300,16 @@ export class ThreeScene {
 
     const edges = new THREE.EdgesGeometry(source, this.renderState.cad_edge_threshold);
 
-    // Map progress values from source geometry to edge lines
+    // Map progress values from source geometry to edge lines using high-performance spatial hashing
     const sourcePos = source.getAttribute("position");
     const sourceProg = source.getAttribute("pathProgress");
     if (sourcePos && sourceProg) {
-      const progMap = new Map<string, number>();
+      const progMap = new Map<number, number>();
       for (let i = 0; i < sourcePos.count; i++) {
         const x = sourcePos.getX(i);
         const y = sourcePos.getY(i);
         const z = sourcePos.getZ(i);
-        const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`;
+        const key = ((Math.round(x * 1000) * 73856093) ^ (Math.round(y * 1000) * 19349663) ^ (Math.round(z * 1000) * 83492791)) >>> 0;
         progMap.set(key, sourceProg.getX(i));
       }
 
@@ -2278,7 +2320,7 @@ export class ThreeScene {
           const x = edgePos.getX(i);
           const y = edgePos.getY(i);
           const z = edgePos.getZ(i);
-          const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`;
+          const key = ((Math.round(x * 1000) * 73856093) ^ (Math.round(y * 1000) * 19349663) ^ (Math.round(z * 1000) * 83492791)) >>> 0;
           edgeProgArray[i] = progMap.get(key) ?? 0;
         }
         edges.setAttribute("pathProgress", new THREE.BufferAttribute(edgeProgArray, 1));
@@ -2502,7 +2544,9 @@ export class ThreeScene {
       this.modelGroup.remove(this.stencilCapsGroup);
       this.stencilCapsGroup.traverse((child) => {
         if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
+          if (!child.geometry.userData.keep) {
+            child.geometry.dispose();
+          }
           if (Array.isArray(child.material)) {
             child.material.forEach((m) => {
               if (m.map) m.map.dispose();
@@ -2518,12 +2562,16 @@ export class ThreeScene {
     }
     if (this.edgeLines) {
       this.modelGroup.remove(this.edgeLines);
-      this.edgeLines.geometry.dispose();
+      if (!this.edgeLines.geometry.userData.keep) {
+        this.edgeLines.geometry.dispose();
+      }
       this.edgeLines = null;
     }
     if (this.mesh) {
       this.modelGroup.remove(this.mesh);
-      this.mesh.geometry.dispose();
+      if (!this.mesh.geometry.userData.keep) {
+        this.mesh.geometry.dispose();
+      }
       this.mesh = null;
     }
     if (this.electrodesGroup) {
@@ -2928,9 +2976,17 @@ export class ThreeScene {
     const boundsMinY = s.trim_enabled ? yMin : yStart;
     const boundsMaxY = s.trim_enabled ? yMax : yEnd;
 
+    const r = s.filament_diameter / 2;
+
     // Use clean boundaries in X to determine the electrode's bounds, supporting X trimming
-    const electrodeXMin = (s.trim_enabled && hasFrontX) ? xMin : xStart;
-    const electrodeXMax = (s.trim_enabled && hasBackX) ? xMax : xEnd;
+    // If not trimmed, the electrode extends one filament radius past the centerline boundary.
+    const electrodeXMin = (s.trim_enabled && hasFrontX)
+      ? xMin
+      : (this.cleanXBounds ? (xStart - r) : xStart);
+
+    const electrodeXMax = (s.trim_enabled && hasBackX)
+      ? xMax
+      : (this.cleanXBounds ? (xEnd + r) : xEnd);
 
     const length = electrodeXMax - electrodeXMin;
     const thickness = s.electrode_thickness;

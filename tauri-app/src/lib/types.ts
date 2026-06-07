@@ -127,6 +127,7 @@ export interface Structure {
   scaffold:     PShapeScaffoldParams;
   material:     MaterialState;
   tubeDiameter: number;
+  transform:    TransformState;
   parsed:       ParseResult | null;
   thumbnail:    string | null;      // data-URL (small), serialised
   createdAt:    number;
