@@ -16,7 +16,7 @@ use fem_solver::types::{
     CutPlaneOptions, CutPlanePayload, FemResultSummary, MeshInfo, SimulationInput,
     StreamlineOptions, StreamlinePayload, VisualizationPayload,
 };
-use fem_solver::{run_simulation, CachedSimulation};
+use fem_solver::{run_simulation, CachedSimulation, FemMesh};
 use gcode_parser::{ParseResult, Segment, SectionType};
 use serde::{Deserialize, Serialize};
 
@@ -114,18 +114,57 @@ fn prepare_segments(
 
 // ── Commands ───────────────────────────────────────────────────────────────────
 
-/// Generate (only) the FEM mesh and return its size summary — used for the
-/// "Generate mesh" button and progressive visualization (show mesh first).
+/// Mesh size summary + the boundary geometry needed to draw the FEM mesh as a
+/// wireframe overlay (so the user can toggle the generated voxel mesh on/off).
+#[derive(Serialize)]
+pub struct MeshGeometry {
+    pub info: MeshInfo,
+    /// Node coordinates, mm — `[x,y,z,…]`.
+    pub node_positions: Vec<f32>,
+    /// Boundary faces as flat quads `[a,b,c,d, …]` into the node array.
+    pub boundary_quads: Vec<u32>,
+}
+
+fn mesh_geometry(mesh: &FemMesh) -> MeshGeometry {
+    let mut node_positions = Vec::with_capacity(mesh.nodes.len() * 3);
+    for n in &mesh.nodes {
+        node_positions.extend_from_slice(n);
+    }
+    let mut boundary_quads = Vec::with_capacity(mesh.boundary_faces.len() * 4);
+    for q in &mesh.boundary_faces {
+        boundary_quads.extend_from_slice(q);
+    }
+    MeshGeometry {
+        info: mesh.info(),
+        node_positions,
+        boundary_quads,
+    }
+}
+
+/// Generate (only) the FEM mesh and return its summary + boundary geometry —
+/// used for the "Generate mesh" button and progressive visualization (show
+/// mesh first, before the solve).
 #[tauri::command]
 pub fn fem_generate_mesh(
     parsed: ParseResult,
     input: SimulationInput,
     geometry: Option<FemGeometryOptions>,
-) -> Result<MeshInfo, String> {
+) -> Result<MeshGeometry, String> {
     let opts = geometry.unwrap_or_default();
     let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
     let mesh = fem_solver::generate_mesh(&segments, &input).map_err(|e| e.to_string())?;
-    Ok(mesh.info())
+    Ok(mesh_geometry(&mesh))
+}
+
+/// Fetch the boundary geometry of an already-solved result's mesh (for the
+/// "Show mesh" toggle after a simulation has run).
+#[tauri::command]
+pub fn fem_mesh_geometry(result_id: u64) -> Result<MeshGeometry, String> {
+    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+    let sim = reg
+        .get(&result_id)
+        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+    Ok(mesh_geometry(&sim.mesh))
 }
 
 /// Run a full steady-state conduction simulation.  Stores the solved state in

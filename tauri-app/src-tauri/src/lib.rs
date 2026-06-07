@@ -61,6 +61,7 @@ pub fn run() {
             commands::save_text_file,
             commands::save_binary_file,
             fem::fem_generate_mesh,
+            fem::fem_mesh_geometry,
             fem::fem_run_simulation,
             fem::fem_get_visualization_data,
             fem::fem_update_cut_plane,

@@ -34,6 +34,7 @@ import {
   femUpdateCutPlane,
   femComputeStreamlines,
   femSampleField,
+  femMeshGeometry,
   femExportCache,
   femImportCache,
   defaultSimulationInput,
@@ -45,6 +46,7 @@ import {
   type CrossSectionMode,
   type FemGeometryOptions,
   type VisualizationPayload,
+  type MeshGeometry,
 } from "@/lib/fem";
 
 // ── Small inline numeric field (sci-notation friendly, unlike a slider) ─────────
@@ -184,6 +186,7 @@ export function FemSimulation() {
 
   // ── Visualization state ──────────────────────────────────────────────────
   const [viz, setViz] = useState<VisualizationPayload | null>(null);
+  const [meshGeom, setMeshGeom] = useState<MeshGeometry | null>(null);
   const [vizOpts, setVizOpts] = useState<FemVizOptions>(DEFAULT_VIZ_OPTIONS);
   const [cut, setCut] = useState({
     enabled: false,
@@ -249,6 +252,7 @@ export function FemSimulation() {
     setResult(null);
     setViz(null);
     setMesh(null);
+    setMeshGeom(null);
     const scene = sceneRef.get();
     scene?.clearFemOverlay();
     scene?.setFemClip(null);
@@ -278,6 +282,12 @@ export function FemSimulation() {
         setMesh(summary.mesh);
         const payload = await femGetVisualizationData(summary.result_id);
         if (alive) setViz(payload);
+        try {
+          const geo = await femMeshGeometry(summary.result_id);
+          if (alive) setMeshGeom(geo);
+        } catch {
+          /* non-fatal */
+        }
       } catch {
         /* cache incompatible — user can just re-run */
       }
@@ -307,7 +317,14 @@ export function FemSimulation() {
     const scene = sceneRef.get();
     if (!scene) return;
     if (!viz || !result) {
-      scene.clearFemOverlay();
+      // No solved field yet — still show the generated mesh wireframe if asked.
+      if (meshGeom && vizOpts.showMesh) {
+        const { group } = buildFemOverlay(null, null, meshGeom, null, null, vizOpts, false, false);
+        scene.setFemOverlay(group);
+        scene.setFemFlow(null);
+      } else {
+        scene.clearFemOverlay();
+      }
       return;
     }
     let alive = true;
@@ -380,6 +397,7 @@ export function FemSimulation() {
       const { group, flow } = buildFemOverlay(
         viz,
         potentialMesh,
+        meshGeom,
         streamlines,
         cutPayload,
         vizOpts,
@@ -404,7 +422,7 @@ export function FemSimulation() {
     return () => {
       alive = false;
     };
-  }, [viz, result, vizOpts, cut]);
+  }, [viz, result, vizOpts, cut, meshGeom]);
 
   // Clear the overlay + clip when the tab unmounts.
   useEffect(
@@ -462,8 +480,9 @@ export function FemSimulation() {
     setBusy("mesh");
     setError(null);
     try {
-      const info = await femGenerateMesh(parsed, input, geometry);
-      setMesh(info);
+      const geo = await femGenerateMesh(parsed, input, geometry);
+      setMesh(geo.info);
+      setMeshGeom(geo);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -482,6 +501,12 @@ export function FemSimulation() {
       // Pull the visualization payload (surface + glyphs) for the 3D overlay.
       const payload = await femGetVisualizationData(res.result_id);
       setViz(payload);
+      // Boundary geometry for the "Show mesh" wireframe toggle.
+      try {
+        setMeshGeom(await femMeshGeometry(res.result_id));
+      } catch {
+        /* non-fatal */
+      }
       // Seed viz defaults from the solved mesh.
       const a = input.current_axis;
       const ai = a === "x" ? 0 : a === "y" ? 1 : 2;
@@ -523,6 +548,7 @@ export function FemSimulation() {
     setResult(null);
     setMesh(null);
     setViz(null);
+    setMeshGeom(null);
     setError(null);
     setFemCache(null); // drop the persisted cache for this structure
     setFemLegend(null);
@@ -868,8 +894,27 @@ export function FemSimulation() {
         </Section>
       )}
 
-      {viz && result && (
+      {(viz && result) || meshGeom ? (
         <Section title="Visualization">
+          {/* FEM mesh wireframe */}
+          <Switch
+            label="Show FEM mesh"
+            hint="Wireframe of the generated voxel/hex mesh"
+            checked={vizOpts.showMesh}
+            onChange={(v) => patchViz({ showMesh: v })}
+          />
+          {vizOpts.showMesh && (
+            <Slider
+              label="Mesh opacity"
+              value={vizOpts.meshOpacity}
+              min={0.05}
+              max={1}
+              step={0.05}
+              digits={2}
+              onChange={(v) => patchViz({ meshOpacity: v })}
+            />
+          )}
+
           {/* Display opacity (see inside) */}
           <Slider
             label="Scaffold opacity"
@@ -890,6 +935,15 @@ export function FemSimulation() {
             onChange={(v) => patchDisplay({ electrodeOpacity: v })}
           />
 
+          {!result && (
+            <p className="text-[10px] text-muted-foreground/70 leading-normal">
+              Mesh generated. Run the simulation to enable field, vectors,
+              streamlines and the cut plane.
+            </p>
+          )}
+
+          {result && (
+            <>
           {/* Potential rainbow */}
           <Switch
             label="Potential field V (rainbow)"
@@ -1135,8 +1189,10 @@ export function FemSimulation() {
               <span>{eng(result.current_density_range[1], "")}</span>
             </div>
           </div>
+            </>
+          )}
         </Section>
-      )}
+      ) : null}
     </>
   );
 }
