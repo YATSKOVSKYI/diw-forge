@@ -122,8 +122,7 @@ export class ThreeScene {
   private running = true;
   private loopFn?: (now: number) => void;
   private simProgressUniform = { value: 999999.0 };
-  private simTotalDistUniform = { value: 0.0 };
-  private simReverseUniform   = { value: 0.0 };
+  private preSimModelMatrix: THREE.Matrix4 | null = null;
 
   // ── Orientation gizmo (DOM-driven, no WebGL overhead) ────────────────────
   // Each axis ball is a <button> in React; ThreeScene projects world-axis
@@ -932,7 +931,6 @@ export class ThreeScene {
       .multiply(rotateAroundCenter);
     this.modelGroup.matrix.copy(finalMatrix);
     this.modelGroup.matrixWorldNeedsUpdate = true;
-    this.simReverseUniform.value = this.isReverseSimulation() ? 1.0 : 0.0;
 
     const offset = new THREE.Vector3(tx, ty, tz);
     const finalBox = rotatedBox.translate(offset);
@@ -960,8 +958,6 @@ export class ThreeScene {
 
   private injectShaderReveal(shader: any) {
     shader.uniforms.uProgress = this.simProgressUniform;
-    shader.uniforms.uTotalDist = this.simTotalDistUniform;
-    shader.uniforms.uReverse = this.simReverseUniform;
 
     shader.vertexShader = shader.vertexShader.replace(
       "#include <common>",
@@ -985,8 +981,6 @@ export class ThreeScene {
       `
       #include <common>
       uniform float uProgress;
-      uniform float uTotalDist;
-      uniform float uReverse;
       varying float vPathProgress;
       `
     );
@@ -995,8 +989,7 @@ export class ThreeScene {
       "void main() {",
       `
       void main() {
-        float prog = uReverse > 0.5 ? (uTotalDist - vPathProgress) : vPathProgress;
-        if (prog > uProgress) {
+        if (vPathProgress > uProgress) {
           discard;
         }
       `
@@ -3588,11 +3581,6 @@ export class ThreeScene {
     return group;
   }
 
-  private isReverseSimulation(): boolean {
-    const zDir = new THREE.Vector3(0, 0, 1).applyMatrix4(this.modelGroup.matrix);
-    return zDir.z < -0.01;
-  }
-
   /**
    * Load all segments into GPU buffers and return total path length (mm).
    * Travel segments move the nozzle but leave no visual trace.
@@ -3619,6 +3607,12 @@ export class ThreeScene {
     this.clearSim();
     const n = segments.length;
     if (n === 0) return 0;
+
+    // Save current model matrix and set modelGroup matrix to identity
+    // so we don't double-transform the already transformed and sorted mesh.
+    this.preSimModelMatrix = this.modelGroup.matrix.clone();
+    this.modelGroup.matrix.identity();
+    this.modelGroup.matrixWorldNeedsUpdate = true;
 
     // Store material state for live extrusion colour updates in setSimProgress.
     this.simMaterialState = params.material;
@@ -3674,8 +3668,6 @@ export class ThreeScene {
     this.simAllPositions   = allPos;
     this.simAllCumDist     = cumDist;
     this.simTotalDist      = totalDist;
-    this.simTotalDistUniform.value = totalDist;
-    this.simReverseUniform.value   = this.isReverseSimulation() ? 1.0 : 0.0;
 
     // Update shadow-camera frustum in world space by transforming raw bounds
     const rawBounds = {
@@ -3708,14 +3700,11 @@ export class ThreeScene {
     const cumDist = this.simAllCumDist;
     const n       = cumDist.length;
 
-    const reverse = this.isReverseSimulation();
-    const targetDist = reverse ? (this.simTotalDist - distanceMm) : distanceMm;
-
-    // Binary search — first segment whose cumDist >= targetDist
+    // Binary search — first segment whose cumDist >= distanceMm
     let lo = 0, hi = n - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (cumDist[mid] < targetDist) lo = mid + 1;
+      if (cumDist[mid] < distanceMm) lo = mid + 1;
       else                            hi = mid;
     }
     const segIdx = Math.min(lo, n - 1);
@@ -3735,7 +3724,7 @@ export class ThreeScene {
         const prevDist = segIdx > 0 ? cumDist[segIdx - 1] : 0;
         const segDist  = cumDist[segIdx] - prevDist;
         const t        = segDist > 1e-6
-          ? Math.min(1.0, (targetDist - prevDist) / segDist)
+          ? Math.min(1.0, (distanceMm - prevDist) / segDist)
           : 1.0;
 
         const baseX = pos[off0]     + dx * t;
@@ -3748,23 +3737,16 @@ export class ThreeScene {
         const fwdX = dLen > 1e-6 ? (dx / dLen) * stubLen : 0;
         const fwdY = dLen > 1e-6 ? (dy / dLen) * stubLen : 0;
 
-        const localTip = new THREE.Vector3(
+        this.simNozzleGroup.position.set(
           baseX + fwdX,
           baseY + fwdY,
           baseZ + nozzleLift,
         );
-        const worldTip = localTip.clone().applyMatrix4(this.modelGroup.matrix);
-        this.simNozzleGroup.position.copy(worldTip);
 
         // ── Rotate extrusion elbow to trail behind the nozzle ─────────────
         const elbowGroup = this.simNozzleGroup.userData.elbowGroup as THREE.Group | null;
         if (elbowGroup) {
-          const rotationMatrix = new THREE.Matrix4().extractRotation(this.modelGroup.matrix);
-          const localDir = reverse
-            ? new THREE.Vector3(-dx, -dy, -dz)
-            : new THREE.Vector3(dx, dy, dz);
-          const worldDir = localDir.applyMatrix4(rotationMatrix).normalize();
-          elbowGroup.rotation.z = Math.atan2(worldDir.y, worldDir.x);
+          elbowGroup.rotation.z = Math.atan2(dy, dx);
         }
 
         // ── Sync extrusion colour to current section / material override ───
@@ -3857,9 +3839,14 @@ export class ThreeScene {
     }
   }
 
-  /** Remove all simulation geometry and free GPU resources. */
   clearSim() {
     this.simProgressUniform.value = 999999.0;
+
+    if (this.preSimModelMatrix) {
+      this.modelGroup.matrix.copy(this.preSimModelMatrix);
+      this.modelGroup.matrixWorldNeedsUpdate = true;
+      this.preSimModelMatrix = null;
+    }
 
     if (this.simNozzleGroup) {
       this.scene.remove(this.simNozzleGroup);

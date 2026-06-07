@@ -103,3 +103,51 @@ function measureBoundsFor(
 
   return found ? { min, max } : null;
 }
+
+export function rebuildAndSortParseResult(
+  parsed: ParseResult,
+  transform: TransformState,
+): ParseResult {
+  // 1. Get the transformed segments
+  const transformed = applyTransformToParseResult(parsed, transform);
+  
+  // 2. Group segments by their original layer index
+  const groups = new Map<number, Segment[]>();
+  for (const seg of transformed.segments) {
+    const l = seg.layer;
+    if (!groups.has(l)) groups.set(l, []);
+    groups.get(l)!.push(seg);
+  }
+
+  // 3. For each group, calculate the average Z height of its segments
+  const layerInfos = Array.from(groups.entries()).map(([layerId, segs]) => {
+    let sumZ = 0;
+    let count = 0;
+    for (const seg of segs) {
+      sumZ += seg.start[2] + seg.end[2];
+      count += 2;
+    }
+    const avgZ = count > 0 ? (sumZ / count) : 0;
+    return { layerId, segs, avgZ };
+  });
+
+  // 4. Sort the layers by their average Z height in ascending order (bottom-up)
+  layerInfos.sort((a, b) => a.avgZ - b.avgZ);
+
+  // 5. Re-assemble segments and re-index the layers
+  const rebuiltSegments: Segment[] = [];
+  layerInfos.forEach((info, newLayerIndex) => {
+    for (const seg of info.segs) {
+      rebuiltSegments.push({
+        ...seg,
+        layer: newLayerIndex,
+      });
+    }
+  });
+
+  return {
+    ...transformed,
+    segments: rebuiltSegments,
+    layer_count: layerInfos.length,
+  };
+}
