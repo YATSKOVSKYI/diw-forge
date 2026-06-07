@@ -321,6 +321,63 @@ fn electrode_contact_is_mesh_independent() {
 }
 
 #[test]
+fn tet_mesh_agrees_with_voxel() {
+    // The conformal tet mesh must give a resistance close to the trusted voxel
+    // solver for the same bar geometry (both approximate the same cylinder).
+    use gcode_parser::{Segment, SectionType};
+    let bar = vec![Segment {
+        start: [0.0, 1.0, 1.0],
+        end: [10.0, 1.0, 1.0],
+        section: SectionType::Infill,
+        layer: 0,
+        is_extrusion: true,
+    }];
+    let mk = |mt: MeshType| SimulationInput {
+        enabled: true,
+        input_mode: InputMode::Voltage,
+        voltage: 1.0,
+        input_current: 0.0,
+        sigma_scaffold: 1.0,
+        sigma_silver: 6.3e4,
+        electrode_mode: ElectrodeMode::DirichletContact,
+        current_axis: CurrentAxis::X,
+        source_at_max: false,
+        effective_length: EffectiveLengthMode::AutoTrimmed,
+        cross_section: CrossSectionMode::Conductive,
+        filament_diameter: 1.2,
+        contact_depth: None,
+        mesh: MeshSettings {
+            target_element_size: 0.3,
+            refine_electrodes: false,
+            mesh_type: mt,
+            weld_contacts: false,
+        },
+        solver: SolverSettings { max_iterations: 60_000, ..SolverSettings::default() },
+        max_glyphs: 0,
+    };
+
+    let vox = crate::run_simulation(1, &bar, &mk(MeshType::Voxel)).expect("voxel runs");
+    let tet = crate::run_simulation(2, &bar, &mk(MeshType::Tetrahedral)).expect("tet runs");
+
+    assert!(tet.mesh.tets.len() > 100, "tet mesh should be built ({} tets)", tet.mesh.tets.len());
+    assert!(tet.summary.convergence.converged, "tet solve must converge");
+    assert!(tet.summary.resistance.is_finite() && tet.summary.resistance > 0.0);
+
+    let ratio = tet.summary.resistance / vox.summary.resistance;
+    assert!(
+        ratio > 0.6 && ratio < 1.6,
+        "tet R {} vs voxel R {} (ratio {ratio})",
+        tet.summary.resistance,
+        vox.summary.resistance
+    );
+    // Conformal surface must exist for rendering.
+    assert!(!tet.mesh.surface_tris.is_empty());
+    // Fields/sampling for tets must produce finite values.
+    let viz = tet.visualization();
+    assert!(viz.potential.iter().all(|x| x.is_finite()));
+}
+
+#[test]
 fn floating_islands_are_dropped() {
     // A conductor spanning both electrodes, plus an isolated island that touches
     // neither electrode.  The island must be removed (else the system is

@@ -135,17 +135,29 @@ pub fn generate_mesh_with_progress(
     input: &SimulationInput,
     report: &dyn Fn(&str, f32),
 ) -> Result<FemMesh, FemError> {
-    let m = mesh::build_voxel_mesh(
-        segments,
-        input.filament_diameter,
-        input.mesh.target_element_size,
-        input.current_axis,
-        input.contact_depth,
-        input.sigma_scaffold,
-        input.source_at_max,
-        input.mesh.weld_contacts,
-        report,
-    )?;
+    let m = match input.mesh.mesh_type {
+        MeshType::Tetrahedral => mesh::build_tet_mesh(
+            segments,
+            input.filament_diameter,
+            input.mesh.target_element_size,
+            input.current_axis,
+            input.contact_depth,
+            input.sigma_scaffold,
+            input.source_at_max,
+            report,
+        )?,
+        MeshType::Voxel => mesh::build_voxel_mesh(
+            segments,
+            input.filament_diameter,
+            input.mesh.target_element_size,
+            input.current_axis,
+            input.contact_depth,
+            input.sigma_scaffold,
+            input.source_at_max,
+            input.mesh.weld_contacts,
+            report,
+        )?,
+    };
     Ok(m)
 }
 
