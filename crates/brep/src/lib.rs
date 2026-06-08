@@ -1,5 +1,7 @@
 pub mod toolpath;
 pub mod pipeline;
+pub mod step_reader;
+pub mod tessellate;
 
 pub use pipeline::{
     BrepParams, BrepFuseMode, ExportStats, write_brep_step,
@@ -7,6 +9,8 @@ pub use pipeline::{
     TrimPlanesInfo, ClipStats, ToolpathClipDetail,
 };
 pub use toolpath::extract_toolpaths;
+pub use step_reader::read_step_to_brep;
+pub use tessellate::{tessellate_brep, FaceMesh};
 
 // Re-export AtomicUsize so callers don't need to import std themselves.
 pub use std::sync::atomic::AtomicUsize;
