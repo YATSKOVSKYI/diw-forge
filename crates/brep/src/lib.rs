@@ -12,7 +12,7 @@ pub use pipeline::{
 pub use toolpath::extract_toolpaths;
 pub use step_reader::read_step_to_brep;
 pub use tessellate::{tessellate_brep, FaceMesh};
-pub use voxelizer::build_voxel_mesh_from_brep;
+pub use voxelizer::{build_voxel_mesh_from_brep, build_tet_mesh_from_brep};
 
 // Re-export AtomicUsize so callers don't need to import std themselves.
 pub use std::sync::atomic::AtomicUsize;

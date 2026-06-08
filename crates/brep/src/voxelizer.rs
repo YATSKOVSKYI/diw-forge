@@ -536,3 +536,329 @@ const HEX_NODE_OFFSETS: [[usize; 3]; 8] = [
     [1, 1, 1],
     [0, 1, 1],
 ];
+
+/// Build a conformal tetrahedral FemMesh from a cadcore BRep.
+pub fn build_tet_mesh_from_brep(
+    brep: &BRep,
+    target_element_size: f64,
+    source_face_ids: &[u32],
+    sink_face_ids: &[u32],
+    sigma_scaffold: f64,
+) -> Result<FemMesh, String> {
+    if brep.vertices.is_empty() {
+        return Err("BRep contains no vertices".to_string());
+    }
+
+    // 1. Calculate bounding box of BRep
+    let mut xmin = f64::MAX;
+    let mut xmax = f64::MIN;
+    let mut ymin = f64::MAX;
+    let mut ymax = f64::MIN;
+    let mut zmin = f64::MAX;
+    let mut zmax = f64::MIN;
+
+    for vtx in brep.vertices.values() {
+        xmin = xmin.min(vtx.point.x);
+        xmax = xmax.max(vtx.point.x);
+        ymin = ymin.min(vtx.point.y);
+        ymax = ymax.max(vtx.point.y);
+        zmin = zmin.min(vtx.point.z);
+        zmax = zmax.max(vtx.point.z);
+    }
+
+    // Add padding of 1 element size
+    let h = target_element_size;
+    let origin = [xmin - h, ymin - h, zmin - h];
+    let end_coords = [xmax + h, ymax + h, zmax + h];
+
+    let nx = ((end_coords[0] - origin[0]) / h).ceil() as usize;
+    let ny = ((end_coords[1] - origin[1]) / h).ceil() as usize;
+    let nz = ((end_coords[2] - origin[2]) / h).ceil() as usize;
+
+    if nx * ny * nz > 5_000_000 {
+        return Err(format!(
+            "Mesh size too large ({} elements). Increase target element size.",
+            nx * ny * nz
+        ));
+    }
+
+    let gnx = nx + 1;
+    let gny = ny + 1;
+    let gnz = nz + 1;
+
+    // 2. Sample signed distance field at every grid corner
+    let mut sdf = vec![0.0f32; gnx * gny * gnz];
+
+    let num_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let chunk_size = gnx.div_ceil(num_threads).max(1);
+    let sdf_ptr = sdf.as_mut_ptr() as usize;
+
+    std::thread::scope(|scope| {
+        for chunk_start in (0..gnx).step_by(chunk_size) {
+            let chunk_end = (chunk_start + chunk_size).min(gnx);
+            scope.spawn(move || {
+                let local_sdf_ptr = sdf_ptr as *mut f32;
+                for i in chunk_start..chunk_end {
+                    let x = origin[0] + i as f64 * h;
+                    for j in 0..gny {
+                        let y = origin[1] + j as f64 * h;
+
+                        // Ray-cast column
+                        let mut z_ints = Vec::new();
+                        for face in brep.faces.values() {
+                            intersect_z_with_face(x, y, face, &mut z_ints);
+                        }
+                        z_ints.sort_by(|a, b| a.partial_cmp(b).unwrap());
+
+                        for k in 0..gnz {
+                            let z = origin[2] + k as f64 * h;
+
+                            let mut crossings = 0;
+                            for &zi in &z_ints {
+                                if zi < z {
+                                    crossings += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            let inside = crossings % 2 == 1;
+
+                            let p = Point3::new(x, y, z);
+                            let mut min_d = f64::INFINITY;
+                            for face in brep.faces.values() {
+                                let d = distance_point_to_face(p, face);
+                                if d < min_d {
+                                    min_d = d;
+                                }
+                            }
+                            if min_d == f64::INFINITY {
+                                let mut min_vtx_d = f64::INFINITY;
+                                for vtx in brep.vertices.values() {
+                                    let d = (p - vtx.point).length();
+                                    if d < min_vtx_d {
+                                        min_vtx_d = d;
+                                    }
+                                }
+                                min_d = min_vtx_d;
+                            }
+                            if min_d == f64::INFINITY {
+                                min_d = 1.0;
+                            }
+
+                            let val = if inside { min_d as f32 } else { -(min_d as f32) };
+                            unsafe {
+                                *local_sdf_ptr.add((k * gny + j) * gnx + i) = val;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let cidx = |i: usize, j: usize, k: usize| (k * gny + j) * gnx + i;
+    let pos_of = |lin: usize| {
+        let i = lin % gnx;
+        let j = (lin / gnx) % gny;
+        let k = lin / (gnx * gny);
+        [
+            (origin[0] + i as f64 * h) as f32,
+            (origin[1] + j as f64 * h) as f32,
+            (origin[2] + k as f64 * h) as f32,
+        ]
+    };
+
+    // 3. Marching tetrahedra
+    let mut nodes: Vec<[f32; 3]> = Vec::new();
+    let mut corner_node = HashMap::new();
+    let mut edge_node = HashMap::new();
+    let mut tets = Vec::new();
+
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                let mut cl = [0usize; 8];
+                let mut cf = [0.0f32; 8];
+                for id in 0..8 {
+                    let (dx, dy, dz) = (id & 1, (id >> 1) & 1, (id >> 2) & 1);
+                    let l = cidx(i + dx, j + dy, k + dz);
+                    cl[id] = l;
+                    cf[id] = sdf[l];
+                }
+                if cf.iter().all(|&f| f < 0.0) {
+                    continue;
+                }
+                for &tet in &fem_solver::mesh::KUHN_TETS {
+                    fem_solver::mesh::emit_marching_tet(
+                        [cl[tet[0]], cl[tet[1]], cl[tet[2]], cl[tet[3]]],
+                        [cf[tet[0]], cf[tet[1]], cf[tet[2]], cf[tet[3]]],
+                        &pos_of,
+                        &mut nodes,
+                        &mut corner_node,
+                        &mut edge_node,
+                        &mut tets,
+                    );
+                }
+            }
+        }
+    }
+
+    if tets.is_empty() {
+        return Err("Marching tetrahedra yielded an empty mesh. Check model dimensions.".to_string());
+    }
+
+    // 4. Tag Dirichlet boundaries (electrodes)
+    let mut input_nodes = Vec::new();
+    let mut output_nodes = Vec::new();
+
+    let source_set: HashSet<u32> = source_face_ids.iter().cloned().collect();
+    let sink_set: HashSet<u32> = sink_face_ids.iter().cloned().collect();
+
+    let mut source_faces = Vec::new();
+    let mut sink_faces = Vec::new();
+
+    for (fid, face) in &brep.faces {
+        let raw_id = fid.data().as_ffi() as u32;
+        if source_set.contains(&raw_id) {
+            source_faces.push(face);
+        }
+        if sink_set.contains(&raw_id) {
+            sink_faces.push(face);
+        }
+    }
+
+    let tag_tol = h * 0.5;
+    for (node_idx, &pt) in nodes.iter().enumerate() {
+        let node_pt = Point3::new(pt[0] as f64, pt[1] as f64, pt[2] as f64);
+        
+        for face in &source_faces {
+            if distance_point_to_face(node_pt, face) <= tag_tol {
+                input_nodes.push(node_idx as u32);
+                break;
+            }
+        }
+
+        for face in &sink_faces {
+            if distance_point_to_face(node_pt, face) <= tag_tol {
+                output_nodes.push(node_idx as u32);
+                break;
+            }
+        }
+    }
+
+    // 5. Drop components not connected to electrodes
+    keep_tet_components_touching_tags(&nodes, &mut tets, &input_nodes, &output_nodes);
+    if tets.is_empty() {
+        return Err("Electrode connectivity check dropped all elements. Make sure electrodes are placed on solid parts.".to_string());
+    }
+
+    // Compact nodes
+    let (mut nodes, tets) = fem_solver::mesh::compact_tet_nodes(nodes, tets);
+
+    // Re-evaluate input and output node indices after compaction
+    let mut input_nodes = Vec::new();
+    let mut output_nodes = Vec::new();
+    for (node_idx, &pt) in nodes.iter().enumerate() {
+        let node_pt = Point3::new(pt[0] as f64, pt[1] as f64, pt[2] as f64);
+        for face in &source_faces {
+            if distance_point_to_face(node_pt, face) <= tag_tol {
+                input_nodes.push(node_idx as u32);
+                break;
+            }
+        }
+        for face in &sink_faces {
+            if distance_point_to_face(node_pt, face) <= tag_tol {
+                output_nodes.push(node_idx as u32);
+                break;
+            }
+        }
+    }
+
+    // Extract surface triangles for rendering
+    let surface_tris = fem_solver::mesh::tet_boundary_tris(&tets);
+
+    // 6. Smooth the mesh
+    fem_solver::mesh::smooth_tet_mesh(
+        &mut nodes,
+        &tets,
+        &surface_tris,
+        &input_nodes,
+        &output_nodes,
+        4,
+    );
+
+    let tet_sigma = vec![sigma_scaffold; tets.len()];
+
+    Ok(FemMesh {
+        h: h as f32,
+        origin: [origin[0] as f32, origin[1] as f32, origin[2] as f32],
+        dims: [nx, ny, nz],
+        kind: MeshType::Tetrahedral,
+        nodes,
+        elements: Vec::new(),
+        element_sigma: Vec::new(),
+        tets,
+        tet_sigma,
+        boundary_faces: Vec::new(),
+        surface_tris,
+        cell_element: Vec::new(),
+        input_nodes,
+        output_nodes,
+    })
+}
+
+fn keep_tet_components_touching_tags(
+    nodes: &[[f32; 3]],
+    tets: &mut Vec<[u32; 4]>,
+    input_nodes: &[u32],
+    output_nodes: &[u32],
+) {
+    let mut tagged = vec![false; nodes.len()];
+    for &idx in input_nodes {
+        tagged[idx as usize] = true;
+    }
+    for &idx in output_nodes {
+        tagged[idx as usize] = true;
+    }
+
+    let mut node_to_tets: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    for (ti, t) in tets.iter().enumerate() {
+        for &n in t {
+            node_to_tets.entry(n).or_default().push(ti);
+        }
+    }
+    let mut comp = vec![u32::MAX; tets.len()];
+    let mut comp_elec = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..tets.len() {
+        if comp[start] != u32::MAX {
+            continue;
+        }
+        let id = comp_elec.len() as u32;
+        comp_elec.push(false);
+        comp[start] = id;
+        stack.push(start);
+        while let Some(ti) = stack.pop() {
+            for &n in &tets[ti] {
+                if tagged[n as usize] {
+                    comp_elec[id as usize] = true;
+                }
+                if let Some(neigh) = node_to_tets.get(&n) {
+                    for &nt in neigh {
+                        if comp[nt] == u32::MAX {
+                            comp[nt] = id;
+                            stack.push(nt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut idx = 0;
+    tets.retain(|_| {
+        let keep = comp_elec[comp[idx] as usize];
+        idx += 1;
+        keep
+    });
+}
+

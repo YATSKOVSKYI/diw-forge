@@ -846,7 +846,7 @@ pub fn supports(mesh_type: MeshType) -> bool {
 // renderer both understand, switchable with the voxel mesh.
 
 /// The 6 Kuhn tetrahedra of a cube, by corner id `x + 2y + 4z`.
-const KUHN_TETS: [[usize; 4]; 6] = [
+pub const KUHN_TETS: [[usize; 4]; 6] = [
     [0, 1, 3, 7],
     [0, 1, 5, 7],
     [0, 2, 3, 7],
@@ -1065,7 +1065,7 @@ fn corner_pos_for(
 
 /// Clip one tetrahedron at f = 0 and append the solid sub-tets.
 #[allow(clippy::too_many_arguments)]
-fn emit_marching_tet(
+pub fn emit_marching_tet(
     cl: [usize; 4],          // grid-corner linear ids
     cf: [f32; 4],            // field values
     pos_of: &dyn Fn(usize) -> [f32; 3],
@@ -1262,7 +1262,7 @@ fn keep_tet_components_touching_electrodes(
 }
 
 /// Re-index nodes so only those referenced by `tets` remain.
-fn compact_tet_nodes(nodes: Vec<[f32; 3]>, tets: Vec<[u32; 4]>) -> (Vec<[f32; 3]>, Vec<[u32; 4]>) {
+pub fn compact_tet_nodes(nodes: Vec<[f32; 3]>, tets: Vec<[u32; 4]>) -> (Vec<[f32; 3]>, Vec<[u32; 4]>) {
     let mut remap = vec![u32::MAX; nodes.len()];
     let mut out_nodes = Vec::new();
     let mut out_tets = Vec::with_capacity(tets.len());
@@ -1282,7 +1282,7 @@ fn compact_tet_nodes(nodes: Vec<[f32; 3]>, tets: Vec<[u32; 4]>) -> (Vec<[f32; 3]
 }
 
 /// Boundary triangles = tet faces that belong to exactly one tet.
-fn tet_boundary_tris(tets: &[[u32; 4]]) -> Vec<[u32; 3]> {
+pub fn tet_boundary_tris(tets: &[[u32; 4]]) -> Vec<[u32; 3]> {
     use std::collections::HashMap;
     // Map sorted-face → (count, one representative oriented face).
     let mut faces: HashMap<[u32; 3], (u32, [u32; 3])> = HashMap::new();
@@ -1307,7 +1307,7 @@ fn tet_boundary_tris(tets: &[[u32; 4]]) -> Vec<[u32; 3]> {
 
 /// Perform Laplacian smoothing on internal nodes to optimize elements' shapes.
 /// Boundary nodes (on the surface or electrodes) are kept fixed to preserve the geometry.
-fn smooth_tet_mesh(
+pub fn smooth_tet_mesh(
     nodes: &mut [[f32; 3]],
     tets: &[[u32; 4]],
     surface_tris: &[[u32; 3]],

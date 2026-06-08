@@ -261,6 +261,7 @@ export function femRunBrepSimulation(
   sourceFaces: number[],
   sinkFaces: number[],
   sigma: number,
+  meshType: MeshType,
 ): Promise<FemResultSummary> {
   return invoke<FemResultSummary>("fem_run_brep_simulation", {
     path,
@@ -268,6 +269,7 @@ export function femRunBrepSimulation(
     sourceFaces,
     sinkFaces,
     sigma,
+    meshType,
   });
 }
 
