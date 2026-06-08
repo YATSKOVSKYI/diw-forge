@@ -364,12 +364,14 @@ fn tet_mesh_agrees_with_voxel() {
     assert!(tet.summary.resistance.is_finite() && tet.summary.resistance > 0.0);
 
     let ratio = tet.summary.resistance / vox.summary.resistance;
+    println!("TET R = {}, VOX R = {}, RATIO = {}", tet.summary.resistance, vox.summary.resistance, ratio);
     assert!(
         ratio > 0.6 && ratio < 1.6,
         "tet R {} vs voxel R {} (ratio {ratio})",
         tet.summary.resistance,
         vox.summary.resistance
     );
+
     // Conformal surface must exist for rendering.
     assert!(!tet.mesh.surface_tris.is_empty());
     // Fields/sampling for tets must produce finite values.
@@ -541,4 +543,70 @@ fn gpu_solver_matches_cpu() {
         assert!((v_cpu - v_gpu).abs() < 1e-4, "Potential mismatch: CPU={}, GPU={}", v_cpu, v_gpu);
     }
 }
+
+#[test]
+fn test_hex_stiffness_scaling() {
+    use crate::assemble::hex_unit_stiffness;
+    let h = 0.5;
+    let ke = hex_unit_stiffness(h);
+    let left = [0, 3, 4, 7];
+    let mut sum_left = 0.0;
+    for &a in &left {
+        for &b in &left {
+            sum_left += ke[a][b];
+        }
+    }
+    println!("HEX SUM LEFT = {}, EXPECTED = {}", sum_left, h);
+    assert!((sum_left - h).abs() < 1e-9);
+}
+
+#[test]
+fn test_tet_stiffness_scaling() {
+    use crate::assemble::tet_stiffness;
+    // The 6 Kuhn tetrahedra of a cube, by corner id x + 2y + 4z.
+    const KUHN_TETS: [[usize; 4]; 6] = [
+        [0, 1, 3, 7],
+        [0, 1, 5, 7],
+        [0, 2, 3, 7],
+        [0, 2, 6, 7],
+        [0, 4, 5, 7],
+        [0, 4, 6, 7],
+    ];
+    let h = 0.5f64;
+    let mut corners = [[0.0f64; 3]; 8];
+    for id in 0..8 {
+        let off = crate::mesh::HEX_NODE_OFFSETS[id];
+        corners[id] = [off[0] as f64 * h, off[1] as f64 * h, off[2] as f64 * h];
+    }
+
+    
+    let left = [0, 3, 4, 7];
+    let mut k_cube = [[0.0f64; 8]; 8];
+    for tet in &KUHN_TETS {
+        let p = [
+            corners[tet[0]],
+            corners[tet[1]],
+            corners[tet[2]],
+            corners[tet[3]],
+        ];
+        let k_tet = tet_stiffness(p);
+        for a in 0..4 {
+            for b in 0..4 {
+                k_cube[tet[a]][tet[b]] += k_tet[a][b];
+            }
+        }
+    }
+    
+    let mut sum_left = 0.0;
+    for &a in &left {
+        for &b in &left {
+            sum_left += k_cube[a][b];
+        }
+    }
+    
+    println!("TET SUM LEFT = {}, EXPECTED = {}", sum_left, h);
+    assert!((sum_left - h).abs() < 1e-9);
+}
+
+
 
