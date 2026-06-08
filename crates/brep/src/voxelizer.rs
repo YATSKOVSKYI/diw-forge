@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use slotmap::Key;
 use cadcore::{
     math::{Point3, Vec3, UnitVec3, Frame3},
     geom::{Plane3, CylSurf, SphereSurf, TorusSurf},
@@ -6,6 +7,10 @@ use cadcore::{
 };
 use fem_solver::types::{CurrentAxis, MeshType};
 use fem_solver::FemMesh;
+
+fn normalize_or_zero(v: Vec3) -> Vec3 {
+    v.try_normalize().unwrap_or(Vec3::ZERO)
+}
 
 /// Project 3D points to 2D by dropping the coordinate corresponding to the largest plane normal component.
 fn project_to_2d(pts: &[Point3], plane_normal: Vec3) -> (Vec<[f64; 2]>, usize) {
@@ -77,7 +82,7 @@ fn is_point_on_face(q: Point3, face: &Face) -> bool {
         }
         FaceExtent::Polygon { points } => {
             if let FaceGeom::Plane(plane) = &face.geom {
-                let (poly_2d, drop_idx) = project_to_2d(points, *plane.frame.z.as_vec());
+                let (poly_2d, drop_idx) = project_to_2d(points, plane.frame.z.as_vec());
                 let q_2d = match drop_idx {
                     0 => [q.y, q.z],
                     1 => [q.x, q.z],
@@ -97,7 +102,7 @@ fn is_point_on_face(q: Point3, face: &Face) -> bool {
                 let proj = cyl.frame.z.dot_vec(q - cyl.frame.origin);
                 if proj >= -1.0e-4 && proj <= *length + 1.0e-4 {
                     let rad_vec = (q - cyl.frame.origin) - cyl.frame.z.as_vec() * proj;
-                    let right = UnitVec3::try_from_vec(cyl.frame.z.as_vec().cross(*arc_ref_dir.as_vec())).unwrap_or(cyl.frame.y);
+                    let right = UnitVec3::try_from_vec(cyl.frame.z.as_vec().cross(arc_ref_dir.as_vec())).unwrap_or(cyl.frame.y);
                     let x_proj = arc_ref_dir.dot_vec(rad_vec);
                     let y_proj = right.dot_vec(rad_vec);
                     let angle = y_proj.atan2(x_proj);
@@ -110,7 +115,7 @@ fn is_point_on_face(q: Point3, face: &Face) -> bool {
                 let proj = cyl.frame.z.dot_vec(q - cyl.frame.origin);
                 if proj >= -1.0e-4 && proj <= *length + 1.0e-4 {
                     let rad_vec = (q - cyl.frame.origin) - cyl.frame.z.as_vec() * proj;
-                    let right = UnitVec3::try_from_vec(cyl.frame.z.as_vec().cross(*arc_ref_dir.as_vec())).unwrap_or(cyl.frame.y);
+                    let right = UnitVec3::try_from_vec(cyl.frame.z.as_vec().cross(arc_ref_dir.as_vec())).unwrap_or(cyl.frame.y);
                     let x_proj = arc_ref_dir.dot_vec(rad_vec);
                     let y_proj = right.dot_vec(rad_vec);
                     let angle = y_proj.atan2(x_proj);
@@ -175,9 +180,9 @@ fn intersect_z_with_face(x: f64, y: f64, face: &Face, intersections: &mut Vec<f6
             let a_vec = Vec3::new(-axis.x * axis.z, -axis.y * axis.z, 1.0 - axis.z * axis.z);
             let b_vec = w - axis * w.dot(axis);
 
-            let a = a_vec.length_squared();
+            let a = a_vec.length_sq();
             let b = 2.0 * a_vec.dot(b_vec);
-            let c = b_vec.length_squared() - cyl.radius * cyl.radius;
+            let c = b_vec.length_sq() - cyl.radius * cyl.radius;
 
             if a.abs() > 1.0e-9 {
                 let disc = b * b - 4.0 * a * c;
@@ -234,13 +239,13 @@ fn distance_point_to_face(p: Point3, face: &Face) -> f64 {
         }
         FaceGeom::Cylinder(cyl) => {
             let axis = cyl.frame.z.as_vec();
-            let proj = axis.dot_vec(p - cyl.frame.origin);
+            let proj = axis.dot(p - cyl.frame.origin);
             let radial_pt = cyl.frame.origin + axis * proj;
             let radial_vec = p - radial_pt;
             let radial_dist = radial_vec.length();
             let dist_to_cyl = (radial_dist - cyl.radius).abs();
             // Project point onto cylinder carrier surface
-            let q = radial_pt + radial_vec.normalize_or_zero() * cyl.radius;
+            let q = radial_pt + normalize_or_zero(radial_vec) * cyl.radius;
             if is_point_on_face(q, face) {
                 dist_to_cyl
             } else {
@@ -251,7 +256,7 @@ fn distance_point_to_face(p: Point3, face: &Face) -> f64 {
             let radial_vec = p - sphere.centre;
             let radial_dist = radial_vec.length();
             let dist_to_sphere = (radial_dist - sphere.radius).abs();
-            let q = sphere.centre + radial_vec.normalize_or_zero() * sphere.radius;
+            let q = sphere.centre + normalize_or_zero(radial_vec) * sphere.radius;
             if is_point_on_face(q, face) {
                 dist_to_sphere
             } else {
@@ -427,7 +432,7 @@ pub fn build_voxel_mesh_from_brep(
     let mut sink_faces = Vec::new();
 
     for (fid, face) in &brep.faces {
-        let raw_id = fid.hash() as u32;
+        let raw_id = fid.data().as_ffi() as u32;
         if source_set.contains(&raw_id) {
             source_faces.push(face);
         }
