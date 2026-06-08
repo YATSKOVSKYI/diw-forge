@@ -124,6 +124,7 @@ pub fn tessellate_brep(brep: &BRep) -> Vec<FaceMesh> {
                         if let Some((start, end)) = get_torus_fillet_angles(brep, face, torus) {
                             tessellate_torus(torus, start, end, normal_scale, &mut positions, &mut normals, &mut indices);
                         } else {
+                            println!("Warning: Torus face #{:?} fallback to full torus (origin={:?})", fid, torus.frame.origin);
                             tessellate_torus(torus, 0.0, std::f32::consts::TAU as f64, normal_scale, &mut positions, &mut normals, &mut indices);
                         }
                     }
@@ -186,8 +187,16 @@ fn get_torus_fillet_angles(brep: &BRep, face: &Face, torus: &TorusSurf) -> Optio
                 if let Some(ce) = brep.coedges.get(ce_id) {
                     if let Some(edge) = brep.edges.get(ce.edge) {
                         if let EdgeGeom::Circle(circ) = &edge.geom {
-                            let dist = torus.frame.z.dot_vec(circ.frame.origin - torus.frame.origin).abs();
-                            if dist < 1.0e-2 {
+                            let proj = torus.frame.z.dot_vec(circ.frame.origin - torus.frame.origin);
+                            let radial_vec = circ.frame.origin - torus.frame.origin - torus.frame.z.as_vec() * proj;
+                            let dist_to_axis = radial_vec.length();
+                            let z_dist = proj.abs();
+
+                            let radius_ok = (circ.radius - torus.minor_radius).abs() < 1.0e-2;
+                            let dist_to_axis_ok = (dist_to_axis - torus.major_radius).abs() < 1.0e-2;
+                            let z_dist_ok = z_dist < 1.0e-2;
+
+                            if radius_ok && dist_to_axis_ok && z_dist_ok {
                                 centers.push(circ.frame.origin);
                             }
                         }
