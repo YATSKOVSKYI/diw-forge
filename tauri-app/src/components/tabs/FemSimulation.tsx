@@ -930,6 +930,25 @@ export function FemSimulation() {
             step={100}
             onChange={(v) => patch({ solver: { ...input.solver, max_iterations: Math.round(v) } })}
           />
+          <Slider
+            label="CPU thread limit"
+            value={input.solver.max_threads ?? (window.navigator.hardwareConcurrency || 4)}
+            min={1}
+            max={window.navigator.hardwareConcurrency || 16}
+            step={1}
+            digits={0}
+            onChange={(v) => patch({ solver: { ...input.solver, max_threads: v } })}
+          />
+          <Slider
+            label="CPU RAM limit"
+            value={input.solver.max_ram_mb ?? 16384}
+            min={1024}
+            max={65536}
+            step={1024}
+            digits={0}
+            unit="MB"
+            onChange={(v) => patch({ solver: { ...input.solver, max_ram_mb: v } })}
+          />
 
           {/* Controls */}
           <div className="grid grid-cols-2 gap-2 pt-1">
