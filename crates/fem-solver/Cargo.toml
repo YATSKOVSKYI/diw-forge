@@ -22,3 +22,7 @@ default = []
 # present at runtime it transparently falls back to the CPU solver.  The CPU
 # path is always built so the application runs without a GPU.
 cuda = []
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+

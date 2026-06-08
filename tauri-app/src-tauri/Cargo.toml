@@ -30,7 +30,7 @@ mesh-gen     = { path = "../../crates/mesh-gen" }
 mesh-export  = { path = "../../crates/mesh-export" }
 brep         = { path = "../../crates/brep" }
 scaffold-gen = { path = "../../crates/scaffold-gen" }
-fem-solver   = { path = "../../crates/fem-solver" }
+fem-solver   = { path = "../../crates/fem-solver", features = ["cuda"] }
 
 # ── Misc ────────────────────────────────────────────────────────────────────
 log = "0.4"

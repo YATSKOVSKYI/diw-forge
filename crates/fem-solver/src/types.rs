@@ -305,6 +305,10 @@ pub struct ConvergenceInfo {
     pub residual: f64,
     pub converged: bool,
     pub solve_ms: f64,
+    #[serde(default)]
+    pub memory_ram_mb: Option<f32>,
+    #[serde(default)]
+    pub memory_vram_mb: Option<f32>,
 }
 
 /// Mesh size summary (also returned standalone by `fem_generate_mesh`).
@@ -318,6 +322,12 @@ pub struct MeshInfo {
     pub grid_dims: [u32; 3],
     /// Lower corner of the voxel grid, mm.
     pub origin: [f32; 3],
+    /// Minimum element quality (0.0 to 1.0).
+    #[serde(default)]
+    pub quality_min: Option<f32>,
+    /// Average element quality (0.0 to 1.0).
+    #[serde(default)]
+    pub quality_avg: Option<f32>,
 }
 
 /// The scalar engineering outputs shown in the results panel.

@@ -1897,6 +1897,7 @@ dependencies = [
 name = "fem-solver"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "gcode-parser",
  "serde",
 ]

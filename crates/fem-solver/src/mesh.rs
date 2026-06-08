@@ -115,7 +115,34 @@ impl FemMesh {
         }
     }
 
+    pub fn compute_tet_qualities(&self) -> (f32, f32) {
+        if self.tets.is_empty() {
+            return (1.0, 1.0);
+        }
+        let mut min_q = 1.0f32;
+        let mut sum_q = 0.0f64;
+        for tet in &self.tets {
+            let a = self.nodes[tet[0] as usize];
+            let b = self.nodes[tet[1] as usize];
+            let c = self.nodes[tet[2] as usize];
+            let d = self.nodes[tet[3] as usize];
+            let q = tet_shape_factor(a, b, c, d);
+            if q < min_q {
+                min_q = q;
+            }
+            sum_q += q as f64;
+        }
+        (min_q, (sum_q / self.tets.len() as f64) as f32)
+    }
+
     pub fn info(&self) -> MeshInfo {
+        let (q_min, q_avg) = if self.kind == MeshType::Tetrahedral {
+            let (mn, av) = self.compute_tet_qualities();
+            (Some(mn), Some(av))
+        } else {
+            (Some(1.0), Some(1.0))
+        };
+
         MeshInfo {
             node_count: self.node_count() as u32,
             element_count: self.element_count() as u32,
@@ -123,8 +150,56 @@ impl FemMesh {
             element_size: self.h,
             grid_dims: [self.dims[0] as u32, self.dims[1] as u32, self.dims[2] as u32],
             origin: self.origin,
+            quality_min: q_min,
+            quality_avg: q_avg,
         }
     }
+}
+
+/// Calculate the normalized shape factor (volume-to-edge ratio) of a tetrahedron.
+/// Scales from 0.0 (degenerate, flat) to 1.0 (equilateral).
+pub(crate) fn tet_shape_factor(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> f32 {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let ad = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+
+    // Cross product ab x ac
+    let cross = [
+        ab[1] * ac[2] - ab[2] * ac[1],
+        ab[2] * ac[0] - ab[0] * ac[2],
+        ab[0] * ac[1] - ab[1] * ac[0],
+    ];
+
+    // Dot product with ad (which is 6 * Volume)
+    let six_vol = (cross[0] * ad[0] + cross[1] * ad[1] + cross[2] * ad[2]).abs();
+
+    // Calculate squared edge lengths
+    let l1_sq = ab[0]*ab[0] + ab[1]*ab[1] + ab[2]*ab[2];
+    let l2_sq = ac[0]*ac[0] + ac[1]*ac[1] + ac[2]*ac[2];
+    let l3_sq = ad[0]*ad[0] + ad[1]*ad[1] + ad[2]*ad[2];
+
+    let bc = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
+    let l4_sq = bc[0]*bc[0] + bc[1]*bc[1] + bc[2]*bc[2];
+
+    let bd = [d[0] - b[0], d[1] - b[1], d[2] - b[2]];
+    let l5_sq = bd[0]*bd[0] + bd[1]*bd[1] + bd[2]*bd[2];
+
+    let cd = [d[0] - c[0], d[1] - c[1], d[2] - c[2]];
+    let l6_sq = cd[0]*cd[0] + cd[1]*cd[1] + cd[2]*cd[2];
+
+    let sum_sq = l1_sq + l2_sq + l3_sq + l4_sq + l5_sq + l6_sq;
+    if sum_sq < 1e-12 {
+        return 0.0;
+    }
+
+    // (sum_sq / 6.0)^1.5
+    let mean_sq = sum_sq / 6.0;
+    let denom = mean_sq.powf(1.5);
+
+    // 6 * sqrt(2) * V = sqrt(2) * (6 * V)
+    let numer = 1.41421356 * six_vol;
+
+    (numer / denom).min(1.0).max(0.0)
 }
 
 /// Centreline bounding box of the extrusion segments, expanded by `r`, so the
@@ -909,13 +984,16 @@ pub fn build_tet_mesh(
     }
 
     // Compact nodes (drop any now-unreferenced ones) so the system is dense.
-    let (nodes, tets) = compact_tet_nodes(nodes, tets);
+    let (mut nodes, tets) = compact_tet_nodes(nodes, tets);
 
     report("Extracting surface", 0.92);
     let surface_tris = tet_boundary_tris(&tets);
 
     let tet_sigma = vec![sigma_scaffold; tets.len()];
     let (input_nodes, output_nodes) = electrode_nodes(&nodes, current_axis, band, source_at_max);
+
+    // Perform Laplacian smoothing to optimize internal element shapes
+    smooth_tet_mesh(&mut nodes, &tets, &surface_tris, &input_nodes, &output_nodes, 4);
 
     Ok(FemMesh {
         kind: MeshType::Tetrahedral,
@@ -962,7 +1040,7 @@ fn emit_marching_tet(
     tets: &mut Vec<[u32; 4]>,
 ) {
     // Intern a grid-corner node.
-    let mut corner = |a: usize, nodes: &mut Vec<[f32; 3]>, map: &mut std::collections::HashMap<usize, u32>| -> u32 {
+    let corner = |a: usize, nodes: &mut Vec<[f32; 3]>, map: &mut std::collections::HashMap<usize, u32>| -> u32 {
         *map.entry(cl[a]).or_insert_with(|| {
             nodes.push(pos_of(cl[a]));
             (nodes.len() - 1) as u32
@@ -971,21 +1049,40 @@ fn emit_marching_tet(
     // Intern an edge-crossing node between inside `a` and outside `b`.
     let edge = |a: usize, b: usize,
                 nodes: &mut Vec<[f32; 3]>,
-                emap: &mut std::collections::HashMap<(usize, usize), u32>|
+                emap: &mut std::collections::HashMap<(usize, usize), u32>,
+                corner_node: &mut std::collections::HashMap<usize, u32>|
      -> u32 {
-        let key = (cl[a].min(cl[b]), cl[a].max(cl[b]));
-        *emap.entry(key).or_insert_with(|| {
-            let (fa, fb) = (cf[a] as f64, cf[b] as f64);
-            let t = (fa / (fa - fb)).clamp(0.0, 1.0) as f32;
-            let pa = pos_of(cl[a]);
-            let pb = pos_of(cl[b]);
-            nodes.push([
-                pa[0] + (pb[0] - pa[0]) * t,
-                pa[1] + (pb[1] - pa[1]) * t,
-                pa[2] + (pb[2] - pa[2]) * t,
-            ]);
-            (nodes.len() - 1) as u32
-        })
+        let (fa, fb) = (cf[a] as f64, cf[b] as f64);
+        let t = (fa / (fa - fb)).clamp(0.0, 1.0) as f32;
+
+        // Snapping threshold: if the crossing point is very close to a grid node,
+        // snap to that node's index directly to merge the elements and collapse the sliver.
+        const SNAP_THRESHOLD: f32 = 0.12;
+        if t < SNAP_THRESHOLD {
+            // Snap to inside corner node a
+            *corner_node.entry(cl[a]).or_insert_with(|| {
+                nodes.push(pos_of(cl[a]));
+                (nodes.len() - 1) as u32
+            })
+        } else if t > 1.0 - SNAP_THRESHOLD {
+            // Snap to outside corner node b
+            *corner_node.entry(cl[b]).or_insert_with(|| {
+                nodes.push(pos_of(cl[b]));
+                (nodes.len() - 1) as u32
+            })
+        } else {
+            let key = (cl[a].min(cl[b]), cl[a].max(cl[b]));
+            *emap.entry(key).or_insert_with(|| {
+                let pa = pos_of(cl[a]);
+                let pb = pos_of(cl[b]);
+                nodes.push([
+                    pa[0] + (pb[0] - pa[0]) * t,
+                    pa[1] + (pb[1] - pa[1]) * t,
+                    pa[2] + (pb[2] - pa[2]) * t,
+                ]);
+                (nodes.len() - 1) as u32
+            })
+        }
     };
 
     let mut inside = [0usize; 4];
@@ -1013,9 +1110,9 @@ fn emit_marching_tet(
         1 => {
             let a = inside[0];
             let na = corner(a, nodes, corner_node);
-            let e0 = edge(a, out[0], nodes, edge_node);
-            let e1 = edge(a, out[1], nodes, edge_node);
-            let e2 = edge(a, out[2], nodes, edge_node);
+            let e0 = edge(a, out[0], nodes, edge_node, corner_node);
+            let e1 = edge(a, out[1], nodes, edge_node, corner_node);
+            let e2 = edge(a, out[2], nodes, edge_node, corner_node);
             push_tet(tets, [na, e0, e1, e2]);
         }
         3 => {
@@ -1028,9 +1125,9 @@ fn emit_marching_tet(
             let pa = corner(a, nodes, corner_node);
             let pb = corner(b, nodes, corner_node);
             let pc = corner(c, nodes, corner_node);
-            let qa = edge(a, d, nodes, edge_node);
-            let qb = edge(b, d, nodes, edge_node);
-            let qc = edge(c, d, nodes, edge_node);
+            let qa = edge(a, d, nodes, edge_node, corner_node);
+            let qb = edge(b, d, nodes, edge_node, corner_node);
+            let qc = edge(c, d, nodes, edge_node, corner_node);
             // Prism (pa,pb,pc)/(qa,qb,qc) → 3 tets.
             push_tet(tets, [pa, pb, pc, qc]);
             push_tet(tets, [pa, pb, qc, qb]);
@@ -1046,10 +1143,10 @@ fn emit_marching_tet(
             let (c, d) = (out[0], out[1]);
             let pa = corner(a, nodes, corner_node);
             let pb = corner(b, nodes, corner_node);
-            let ac = edge(a, c, nodes, edge_node);
-            let ad = edge(a, d, nodes, edge_node);
-            let bc = edge(b, c, nodes, edge_node);
-            let bd = edge(b, d, nodes, edge_node);
+            let ac = edge(a, c, nodes, edge_node, corner_node);
+            let ad = edge(a, d, nodes, edge_node, corner_node);
+            let bc = edge(b, c, nodes, edge_node, corner_node);
+            let bd = edge(b, d, nodes, edge_node, corner_node);
             // Prism (pa,ac,ad)/(pb,bc,bd) → 3 tets.
             push_tet(tets, [pa, ac, ad, bd]);
             push_tet(tets, [pa, ac, bd, bc]);
@@ -1172,3 +1269,81 @@ fn tet_boundary_tris(tets: &[[u32; 4]]) -> Vec<[u32; 3]> {
         .map(|(_, tri)| tri)
         .collect()
 }
+
+/// Perform Laplacian smoothing on internal nodes to optimize elements' shapes.
+/// Boundary nodes (on the surface or electrodes) are kept fixed to preserve the geometry.
+fn smooth_tet_mesh(
+    nodes: &mut [[f32; 3]],
+    tets: &[[u32; 4]],
+    surface_tris: &[[u32; 3]],
+    input_nodes: &[u32],
+    output_nodes: &[u32],
+    iterations: usize,
+) {
+    let n_nodes = nodes.len();
+    if n_nodes == 0 {
+        return;
+    }
+
+    // Mark boundary nodes (they must remain fixed)
+    let mut is_boundary = vec![false; n_nodes];
+    for tri in surface_tris {
+        for &v in tri {
+            is_boundary[v as usize] = true;
+        }
+    }
+    for &v in input_nodes {
+        is_boundary[v as usize] = true;
+    }
+    for &v in output_nodes {
+        is_boundary[v as usize] = true;
+    }
+
+    // Build adjacency lists mapping each node to its neighbors via tet edges.
+    let mut neighbors = vec![std::collections::HashSet::new(); n_nodes];
+    const EDGES: [(usize, usize); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+    for tet in tets {
+        for &(u, v) in &EDGES {
+            let n_u = tet[u];
+            let n_v = tet[v];
+            neighbors[n_u as usize].insert(n_v);
+            neighbors[n_v as usize].insert(n_u);
+        }
+    }
+
+    // Laplacian relaxation iterations
+    let mut next_nodes = vec![[0.0f32; 3]; n_nodes];
+    for _ in 0..iterations {
+        for i in 0..n_nodes {
+            if is_boundary[i] {
+                next_nodes[i] = nodes[i];
+                continue;
+            }
+            let n_neigh = neighbors[i].len();
+            if n_neigh == 0 {
+                next_nodes[i] = nodes[i];
+                continue;
+            }
+            let mut sum = [0.0f32; 3];
+            for &nb in &neighbors[i] {
+                let p = nodes[nb as usize];
+                sum[0] += p[0];
+                sum[1] += p[1];
+                sum[2] += p[2];
+            }
+            let avg = [
+                sum[0] / n_neigh as f32,
+                sum[1] / n_neigh as f32,
+                sum[2] / n_neigh as f32,
+            ];
+            // Relaxation factor of 0.5 (blend original position and neighborhood average)
+            next_nodes[i][0] = 0.5 * nodes[i][0] + 0.5 * avg[0];
+            next_nodes[i][1] = 0.5 * nodes[i][1] + 0.5 * avg[1];
+            next_nodes[i][2] = 0.5 * nodes[i][2] + 0.5 * avg[2];
+        }
+        for i in 0..n_nodes {
+            nodes[i] = next_nodes[i];
+        }
+    }
+}
+

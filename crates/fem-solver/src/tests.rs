@@ -485,3 +485,60 @@ fn voxel_mesh_from_segments_runs() {
     assert_eq!(viz.node_positions.len(), sim.mesh.node_count() * 3);
     assert_eq!(viz.potential.len(), sim.mesh.node_count());
 }
+
+#[test]
+fn tet_mesh_quality_metrics() {
+    use crate::mesh::tet_shape_factor;
+
+    let a = [0.0, 0.0, 0.0];
+    let b = [1.0, 0.0, 0.0];
+    let c = [0.5, 3.0f32.sqrt() / 2.0, 0.0];
+    let d = [0.5, 1.0 / (2.0 * 3.0f32.sqrt()), (2.0f32 / 3.0).sqrt()];
+
+    let q_regular = tet_shape_factor(a, b, c, d);
+    assert!((q_regular - 1.0).abs() < 1e-4, "regular tet should have quality 1.0, got {q_regular}");
+
+    // Flat degenerate tetrahedron (all points in a plane)
+    let d_flat = [0.5, 0.25, 0.0];
+    let q_flat = tet_shape_factor(a, b, c, d_flat);
+    assert!((q_flat - 0.0).abs() < 1e-6, "flat tet should have quality 0.0, got {q_flat}");
+
+    // Slightly distorted tetrahedron
+    let d_distorted = [0.5, 0.25, 0.1];
+    let q_distorted = tet_shape_factor(a, b, c, d_distorted);
+    assert!(q_distorted > 0.0 && q_distorted < 0.9, "distorted tet should have intermediate quality, got {q_distorted}");
+}
+
+#[test]
+#[cfg(feature = "cuda")]
+fn gpu_solver_matches_cpu() {
+    let (lx, ly, lz) = (4.0f32, 2.0f32, 2.0f32);
+    let h = 0.5;
+    let sigma = 2.0;
+    let dv = 1.0;
+
+    let mut input = block_input(sigma, dv, h);
+    
+    // 1. Solve on CPU
+    input.solver.prefer_gpu = false;
+    let mesh_cpu = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
+    let sim_cpu = solve_on_mesh(1, mesh_cpu, &input);
+    
+    // 2. Solve on GPU
+    input.solver.prefer_gpu = true;
+    let mesh_gpu = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
+    let sim_gpu = solve_on_mesh(2, mesh_gpu, &input);
+    
+    // Ensure GPU was actually used and didn't fall back
+    println!("GPU solver name reported: {}", sim_gpu.summary.convergence.solver);
+    assert_eq!(sim_gpu.summary.convergence.solver, "GPU PCG (V100)");
+
+    // Ensure solutions are identical
+    let diff = (sim_cpu.summary.resistance - sim_gpu.summary.resistance).abs() / sim_cpu.summary.resistance;
+    assert!(diff < 1e-5, "Resistance mismatch: CPU={}, GPU={}, diff={}", sim_cpu.summary.resistance, sim_gpu.summary.resistance, diff);
+    
+    for (v_cpu, v_gpu) in sim_cpu.potential.iter().zip(&sim_gpu.potential) {
+        assert!((v_cpu - v_gpu).abs() < 1e-4, "Potential mismatch: CPU={}, GPU={}", v_cpu, v_gpu);
+    }
+}
+
