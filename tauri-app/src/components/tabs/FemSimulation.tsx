@@ -162,6 +162,7 @@ export function FemSimulation() {
   const setFemSettings = useApp((s) => s.setFemSettings);
   const setFemLegend = useApp((s) => s.setFemLegend);
   const setFemProgress = useApp((s) => s.setFemProgress);
+  const femProgress = useApp((s) => s.femProgress);
 
   const [input, setInput] = useState<SimulationInput>(() => {
     const base = defaultSimulationInput(scaffold.filament_diameter);
@@ -184,6 +185,13 @@ export function FemSimulation() {
   const [result, setResult] = useState<FemResultSummary | null>(null);
   const [busy, setBusy] = useState<null | "mesh" | "solve">(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Reset local busy state if progress overlay is dismissed or stopped
+  useEffect(() => {
+    if (!femProgress.active && busy !== null) {
+      setBusy(null);
+    }
+  }, [femProgress.active, busy]);
 
   // ── Visualization state ──────────────────────────────────────────────────
   const [viz, setViz] = useState<VisualizationPayload | null>(null);
@@ -507,13 +515,17 @@ export function FemSimulation() {
     setFemProgress({ active: true, stage: "Meshing scaffold", fraction: 0 });
     try {
       const geo = await femGenerateMesh(parsed, input, geometry);
+      if (useApp.getState().femCancelTriggered) return;
       setMesh(geo.info);
       setMeshGeom(geo);
     } catch (e) {
+      if (useApp.getState().femCancelTriggered) return;
       setError(String(e));
     } finally {
-      setBusy(null);
-      setFemProgress({ active: false });
+      if (!useApp.getState().femCancelTriggered) {
+        setBusy(null);
+        setFemProgress({ active: false });
+      }
     }
   }
 
@@ -524,6 +536,7 @@ export function FemSimulation() {
     setFemProgress({ active: true, stage: "Starting…", fraction: 0 });
     try {
       const res = await femRunSimulation(parsed, input, geometry);
+      if (useApp.getState().femCancelTriggered) return;
       setResult(res);
       setMesh(res.mesh);
       // Pull the visualization payload (surface + glyphs) for the 3D overlay.
@@ -559,10 +572,13 @@ export function FemSimulation() {
         /* non-fatal: results still usable this session */
       }
     } catch (e) {
+      if (useApp.getState().femCancelTriggered) return;
       setError(String(e));
     } finally {
-      setBusy(null);
-      setFemProgress({ active: false });
+      if (!useApp.getState().femCancelTriggered) {
+        setBusy(null);
+        setFemProgress({ active: false });
+      }
     }
   }
 

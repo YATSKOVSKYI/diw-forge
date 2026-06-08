@@ -87,6 +87,7 @@ export function Viewport() {
   const theme      = useApp((s) => s.theme);
   const fileName   = useApp((s) => s.fileName);
   const setStats   = useApp((s) => s.setRenderStats);
+  const femProgressActive = useApp((s) => s.femProgress.active);
 
   const sim    = useApp((s) => s.sim);
   const setSim = useApp((s) => s.setSim);
@@ -182,6 +183,11 @@ export function Viewport() {
     };
     localScene.current.setScaffold(modifiedScaffold);
   }, [scaffold, tab]);
+
+  // ── Pause Cycle during FEM Simulation ───────────────────────────────────
+  useEffect(() => {
+    localScene.current?.setFemProgressActive(femProgressActive);
+  }, [femProgressActive]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
   const trimActive      = tab === "fem" && scaffold.trim_enabled && scaffold.trim_applied;

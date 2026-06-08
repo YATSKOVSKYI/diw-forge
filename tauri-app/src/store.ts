@@ -144,6 +144,8 @@ interface AppState {
   setFemSettings:     (settings: { input: unknown; vizOpts: unknown; display: unknown; cut: unknown }) => void;
   femLegend:          FemLegendEntry[] | null;
   setFemLegend:       (entries: FemLegendEntry[] | null) => void;
+  femCancelTriggered: boolean;
+  triggerFemCancel:   () => void;
   femProgress:        { active: boolean; stage: string; fraction: number };
   setFemProgress:     (p: Partial<{ active: boolean; stage: string; fraction: number }>) => void;
   loadProject:        (p: ProjectFileV1) => void;
@@ -567,8 +569,16 @@ export const useApp = create<AppState>((set, get) => ({
   setFemLegend: (entries) => set({ femLegend: entries }),
 
   // FEM mesh/solve progress (transient).
+  femCancelTriggered: false,
+  triggerFemCancel: () => set((s) => ({
+    femCancelTriggered: true,
+    femProgress: { ...s.femProgress, active: false }
+  })),
   femProgress: { active: false, stage: "", fraction: 0 },
-  setFemProgress: (p) => set((s) => ({ femProgress: { ...s.femProgress, ...p } })),
+  setFemProgress: (p) => set((s) => ({
+    femProgress: { ...s.femProgress, ...p },
+    ...(p.active === true ? { femCancelTriggered: false } : {})
+  })),
 
   loadProject: (p) => set((s) => {
     const settings = p.settings;

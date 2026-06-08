@@ -120,6 +120,7 @@ export class ThreeScene {
   private resizeObs?: ResizeObserver;
   private rafId?: number;
   private running = true;
+  private femProgressActive = false;
   private loopFn?: (now: number) => void;
   private simProgressUniform = { value: 999999.0 };
   private preSimModelMatrix: THREE.Matrix4 | null = null;
@@ -389,19 +390,26 @@ export class ThreeScene {
 
   setTab(tab: string) {
     this.currentTab = tab;
+    this.updateRunningState();
 
-    // Pause rendering loop if in figures tab to save resources, resume otherwise
-    const shouldRun = tab !== "figures";
+    if (this.currentScaffold) {
+      this.setScaffold(this.currentScaffold);
+    }
+  }
+
+  setFemProgressActive(active: boolean) {
+    this.femProgressActive = active;
+    this.updateRunningState();
+  }
+
+  private updateRunningState() {
+    const shouldRun = this.currentTab !== "figures" && !this.femProgressActive;
     if (shouldRun !== this.running) {
       this.running = shouldRun;
       if (shouldRun && this.loopFn) {
         this.statsLastTime = performance.now();
         this.rafId = requestAnimationFrame(this.loopFn);
       }
-    }
-
-    if (this.currentScaffold) {
-      this.setScaffold(this.currentScaffold);
     }
   }
 
