@@ -742,9 +742,11 @@ name = "brep"
 version = "0.1.0"
 dependencies = [
  "cadcore",
+ "fem-solver",
  "gcode-parser",
  "scaffold-gen",
  "serde",
+ "slotmap",
 ]
 
 [[package]]

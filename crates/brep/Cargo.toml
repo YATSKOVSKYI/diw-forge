@@ -7,6 +7,8 @@ edition = "2021"
 gcode-parser = { path = "../gcode-parser" }
 cadcore      = "0.1.22"
 serde        = { version = "1", features = ["derive"] }
+slotmap      = "1"
+fem-solver   = { path = "../fem-solver" }
 
 [dev-dependencies]
 scaffold-gen = { path = "../scaffold-gen" }
