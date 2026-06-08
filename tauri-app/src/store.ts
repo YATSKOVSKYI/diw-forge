@@ -14,6 +14,7 @@ import {
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
 } from "@/lib/types";
+import type { FaceMesh } from "@/lib/fem";
 
 // ── Structure / project helpers ──────────────────────────────────────────────
 
@@ -148,6 +149,21 @@ interface AppState {
   triggerFemCancel:   () => void;
   femProgress:        { active: boolean; stage: string; fraction: number };
   setFemProgress:     (p: Partial<{ active: boolean; stage: string; fraction: number }>) => void;
+
+  femMode: 'scaffold' | 'brep';
+  femStepPath: string | null;
+  femStepFaces: FaceMesh[];
+  femSourceFaces: number[];
+  femSinkFaces: number[];
+  femTargetElementSize: number;
+  femSigma: number;
+  setFemMode: (mode: 'scaffold' | 'brep') => void;
+  setFemStepPath: (path: string | null) => void;
+  setFemStepFaces: (faces: FaceMesh[]) => void;
+  setFemSourceFaces: (faces: number[]) => void;
+  setFemSinkFaces: (faces: number[]) => void;
+  setFemTargetElementSize: (size: number) => void;
+  setFemSigma: (sigma: number) => void;
   loadProject:        (p: ProjectFileV1) => void;
   getProject:         () => ProjectFileV1;
 
@@ -579,6 +595,21 @@ export const useApp = create<AppState>((set, get) => ({
     femProgress: { ...s.femProgress, ...p },
     ...(p.active === true ? { femCancelTriggered: false } : {})
   })),
+
+  femMode: 'scaffold',
+  femStepPath: null,
+  femStepFaces: [],
+  femSourceFaces: [],
+  femSinkFaces: [],
+  femTargetElementSize: 0.2,
+  femSigma: 1.0,
+  setFemMode: (mode) => set({ femMode: mode }),
+  setFemStepPath: (path) => set({ femStepPath: path }),
+  setFemStepFaces: (faces) => set({ femStepFaces: faces }),
+  setFemSourceFaces: (faces) => set({ femSourceFaces: faces }),
+  setFemSinkFaces: (faces) => set({ femSinkFaces: faces }),
+  setFemTargetElementSize: (size) => set({ femTargetElementSize: size }),
+  setFemSigma: (sigma) => set({ femSigma: sigma }),
 
   loadProject: (p) => set((s) => {
     const settings = p.settings;
