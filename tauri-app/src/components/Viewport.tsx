@@ -92,6 +92,22 @@ export function Viewport() {
   const sim    = useApp((s) => s.sim);
   const setSim = useApp((s) => s.setSim);
 
+  // CAD B-Rep state
+  const femMode = useApp((s) => s.femMode);
+  const femStepFaces = useApp((s) => s.femStepFaces);
+  const femSourceFaces = useApp((s) => s.femSourceFaces);
+  const femSinkFaces = useApp((s) => s.femSinkFaces);
+  const setFemSourceFaces = useApp((s) => s.setFemSourceFaces);
+  const setFemSinkFaces = useApp((s) => s.setFemSinkFaces);
+
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    faceId: number;
+    solidId: number;
+  } | null>(null);
+  const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
+
   const simFloatRef   = useRef(0);
   const simTotalRef   = useRef(0);
   const simPlayingRef = useRef(false);
@@ -188,6 +204,19 @@ export function Viewport() {
   useEffect(() => {
     localScene.current?.setFemProgressActive(femProgressActive);
   }, [femProgressActive]);
+
+  // ── Sync CAD B-Rep model representation and selections ───────────────────
+  useEffect(() => {
+    localScene.current?.setCadRep(femStepFaces);
+  }, [femStepFaces]);
+
+  useEffect(() => {
+    localScene.current?.setFemMode(femMode);
+  }, [femMode]);
+
+  useEffect(() => {
+    localScene.current?.setCadSelections(femSourceFaces, femSinkFaces);
+  }, [femSourceFaces, femSinkFaces]);
 
   // ── Rebuild mesh — debounced 120 ms, shows frosted overlay while in flight ─
   const trimActive      = tab === "fem" && scaffold.trim_enabled && scaffold.trim_applied;
@@ -540,7 +569,111 @@ export function Viewport() {
       <canvas
         ref={canvasRef}
         className="absolute inset-0 w-full h-full"
+        onPointerDown={(e) => {
+          pointerDownRef.current = { x: e.clientX, y: e.clientY };
+        }}
+        onPointerUp={(e) => {
+          const down = pointerDownRef.current;
+          if (!down) return;
+          const dx = e.clientX - down.x;
+          const dy = e.clientY - down.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          pointerDownRef.current = null;
+          
+          if (dist < 4) {
+            setContextMenu(null);
+            if (femMode === "brep") {
+              const hit = localScene.current?.raycastCadFace(e.clientX, e.clientY);
+              if (hit) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const x = e.clientX - rect.left + 8;
+                const y = e.clientY - rect.top + 8;
+                setContextMenu({
+                  x,
+                  y,
+                  faceId: hit.faceId,
+                  solidId: hit.solidId,
+                });
+              }
+            }
+          }
+        }}
       />
+
+      <AnimatePresence>
+        {contextMenu && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.95 }}
+            transition={{ duration: 0.1 }}
+            className="absolute z-50 rounded-xl glass shadow-2xl border border-white/10 dark:border-white/5 backdrop-blur-lg bg-background/90 p-2 min-w-[160px] flex flex-col gap-1 pointer-events-auto"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+          >
+            <div className="px-2.5 py-1.5 border-b border-border/40 mb-1">
+              <div className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
+                CAD Topology
+              </div>
+              <div className="text-[11px] font-semibold text-foreground/90 font-mono mt-0.5">
+                Face #{contextMenu.faceId} (Solid #{contextMenu.solidId})
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const newSources = [...femSourceFaces.filter((id) => id !== contextMenu.faceId), contextMenu.faceId];
+                const newSinks = femSinkFaces.filter((id) => id !== contextMenu.faceId);
+                setFemSourceFaces(newSources);
+                setFemSinkFaces(newSinks);
+                setContextMenu(null);
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-semibold hover:bg-red-500/10 text-red-400 transition-colors flex items-center gap-2"
+            >
+              <span className="w-2 h-2 rounded-full bg-red-500" />
+              Set as Source (V+)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const newSinks = [...femSinkFaces.filter((id) => id !== contextMenu.faceId), contextMenu.faceId];
+                const newSources = femSourceFaces.filter((id) => id !== contextMenu.faceId);
+                setFemSinkFaces(newSinks);
+                setFemSourceFaces(newSources);
+                setContextMenu(null);
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-semibold hover:bg-sky-500/10 text-sky-400 transition-colors flex items-center gap-2"
+            >
+              <span className="w-2 h-2 rounded-full bg-sky-500" />
+              Set as Sink (GND)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFemSourceFaces(femSourceFaces.filter((id) => id !== contextMenu.faceId));
+                setFemSinkFaces(femSinkFaces.filter((id) => id !== contextMenu.faceId));
+                setContextMenu(null);
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-semibold hover:bg-muted text-muted-foreground hover:text-foreground transition-colors flex items-center gap-2"
+            >
+              <span className="w-2 h-2 rounded-full bg-muted-foreground/40" />
+              Clear Selection
+            </button>
+
+            <div className="border-t border-border/40 my-1" />
+
+            <button
+              type="button"
+              onClick={() => setContextMenu(null)}
+              className="w-full text-center py-1 rounded-md text-[10px] font-semibold text-muted-foreground hover:text-foreground hover:bg-muted/40 transition-colors"
+            >
+              Close
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* ── Empty-state hint ─────────────────────────────────────────────── */}
       {!fileName && (
