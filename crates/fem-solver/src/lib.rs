@@ -94,6 +94,7 @@ impl CachedSimulation {
             self.summary.result_id,
             &self.mesh,
             &self.potential,
+            &self.fields,
             jn,
             offsets,
             indices,

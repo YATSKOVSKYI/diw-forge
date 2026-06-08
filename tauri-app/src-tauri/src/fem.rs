@@ -330,14 +330,15 @@ pub async fn fem_run_simulation(
         };
 
         let id = next_id();
-        let sim = solve_on_mesh_with_progress(id, mesh, &input, &|st, f| report(st, 0.4 + f * 0.6));
+        let sim = solve_on_mesh_with_progress(id, mesh, &input, &|st, f| report(st, 0.4 + f * 0.6))
+            .map_err(|e| e.to_string())?;
         report("Done", 1.0);
         let cached = sim.into_cached();
         let summary = cached.summary.clone();
         registry()
             .lock()
             .map_err(|_| "result registry poisoned".to_string())?
-            .insert(id, cached);
+            .insert(id, Arc::new(cached));
         Ok(summary)
     })
     .await
@@ -347,11 +348,13 @@ pub async fn fem_run_simulation(
 /// Fetch the surface + glyph visualization payload for a solved result.
 #[tauri::command]
 pub async fn fem_get_visualization_data(result_id: u64) -> Result<VisualizationPayload, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let sim = {
         let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-        let sim = reg
-            .get(&result_id)
-            .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+        reg.get(&result_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
         Ok(sim.visualization())
     })
     .await
@@ -364,11 +367,13 @@ pub async fn fem_update_cut_plane(
     result_id: u64,
     options: CutPlaneOptions,
 ) -> Result<CutPlanePayload, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let sim = {
         let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-        let sim = reg
-            .get(&result_id)
-            .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+        reg.get(&result_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
         Ok(sim.cut_plane(options))
     })
     .await
@@ -381,12 +386,15 @@ pub async fn fem_compute_streamlines(
     result_id: u64,
     options: StreamlineOptions,
 ) -> Result<StreamlinePayload, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let sim = {
         let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-        let sim = reg
-            .get(&result_id)
-            .ok_or_else(|| format!("unknown result_id {result_id}"))?;
-        Ok(sim.streamlines(options))
+        reg.get(&result_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?
+    };
+    let cancel = get_streamline_token(result_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        sim.streamlines(options, Some(&cancel))
     })
     .await
     .map_err(|e| format!("streamlines task failed: {e}"))?
@@ -406,16 +414,19 @@ pub struct SampledField {
 
 #[tauri::command]
 pub async fn fem_sample_field(result_id: u64, points: Vec<f32>) -> Result<SampledField, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let sim = {
         let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-        let sim = reg
-            .get(&result_id)
-            .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+        reg.get(&result_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?
+    };
+    let cancel = get_sample_field_token(result_id);
+    tauri::async_runtime::spawn_blocking(move || {
         let pts: Vec<[f32; 3]> = points
             .chunks_exact(3)
             .map(|c| [c[0], c[1], c[2]])
             .collect();
-        let (potential, j_mag) = sim.sample_field(&pts);
+        let (potential, j_mag) = sim.sample_field(&pts, Some(&cancel))?;
 
         let finite_range = |v: &[f32]| {
             let mut lo = f32::INFINITY;
@@ -452,9 +463,9 @@ pub async fn fem_sample_field(result_id: u64, points: Vec<f32>) -> Result<Sample
 #[tauri::command]
 pub fn fem_export_cache(result_id: u64) -> Result<CachedSimulation, String> {
     let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-    reg.get(&result_id)
-        .cloned()
-        .ok_or_else(|| format!("unknown result_id {result_id}"))
+    let sim = reg.get(&result_id)
+        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+    Ok((**sim).clone())
 }
 
 /// Re-import a previously exported cache blob, registering it under a fresh
@@ -467,7 +478,7 @@ pub fn fem_import_cache(cache: CachedSimulation) -> Result<FemResultSummary, Str
     registry()
         .lock()
         .map_err(|_| "registry poisoned".to_string())?
-        .insert(id, cached);
+        .insert(id, Arc::new(cached));
     Ok(summary)
 }
 
@@ -492,10 +503,12 @@ pub fn fem_cancel_simulation(result_id: u64) -> Result<(), String> {
 /// * `csv`  → per-element centroid + |J| + J components (for external plotting).
 #[tauri::command]
 pub fn fem_export_results(result_id: u64, format: String, path: String) -> Result<String, String> {
-    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-    let sim = reg
-        .get(&result_id)
-        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+    let sim = {
+        let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+        reg.get(&result_id)
+            .cloned()
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?
+    };
 
     match format.as_str() {
         "json" => {
