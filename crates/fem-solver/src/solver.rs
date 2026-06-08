@@ -35,13 +35,17 @@ pub trait LinearSolver {
 
 /// Worker-thread count = min(logical CPUs - 2, 10), leaving at least 2 cores free
 /// and capping at 10 threads maximum so the system remains responsive.
-pub fn n_threads() -> usize {
+pub fn n_threads(max_threads: Option<usize>) -> usize {
     let raw = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    if raw <= 4 {
+    let mut limit = if raw <= 4 {
         raw
     } else {
         (raw - 2).min(10)
+    };
+    if let Some(user_limit) = max_threads {
+        limit = user_limit;
     }
+    limit.max(1)
 }
 
 
@@ -164,7 +168,7 @@ impl LinearSolver for CpuSolver {
     ) -> ConvergenceInfo {
         let t0 = std::time::Instant::now();
         let n = a.n;
-        let nt = n_threads();
+        let nt = n_threads(cfg.max_threads);
         let solver_name = if n >= PAR_MIN && nt > 1 {
             format!("CPU PCG ({nt} threads)")
         } else {
@@ -358,7 +362,7 @@ impl LinearSolver for GpuSolver {
 
         let t0 = std::time::Instant::now();
         let n = a.n;
-        let nt = n_threads();
+        let nt = n_threads(cfg.max_threads);
 
         // 1. Initial residual computation on CPU to setup progress scaling
         let bnorm = pdot(b, b, nt).sqrt();

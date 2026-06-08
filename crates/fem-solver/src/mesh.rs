@@ -258,6 +258,7 @@ fn dist2_point_segment(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
 pub enum MeshError {
     NoGeometry,
     TooManyVoxels { requested: u64, cap: u64 },
+    MemoryLimitExceeded { estimated_mb: f64, limit_mb: f64 },
 }
 
 impl std::fmt::Display for MeshError {
@@ -267,6 +268,11 @@ impl std::fmt::Display for MeshError {
             Self::TooManyVoxels { requested, cap } => write!(
                 f,
                 "voxel grid too large ({requested} cells > cap {cap}); increase element size"
+            ),
+            Self::MemoryLimitExceeded { estimated_mb, limit_mb } => write!(
+                f,
+                "Estimated memory ({:.1} MB) exceeds the configured limit ({:.1} MB); increase the limit or increase the element size",
+                estimated_mb, limit_mb
             ),
         }
     }
@@ -293,6 +299,8 @@ pub fn build_voxel_mesh(
     sigma_scaffold: f64,
     source_at_max: bool,
     weld_contacts: bool,
+    max_ram_mb: Option<usize>,
+    max_threads: Option<usize>,
     report: &dyn Fn(&str, f32),
 ) -> Result<FemMesh, MeshError> {
     let r = filament_diameter * 0.5;
@@ -314,6 +322,16 @@ pub fn build_voxel_mesh(
         ];
         let cells = dims[0] as u64 * dims[1] as u64 * dims[2] as u64;
         if cells <= VOXEL_CAP {
+            if let Some(limit_mb) = max_ram_mb {
+                let est_mem_bytes = cells * 5 + (cells as f64 * 0.20 * 8.0 * 4.0) as u64;
+                let est_mem_mb = est_mem_bytes as f64 / (1024.0 * 1024.0);
+                if est_mem_mb > limit_mb as f64 {
+                    return Err(MeshError::MemoryLimitExceeded {
+                        estimated_mb: est_mem_mb,
+                        limit_mb: limit_mb as f64,
+                    });
+                }
+            }
             // Electrode contact depth must be a *physical* depth, independent of
             // the voxel size.  Defaulting it to `h` made the electrode grab only
             // the extreme tips on a fine mesh → V_in pinned to one corner.  Use
@@ -322,7 +340,7 @@ pub fn build_voxel_mesh(
             let cd = Some(contact_depth.unwrap_or(filament_diameter).max(h));
             return finish_voxel_mesh(
                 segments, r, lo, dims, h, current_axis, cd, sigma_scaffold,
-                source_at_max, weld_contacts, report,
+                source_at_max, weld_contacts, max_threads, report,
             );
         }
         // Grow voxel size by the cube-root overshoot so we converge in 1-2 steps.
@@ -350,6 +368,7 @@ fn finish_voxel_mesh(
     sigma_scaffold: f64,
     source_at_max: bool,
     weld_contacts: bool,
+    max_threads: Option<usize>,
     report: &dyn Fn(&str, f32),
 ) -> Result<FemMesh, MeshError> {
     // Occupancy radius.  "Welding" makes a voxel conductive when its *cube*
@@ -383,7 +402,7 @@ fn finish_voxel_mesh(
     // split the Z-slabs across all CPU cores.
     report("Meshing scaffold", 0.1);
     {
-        let nt = crate::solver::n_threads();
+        let nt = crate::solver::n_threads(max_threads);
 
         let slab = ny * nx; // cells per Z-slab
         let kpt = nz.div_ceil(nt.max(1)); // slabs per thread
@@ -845,6 +864,8 @@ pub fn build_tet_mesh(
     contact_depth: Option<f32>,
     sigma_scaffold: f64,
     source_at_max: bool,
+    max_ram_mb: Option<usize>,
+    max_threads: Option<usize>,
     report: &dyn Fn(&str, f32),
 ) -> Result<FemMesh, MeshError> {
     let r = filament_diameter * 0.5;
@@ -878,6 +899,18 @@ pub fn build_tet_mesh(
         h = new_h;
     }
 
+    let cells = nx as u64 * ny as u64 * nz as u64;
+    if let Some(limit_mb) = max_ram_mb {
+        let est_mem_bytes = cells * 4 + (cells as f64 * 0.20 * 6.0 * 4.0 * 4.0) as u64;
+        let est_mem_mb = est_mem_bytes as f64 / (1024.0 * 1024.0);
+        if est_mem_mb > limit_mb as f64 {
+            return Err(MeshError::MemoryLimitExceeded {
+                estimated_mb: est_mem_mb,
+                limit_mb: limit_mb as f64,
+            });
+        }
+    }
+
     let extr: Vec<&Segment> = segments
         .iter()
         .filter(|s| {
@@ -899,7 +932,7 @@ pub fn build_tet_mesh(
     report("Sampling field", 0.1);
     let mut sdf = vec![0.0f32; gnx * gny * gnz];
     {
-        let nt = crate::solver::n_threads();
+        let nt = crate::solver::n_threads(max_threads);
 
         let slab = gny * gnx;
         let kpt = gnz.div_ceil(nt.max(1));

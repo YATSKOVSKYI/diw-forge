@@ -54,7 +54,7 @@ fn rectangular_block_matches_ohms_law() {
 
     let input = block_input(sigma, dv, h);
     let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
-    let sim = solve_on_mesh(1, mesh, &input);
+    let sim = solve_on_mesh(1, mesh, &input).unwrap();
 
     let area = (ly * lz) as f64;
     let r_expected = lx as f64 / (sigma * area);
@@ -94,7 +94,7 @@ fn mesh_refinement_stays_accurate() {
     for h in [0.5f32, 0.25] {
         let input = block_input(sigma, dv, h);
         let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
-        let sim = solve_on_mesh(1, mesh, &input);
+        let sim = solve_on_mesh(1, mesh, &input).unwrap();
         let err = (sim.summary.resistance - r_expected).abs() / r_expected;
         assert!(err < 1e-3, "h={h}: R error {err} too large");
     }
@@ -108,12 +108,12 @@ fn reversing_electrodes_reverses_current_keeps_resistance() {
 
     let fwd_in = block_input(sigma, 1.0, h);
     let fwd_mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, fwd_in.contact_depth, sigma);
-    let fwd = solve_on_mesh(1, fwd_mesh, &fwd_in);
+    let fwd = solve_on_mesh(1, fwd_mesh, &fwd_in).unwrap();
 
     // Reversed bias = electrodes swapped.
     let rev_in = block_input(sigma, -1.0, h);
     let rev_mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, rev_in.contact_depth, sigma);
-    let rev = solve_on_mesh(2, rev_mesh, &rev_in);
+    let rev = solve_on_mesh(2, rev_mesh, &rev_in).unwrap();
 
     // Current flips sign…
     assert!(
@@ -137,7 +137,7 @@ fn current_is_conserved() {
     let sigma = 1.0;
     let input = block_input(sigma, 1.0, h);
     let mesh = build_solid_box([4.0, 2.0, 2.0], h, CurrentAxis::X, input.contact_depth, sigma);
-    let sim = solve_on_mesh(1, mesh, &input);
+    let sim = solve_on_mesh(1, mesh, &input).unwrap();
 
     let (i_in, i_out) = post::electrode_currents(&sim.mesh, &sim.system, &sim.potential);
     assert!(
@@ -155,13 +155,13 @@ fn effective_length_scales_sigma_eff() {
 
     let mut input = block_input(sigma, 1.0, h);
     let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
-    let full = solve_on_mesh(1, mesh, &input);
+    let full = solve_on_mesh(1, mesh, &input).unwrap();
 
     input.effective_length = EffectiveLengthMode::UserDefined {
         value: (lx as f64 / 2.0) as f32,
     };
     let mesh2 = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
-    let half = solve_on_mesh(2, mesh2, &input);
+    let half = solve_on_mesh(2, mesh2, &input).unwrap();
 
     let ratio = half.summary.effective_conductivity / full.summary.effective_conductivity;
     assert!(
@@ -181,7 +181,7 @@ fn current_drive_matches_voltage_drive() {
     // Voltage drive at ΔV = 1 → I = ?
     let v_in = block_input(sigma, 1.0, h);
     let v_mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, v_in.contact_depth, sigma);
-    let v_sim = solve_on_mesh(1, v_mesh, &v_in);
+    let v_sim = solve_on_mesh(1, v_mesh, &v_in).unwrap();
     let i_target = v_sim.summary.total_current;
 
     // Current drive at that same I → ΔV should come back to ~1, R unchanged.
@@ -189,7 +189,7 @@ fn current_drive_matches_voltage_drive() {
     c_in.input_mode = InputMode::Current;
     c_in.input_current = i_target;
     let c_mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, c_in.contact_depth, sigma);
-    let c_sim = solve_on_mesh(2, c_mesh, &c_in);
+    let c_sim = solve_on_mesh(2, c_mesh, &c_in).unwrap();
 
     assert!(
         (c_sim.summary.total_current - i_target).abs() / i_target < 1e-9,
@@ -216,7 +216,7 @@ fn streamlines_stay_inside_domain() {
     let h = 0.5;
     let input = block_input(1.0, 1.0, h);
     let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, 1.0);
-    let sim = solve_on_mesh(1, mesh, &input);
+    let sim = solve_on_mesh(1, mesh, &input).unwrap();
 
     let sl = sim.streamlines(StreamlineOptions {
         seed_stride: 1,
@@ -226,7 +226,7 @@ fn streamlines_stay_inside_domain() {
         color_by_potential: false,
         seed_mode: SeedMode::SourceFace,
         seed_subdiv: 1,
-    });
+    }, None).unwrap();
     assert!(!sl.counts.is_empty(), "expected some streamlines");
     let tol = h; // one cell of slack
     let n = sl.positions.len() / 3;
@@ -256,7 +256,7 @@ fn parallel_solver_matches_analytic_on_large_block() {
     let input = block_input(sigma, dv, h);
     let mesh = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
     assert!(mesh.node_count() > 50_000, "want a large system, got {}", mesh.node_count());
-    let sim = solve_on_mesh(1, mesh, &input);
+    let sim = solve_on_mesh(1, mesh, &input).unwrap();
 
     let r_expected = lx as f64 / (sigma * (ly * lz) as f64);
     assert!(
@@ -524,12 +524,12 @@ fn gpu_solver_matches_cpu() {
     // 1. Solve on CPU
     input.solver.prefer_gpu = false;
     let mesh_cpu = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
-    let sim_cpu = solve_on_mesh(1, mesh_cpu, &input);
+    let sim_cpu = solve_on_mesh(1, mesh_cpu, &input).unwrap();
     
     // 2. Solve on GPU
     input.solver.prefer_gpu = true;
     let mesh_gpu = build_solid_box([lx, ly, lz], h, CurrentAxis::X, input.contact_depth, sigma);
-    let sim_gpu = solve_on_mesh(2, mesh_gpu, &input);
+    let sim_gpu = solve_on_mesh(2, mesh_gpu, &input).unwrap();
     
     // Ensure GPU was actually used and didn't fall back
     println!("GPU solver name reported: {}", sim_gpu.summary.convergence.solver);

@@ -35,6 +35,8 @@ export interface SolverSettings {
   tolerance: number;
   max_iterations: number;
   preconditioner: Preconditioner;
+  max_threads?: number;
+  max_ram_mb?: number;
 }
 
 export interface SimulationInput {
@@ -272,9 +274,14 @@ export function defaultSimulationInput(filamentDiameter: number): SimulationInpu
       // a model disconnects.
       weld_contacts: false,
     },
-    // Generous iteration budget so finer meshes still converge (Jacobi-PCG on a
-    // big Poisson system can need many thousands of iterations).
-    solver: { prefer_gpu: false, tolerance: 1e-7, max_iterations: 30000, preconditioner: "jacobi" },
+    solver: {
+      prefer_gpu: false,
+      tolerance: 1e-7,
+      max_iterations: 30000,
+      preconditioner: "jacobi",
+      max_threads: Math.max(1, Math.min((window.navigator.hardwareConcurrency || 4) - 2, 10)),
+      max_ram_mb: 16384, // 16 GB default
+    },
     max_glyphs: 20000,
   };
 }

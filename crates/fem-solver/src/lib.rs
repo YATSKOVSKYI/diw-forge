@@ -50,9 +50,26 @@ pub struct CachedSimulation {
     pub fields: Vec<post::ElementField>,
     pub summary: FemResultSummary,
     pub input: SimulationInput,
+
+    #[serde(skip, default)]
+    pub jn: Option<Vec<[f64; 3]>>,
+    #[serde(skip, default)]
+    pub tet_bin_offsets: Option<Vec<u32>>,
+    #[serde(skip, default)]
+    pub tet_bin_indices: Option<Vec<u32>>,
 }
 
 impl CachedSimulation {
+    pub fn ensure_nodal_field_cache(&mut self) {
+        if self.jn.is_some() {
+            return;
+        }
+        let (jn, offsets, indices) = post::build_nodal_field_data(&self.mesh, &self.fields);
+        self.jn = Some(jn);
+        self.tet_bin_offsets = Some(offsets);
+        self.tet_bin_indices = Some(indices);
+    }
+
     pub fn visualization(&self) -> VisualizationPayload {
         post::build_visualization(
             self.summary.result_id,
@@ -65,19 +82,44 @@ impl CachedSimulation {
     pub fn cut_plane(&self, opts: CutPlaneOptions) -> CutPlanePayload {
         post::cut_plane(self.summary.result_id, &self.mesh, &self.potential, &self.fields, opts)
     }
-    pub fn streamlines(&self, opts: StreamlineOptions) -> StreamlinePayload {
-        post::streamlines(
+    pub fn streamlines(
+        &self,
+        opts: StreamlineOptions,
+        cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<StreamlinePayload, String> {
+        let jn = self.jn.as_ref().ok_or_else(|| "Nodal field cache not initialized".to_string())?;
+        let offsets = self.tet_bin_offsets.as_ref().ok_or_else(|| "Nodal field cache not initialized".to_string())?;
+        let indices = self.tet_bin_indices.as_ref().ok_or_else(|| "Nodal field cache not initialized".to_string())?;
+        post::streamlines_cached(
             self.summary.result_id,
             &self.mesh,
             &self.potential,
-            &self.fields,
+            jn,
+            offsets,
+            indices,
             self.input.current_axis,
             opts,
+            cancel,
         )
     }
     /// Sample (potential, |J|) at arbitrary points for colouring the real mesh.
-    pub fn sample_field(&self, points: &[[f32; 3]]) -> (Vec<f32>, Vec<f32>) {
-        post::sample_points(&self.mesh, &self.potential, &self.fields, points)
+    pub fn sample_field(
+        &self,
+        points: &[[f32; 3]],
+        cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<(Vec<f32>, Vec<f32>), String> {
+        let jn = self.jn.as_ref().ok_or_else(|| "Nodal field cache not initialized".to_string())?;
+        let offsets = self.tet_bin_offsets.as_ref().ok_or_else(|| "Nodal field cache not initialized".to_string())?;
+        let indices = self.tet_bin_indices.as_ref().ok_or_else(|| "Nodal field cache not initialized".to_string())?;
+        post::sample_points_cached(
+            &self.mesh,
+            &self.potential,
+            jn,
+            offsets,
+            indices,
+            points,
+            cancel,
+        )
     }
     pub fn with_id(mut self, id: u64) -> Self {
         self.summary.result_id = id;
@@ -88,13 +130,18 @@ impl CachedSimulation {
 impl SolvedSimulation {
     /// Drop the solver system and keep only what's needed for visualization.
     pub fn into_cached(self) -> CachedSimulation {
-        CachedSimulation {
+        let mut cached = CachedSimulation {
             mesh: self.mesh,
             potential: self.potential,
             fields: self.fields,
             summary: self.summary,
             input: self.input,
-        }
+            jn: None,
+            tet_bin_offsets: None,
+            tet_bin_indices: None,
+        };
+        cached.ensure_nodal_field_cache();
+        cached
     }
 }
 
@@ -103,6 +150,7 @@ impl SolvedSimulation {
 pub enum FemError {
     Disabled,
     Mesh(MeshError),
+    Solver(String),
 }
 
 impl std::fmt::Display for FemError {
@@ -110,6 +158,7 @@ impl std::fmt::Display for FemError {
         match self {
             Self::Disabled => write!(f, "FEM simulation is disabled"),
             Self::Mesh(e) => write!(f, "mesh generation failed: {e}"),
+            Self::Solver(e) => write!(f, "solver failed: {e}"),
         }
     }
 }
@@ -144,6 +193,8 @@ pub fn generate_mesh_with_progress(
             input.contact_depth,
             input.sigma_scaffold,
             input.source_at_max,
+            input.solver.max_ram_mb,
+            input.solver.max_threads,
             report,
         )?,
         MeshType::Voxel => mesh::build_voxel_mesh(
@@ -155,6 +206,8 @@ pub fn generate_mesh_with_progress(
             input.sigma_scaffold,
             input.source_at_max,
             input.mesh.weld_contacts,
+            input.solver.max_ram_mb,
+            input.solver.max_threads,
             report,
         )?,
     };
@@ -186,9 +239,9 @@ pub fn run_simulation_with_progress(
     let mesh = generate_mesh_with_progress(segments, input, &|stage, f| {
         report(stage, f * 0.4)
     })?;
-    Ok(solve_on_mesh_with_progress(result_id, mesh, input, &|stage, f| {
+    solve_on_mesh_with_progress(result_id, mesh, input, &|stage, f| {
         report(stage, 0.4 + f * 0.6)
-    }))
+    })
 }
 
 /// Assemble + solve + post-process on an already-built mesh.  Split out so the
@@ -197,7 +250,7 @@ pub fn solve_on_mesh(
     result_id: u64,
     mesh: FemMesh,
     input: &SimulationInput,
-) -> SolvedSimulation {
+) -> Result<SolvedSimulation, FemError> {
     solve_on_mesh_with_progress(result_id, mesh, input, &noop_progress)
 }
 
@@ -207,7 +260,7 @@ pub fn solve_on_mesh_with_progress(
     mesh: FemMesh,
     input: &SimulationInput,
     report: &dyn Fn(&str, f32),
-) -> SolvedSimulation {
+) -> Result<SolvedSimulation, FemError> {
     // Reference excitation: in current-drive mode we apply a unit voltage and
     // then rescale the (linear) solution so the through-current matches the
     // requested value.  A 1 V reference keeps the conditioning identical to the
@@ -220,6 +273,20 @@ pub fn solve_on_mesh_with_progress(
     // Assemble the reduced SPD system with the two Dirichlet electrodes.
     report("Assembling system", 0.02);
     let system = assemble::assemble(&mesh, v_ref);
+
+    // Estimate solver memory usage:
+    let n = system.csr.n;
+    let nnz = system.csr.vals.len();
+    let solver_ram_bytes = (n + 1) * 8 + nnz * 16 + n * 64;
+    let solver_ram_mb = solver_ram_bytes as f64 / (1024.0 * 1024.0);
+    if let Some(limit_mb) = input.solver.max_ram_mb {
+        if solver_ram_mb > limit_mb as f64 {
+            return Err(FemError::Solver(format!(
+                "Estimated solver memory ({:.1} MB) exceeds the configured limit ({:.1} MB); increase the limit or increase the element size",
+                solver_ram_mb, limit_mb
+            )));
+        }
+    }
 
     // Solve K·V = b.  The linear solve dominates run time → it gets the bulk of
     // the progress band (0.1 … 0.9 here).
@@ -289,14 +356,14 @@ pub fn solve_on_mesh_with_progress(
         mesh: mesh.info(),
     };
 
-    SolvedSimulation {
+    Ok(SolvedSimulation {
         mesh,
         system,
         potential,
         fields,
         summary,
         input: input.clone(),
-    }
+    })
 }
 
 impl SolvedSimulation {
