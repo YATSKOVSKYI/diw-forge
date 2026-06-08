@@ -216,6 +216,13 @@ export interface ProjectSettingsV1 {
   selectedDimIds?: string[];
   autosaveEnabled?: boolean;
   autosaveMinutes?: number;
+  femMode?: 'scaffold' | 'brep';
+  femStepPath?: string | null;
+  femStepFaces?: any[];
+  femSourceFaces?: number[];
+  femSinkFaces?: number[];
+  femTargetElementSize?: number;
+  femSigma?: number;
 }
 
 /** Versioned on-disk project format. */

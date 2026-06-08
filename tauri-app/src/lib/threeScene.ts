@@ -2480,6 +2480,8 @@ export class ThreeScene {
 
     this.modelGroup.add(this.cadGroup);
     
+    const box = new THREE.Box3();
+    box.setFromObject(this.cadGroup);
     this.lastBounds = { min: box.min, max: box.max };
     this.fitToBounds();
     
