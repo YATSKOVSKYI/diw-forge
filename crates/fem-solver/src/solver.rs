@@ -33,10 +33,17 @@ pub trait LinearSolver {
     ) -> ConvergenceInfo;
 }
 
-/// Worker-thread count = logical CPUs (so the solve uses the whole processor).
-fn n_threads() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+/// Worker-thread count = min(logical CPUs - 2, 10), leaving at least 2 cores free
+/// and capping at 10 threads maximum so the system remains responsive.
+pub fn n_threads() -> usize {
+    let raw = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    if raw <= 4 {
+        raw
+    } else {
+        (raw - 2).min(10)
+    }
 }
+
 
 /// Below this many DOFs, threading overhead outweighs the gain.
 const PAR_MIN: usize = 50_000;

@@ -383,7 +383,8 @@ fn finish_voxel_mesh(
     // split the Z-slabs across all CPU cores.
     report("Meshing scaffold", 0.1);
     {
-        let nt = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let nt = crate::solver::n_threads();
+
         let slab = ny * nx; // cells per Z-slab
         let kpt = nz.div_ceil(nt.max(1)); // slabs per thread
         let chunk_cells = kpt * slab;
@@ -898,7 +899,8 @@ pub fn build_tet_mesh(
     report("Sampling field", 0.1);
     let mut sdf = vec![0.0f32; gnx * gny * gnz];
     {
-        let nt = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let nt = crate::solver::n_threads();
+
         let slab = gny * gnx;
         let kpt = gnz.div_ceil(nt.max(1));
         let extr_ref = &extr;

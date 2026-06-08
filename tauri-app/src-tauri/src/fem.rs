@@ -308,38 +308,50 @@ pub async fn fem_run_simulation(
 
 /// Fetch the surface + glyph visualization payload for a solved result.
 #[tauri::command]
-pub fn fem_get_visualization_data(result_id: u64) -> Result<VisualizationPayload, String> {
-    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-    let sim = reg
-        .get(&result_id)
-        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
-    Ok(sim.visualization())
+pub async fn fem_get_visualization_data(result_id: u64) -> Result<VisualizationPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+        let sim = reg
+            .get(&result_id)
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+        Ok(sim.visualization())
+    })
+    .await
+    .map_err(|e| format!("visualization task failed: {e}"))?
 }
 
 /// Sample the field on an interactive cut plane.
 #[tauri::command]
-pub fn fem_update_cut_plane(
+pub async fn fem_update_cut_plane(
     result_id: u64,
     options: CutPlaneOptions,
 ) -> Result<CutPlanePayload, String> {
-    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-    let sim = reg
-        .get(&result_id)
-        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
-    Ok(sim.cut_plane(options))
+    tauri::async_runtime::spawn_blocking(move || {
+        let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+        let sim = reg
+            .get(&result_id)
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+        Ok(sim.cut_plane(options))
+    })
+    .await
+    .map_err(|e| format!("cut plane task failed: {e}"))?
 }
 
 /// Compute current-flow streamlines that stay strictly inside the scaffold body.
 #[tauri::command]
-pub fn fem_compute_streamlines(
+pub async fn fem_compute_streamlines(
     result_id: u64,
     options: StreamlineOptions,
 ) -> Result<StreamlinePayload, String> {
-    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-    let sim = reg
-        .get(&result_id)
-        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
-    Ok(sim.streamlines(options))
+    tauri::async_runtime::spawn_blocking(move || {
+        let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+        let sim = reg
+            .get(&result_id)
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+        Ok(sim.streamlines(options))
+    })
+    .await
+    .map_err(|e| format!("streamlines task failed: {e}"))?
 }
 
 /// Sampled field at arbitrary query points (for colouring the real scaffold
@@ -355,41 +367,46 @@ pub struct SampledField {
 }
 
 #[tauri::command]
-pub fn fem_sample_field(result_id: u64, points: Vec<f32>) -> Result<SampledField, String> {
-    let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
-    let sim = reg
-        .get(&result_id)
-        .ok_or_else(|| format!("unknown result_id {result_id}"))?;
-    let pts: Vec<[f32; 3]> = points
-        .chunks_exact(3)
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
-    let (potential, j_mag) = sim.sample_field(&pts);
+pub async fn fem_sample_field(result_id: u64, points: Vec<f32>) -> Result<SampledField, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let reg = registry().lock().map_err(|_| "registry poisoned".to_string())?;
+        let sim = reg
+            .get(&result_id)
+            .ok_or_else(|| format!("unknown result_id {result_id}"))?;
+        let pts: Vec<[f32; 3]> = points
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect();
+        let (potential, j_mag) = sim.sample_field(&pts);
 
-    let finite_range = |v: &[f32]| {
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        for &x in v {
-            if x.is_finite() {
-                lo = lo.min(x);
-                hi = hi.max(x);
+        let finite_range = |v: &[f32]| {
+            let mut lo = f32::INFINITY;
+            let mut hi = f32::NEG_INFINITY;
+            for &x in v {
+                if x.is_finite() {
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
             }
-        }
-        if lo.is_finite() {
-            [lo, hi]
-        } else {
-            [0.0, 0.0]
-        }
-    };
-    let potential_range = finite_range(&potential);
-    let j_magnitude_range = finite_range(&j_mag);
-    Ok(SampledField {
-        potential,
-        j_mag,
-        potential_range,
-        j_magnitude_range,
+            if lo.is_finite() {
+                [lo, hi]
+            } else {
+                [0.0, 0.0]
+            }
+        };
+        let potential_range = finite_range(&potential);
+        let j_magnitude_range = finite_range(&j_mag);
+        Ok(SampledField {
+            potential,
+            j_mag,
+            potential_range,
+            j_magnitude_range,
+        })
     })
+    .await
+    .map_err(|e| format!("field sampling task failed: {e}"))?
 }
+
 
 /// Export the full solved simulation as a serializable cache blob so the
 /// frontend can persist it in the project file and restore it later without
