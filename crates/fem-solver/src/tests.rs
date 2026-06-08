@@ -610,5 +610,131 @@ fn test_tet_stiffness_scaling() {
     assert!((sum_left - h).abs() < 1e-9);
 }
 
+#[test]
+fn test_filament_intersection_mesh_study() {
+    use gcode_parser::{Segment, SectionType};
+    use crate::generate_mesh;
+
+    fn f3(p: [f32; 3]) -> [f64; 3] {
+        [p[0] as f64, p[1] as f64, p[2] as f64]
+    }
+
+    // Two crossing filaments:
+    // Filament 1: (0, 5, 0) -> (10, 5, 0)
+    // Filament 2: (5, 0, 0.3) -> (5, 10, 0.3)
+    // Radius r = 0.2 (Diameter 0.4)
+    // Overlap in z: [0.1, 0.2] (thickness 0.1 mm)
+    // Overlap in xy: 0.4 x 0.4 square
+    let seg1 = Segment {
+        start: [0.0, 5.0, 0.0],
+        end: [10.0, 5.0, 0.0],
+        section: SectionType::Infill,
+        layer: 0,
+        is_extrusion: true,
+    };
+    let seg2 = Segment {
+        start: [5.0, 0.0, 0.3],
+        end: [5.0, 10.0, 0.3],
+        section: SectionType::Infill,
+        layer: 1,
+        is_extrusion: true,
+    };
+    let segments = vec![seg1, seg2];
+    let diameter = 0.4f32;
+    let sigma_scaffold = 1.0f64;
+
+    let resolutions = [0.1f32, 0.05f32, 0.02f32];
+
+    println!("\n=================== MESH INTERSECTION STUDY ===================");
+
+    for &h in &resolutions {
+        println!("\nResolution h = {} mm", h);
+        
+        let mut input = SimulationInput {
+            enabled: true,
+            input_mode: InputMode::Voltage,
+            voltage: 1.0,
+            input_current: 0.0,
+            sigma_scaffold,
+            sigma_silver: 6.3e4,
+            electrode_mode: ElectrodeMode::DirichletContact,
+            current_axis: CurrentAxis::Z,
+            source_at_max: false,
+            effective_length: EffectiveLengthMode::AutoTrimmed,
+            cross_section: CrossSectionMode::BoundingBox,
+            filament_diameter: diameter,
+            contact_depth: Some(h * 0.9),
+            mesh: MeshSettings {
+                target_element_size: h,
+                refine_electrodes: false,
+                mesh_type: MeshType::Voxel,
+                weld_contacts: false,
+            },
+            solver: SolverSettings {
+                prefer_gpu: false,
+                tolerance: 1e-9,
+                max_iterations: 10000,
+                preconditioner: Preconditioner::Jacobi,
+                max_threads: None,
+                max_ram_mb: None,
+            },
+            max_glyphs: 0,
+        };
+
+        // 1. Voxel Mesh (weld_contacts = false)
+        input.mesh.mesh_type = MeshType::Voxel;
+        input.mesh.weld_contacts = false;
+        if let Ok(mesh_v) = generate_mesh(&segments, &input) {
+            let info = mesh_v.info();
+            let vol = info.element_count as f64 * (h as f64).powi(3);
+            if let Ok(sim) = solve_on_mesh(1, mesh_v, &input) {
+                println!("Voxel (weld=false): Nodes={}, Elements={}, Vol={:.5} mm3, R={:.5} Ohm, I={:.5} A",
+                    info.node_count, info.element_count, vol, sim.summary.resistance, sim.summary.total_current);
+            } else {
+                println!("Voxel (weld=false): Nodes={}, Elements={}, Vol={:.5} mm3, Solve failed (Disconnected?)",
+                    info.node_count, info.element_count, vol);
+            }
+        }
+
+        // 2. Voxel Mesh (weld_contacts = true)
+        input.mesh.weld_contacts = true;
+        if let Ok(mesh_vw) = generate_mesh(&segments, &input) {
+            let info = mesh_vw.info();
+            let vol = info.element_count as f64 * (h as f64).powi(3);
+            if let Ok(sim) = solve_on_mesh(2, mesh_vw, &input) {
+                println!("Voxel (weld=true) : Nodes={}, Elements={}, Vol={:.5} mm3, R={:.5} Ohm, I={:.5} A",
+                    info.node_count, info.element_count, vol, sim.summary.resistance, sim.summary.total_current);
+            } else {
+                println!("Voxel (weld=true) : Nodes={}, Elements={}, Vol={:.5} mm3, Solve failed (Disconnected?)",
+                    info.node_count, info.element_count, vol);
+            }
+        }
+
+        // 3. Tetrahedral Mesh
+        input.mesh.mesh_type = MeshType::Tetrahedral;
+        if let Ok(mesh_t) = generate_mesh(&segments, &input) {
+            let info = mesh_t.info();
+            let mut tet_vol = 0.0;
+            for t in &mesh_t.tets {
+                let p = [
+                    f3(mesh_t.nodes[t[0] as usize]),
+                    f3(mesh_t.nodes[t[1] as usize]),
+                    f3(mesh_t.nodes[t[2] as usize]),
+                    f3(mesh_t.nodes[t[3] as usize]),
+                ];
+                tet_vol += crate::assemble::tet_gradients(p).0;
+            }
+            if let Ok(sim) = solve_on_mesh(3, mesh_t, &input) {
+                println!("Tetrahedral        : Nodes={}, Elements={}, Vol={:.5} mm3, R={:.5} Ohm, I={:.5} A",
+                    info.node_count, info.element_count, tet_vol, sim.summary.resistance, sim.summary.total_current);
+            } else {
+                println!("Tetrahedral        : Nodes={}, Elements={}, Vol={:.5} mm3, Solve failed (Disconnected?)",
+                    info.node_count, info.element_count, tet_vol);
+            }
+        }
+    }
+    println!("===============================================================");
+}
+
 
 
