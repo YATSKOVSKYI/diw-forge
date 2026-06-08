@@ -47,6 +47,7 @@ pub struct SolvedSimulation {
 pub struct CachedSimulation {
     pub mesh: FemMesh,
     pub potential: Vec<f64>,
+    #[serde(skip, default)]
     pub fields: Vec<post::ElementField>,
     pub summary: FemResultSummary,
     pub input: SimulationInput,
@@ -61,6 +62,9 @@ pub struct CachedSimulation {
 
 impl CachedSimulation {
     pub fn ensure_nodal_field_cache(&mut self) {
+        if self.fields.is_empty() && !self.potential.is_empty() {
+            self.fields = post::element_fields(&self.mesh, &self.potential);
+        }
         if self.jn.is_some() {
             return;
         }
