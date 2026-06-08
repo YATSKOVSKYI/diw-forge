@@ -259,7 +259,6 @@ export function FemSimulation() {
   const setFemMode = useApp((s) => s.setFemMode);
   const femStepPath = useApp((s) => s.femStepPath);
   const setFemStepPath = useApp((s) => s.setFemStepPath);
-  const femStepFaces = useApp((s) => s.femStepFaces);
   const setFemStepFaces = useApp((s) => s.setFemStepFaces);
   const femSourceFaces = useApp((s) => s.femSourceFaces);
   const setFemSourceFaces = useApp((s) => s.setFemSourceFaces);
