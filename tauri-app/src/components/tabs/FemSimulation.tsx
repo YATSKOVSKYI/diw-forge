@@ -36,6 +36,7 @@ import {
   femSampleField,
   femMeshGeometry,
   femImportCache,
+  femExportCache,
   defaultSimulationInput,
   type SimulationInput,
   type FemResultSummary,
@@ -380,31 +381,55 @@ export function FemSimulation() {
       });
     }
 
-    if (!femCache?.cache) {
-      if (femCache?.summary) {
-        setResult(femCache.summary as FemResultSummary);
-        setMesh((femCache.summary as FemResultSummary).mesh);
-      }
-      return;
-    }
     let alive = true;
     (async () => {
-      try {
-        const summary = await femImportCache(femCache.cache);
-        if (!alive) return;
-        setResult(summary);
-        setMesh(summary.mesh);
-        const payload = await femGetVisualizationData(summary.result_id);
-        if (alive) setViz(payload);
+      // 1. Try to restore visualization directly from the in-memory registry (very common on tab switching)
+      if (femCache?.summary) {
+        const rId = (femCache.summary as FemResultSummary).result_id;
         try {
-          const geo = await femMeshGeometry(summary.result_id);
-          if (alive) setMeshGeom(geo);
-        } catch {
-          /* non-fatal */
+          const payload = await femGetVisualizationData(rId);
+          if (!alive) return;
+          setResult(femCache.summary as FemResultSummary);
+          setMesh((femCache.summary as FemResultSummary).mesh);
+          setViz(payload);
+          try {
+            const geo = await femMeshGeometry(rId);
+            if (alive) setMeshGeom(geo);
+          } catch {
+            /* non-fatal */
+          }
+          return; // Successfully restored from in-memory registry!
+        } catch (e) {
+          console.log("Result not found in active registry, trying to import cache blob...", e);
         }
-      } catch {
-        /* cache incompatible — user can just re-run */
-        if (alive && femCache.summary) {
+      }
+
+      // 2. If it's not in the memory registry, try to import the cache from the saved blob
+      if (femCache?.cache) {
+        try {
+          const summary = await femImportCache(femCache.cache);
+          if (!alive) return;
+          setResult(summary);
+          setMesh(summary.mesh);
+          const payload = await femGetVisualizationData(summary.result_id);
+          if (alive) setViz(payload);
+          try {
+            const geo = await femMeshGeometry(summary.result_id);
+            if (alive) setMeshGeom(geo);
+          } catch {
+            /* non-fatal */
+          }
+        } catch (err) {
+          console.error("Cache import failed:", err);
+          /* cache incompatible/outdated - fall back to summary only */
+          if (alive && femCache.summary) {
+            setResult(femCache.summary as FemResultSummary);
+            setMesh((femCache.summary as FemResultSummary).mesh);
+          }
+        }
+      } else {
+        // No cache blob available, but we have a summary - display it
+        if (alive && femCache?.summary) {
           setResult(femCache.summary as FemResultSummary);
           setMesh((femCache.summary as FemResultSummary).mesh);
         }
@@ -654,16 +679,20 @@ export function FemSimulation() {
       setCut(nextCut);
       // Persist the solved simulation into the project so it survives reloads
       // without re-meshing/re-solving.
+      let exportedCache = null;
       try {
-        // Set cache to null to prevent transferring the massive CachedSimulation blob over the bridge.
-        // This resolves WebView OOM crashes and project saving RangeErrors.
+        exportedCache = await femExportCache(res.result_id);
+      } catch (err) {
+        console.warn("Failed to export simulation cache:", err);
+      }
+      try {
         setFemCache({
           input,
           vizOpts: nextVizOpts,
           display,
           cut: nextCut,
           summary: res,
-          cache: null,
+          cache: exportedCache,
         });
       } catch {
         /* non-fatal: results still usable this session */

@@ -471,8 +471,9 @@ pub fn fem_export_cache(result_id: u64) -> Result<CachedSimulation, String> {
 /// Re-import a previously exported cache blob, registering it under a fresh
 /// `result_id` (returned) so all the visualization commands work against it.
 #[tauri::command]
-pub fn fem_import_cache(cache: CachedSimulation) -> Result<FemResultSummary, String> {
+pub fn fem_import_cache(mut cache: CachedSimulation) -> Result<FemResultSummary, String> {
     let id = next_id();
+    cache.ensure_nodal_field_cache();
     let cached = cache.with_id(id);
     let summary = cached.summary.clone();
     registry()
