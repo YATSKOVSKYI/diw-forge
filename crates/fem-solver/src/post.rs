@@ -322,15 +322,19 @@ pub fn build_visualization(
 /// makes the field C0-continuous across voxel faces (shared nodes), so
 /// streamlines flow smoothly along filaments and across junctions, and — because
 /// it is only defined on conductive voxels — they can never leave the solid.
+/// A continuous J field obtained by averaging element-wise J onto nodes.  This
+/// makes the field C0-continuous across voxel faces (shared nodes), so
+/// streamlines flow smoothly along filaments and across junctions, and — because
+/// it is only defined on conductive voxels — they can never leave the solid.
 struct NodalField<'a> {
     mesh: &'a FemMesh,
     /// Node-averaged current density J, A/mm².
     jn: Vec<[f64; 3]>,
     /// Node potential (for colour-by-V), V.
     vn: &'a [f64],
-    /// Tet meshes have no structured grid → bin tets into voxel cells for
-    /// O(1)-ish point location.  Keyed by `(k*ny+j)*nx+i`.
-    tet_bins: std::collections::HashMap<i64, Vec<u32>>,
+    /// Flat grid offsets and indices (CSR representation of the spatial hash).
+    tet_bin_offsets: Vec<u32>,
+    tet_bin_indices: Vec<u32>,
 }
 
 impl<'a> NodalField<'a> {
@@ -359,11 +363,16 @@ impl<'a> NodalField<'a> {
             }
         }
 
-        // Spatial hash for tet point-location.
-        let mut tet_bins = std::collections::HashMap::new();
+        // Spatial grid for tet point-location (flat CSR structure).
+        let mut tet_bin_offsets = Vec::new();
+        let mut tet_bin_indices = Vec::new();
+        
         if !mesh.tets.is_empty() {
             let h = mesh.h;
-            let (nx, ny) = (mesh.dims[0] as i64, mesh.dims[1] as i64);
+            let (nx, ny, nz) = (mesh.dims[0] as i64, mesh.dims[1] as i64, mesh.dims[2] as i64);
+            let n_cells = (nx * ny * nz) as usize;
+            let mut cell_counts = vec![0u32; n_cells];
+            
             let vox = |c: [f32; 3]| -> [i64; 3] {
                 [
                     ((c[0] - mesh.origin[0]) / h).floor() as i64,
@@ -371,6 +380,41 @@ impl<'a> NodalField<'a> {
                     ((c[2] - mesh.origin[2]) / h).floor() as i64,
                 ]
             };
+
+            // Pass 1: Count overlaps per grid cell
+            for t in &mesh.tets {
+                let mut lo = [i64::MAX; 3];
+                let mut hi = [i64::MIN; 3];
+                for &nd in t {
+                    let b = vox(mesh.nodes[nd as usize]);
+                    for d in 0..3 {
+                        lo[d] = lo[d].min(b[d]);
+                        hi[d] = hi[d].max(b[d]);
+                    }
+                }
+                for k in lo[2].max(0)..=hi[2].min(nz - 1) {
+                    for j in lo[1].max(0)..=hi[1].min(ny - 1) {
+                        for i in lo[0].max(0)..=hi[0].min(nx - 1) {
+                            let cell_idx = (k * ny + j) * nx + i;
+                            cell_counts[cell_idx as usize] += 1;
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: Prefix sum to compute offsets
+            tet_bin_offsets = vec![0u32; n_cells + 1];
+            let mut sum = 0u32;
+            for c in 0..n_cells {
+                tet_bin_offsets[c] = sum;
+                sum += cell_counts[c];
+            }
+            tet_bin_offsets[n_cells] = sum;
+
+            // Pass 3: Populate indices into flat array
+            tet_bin_indices = vec![0u32; sum as usize];
+            let mut write_heads = tet_bin_offsets.clone();
+            
             for (ti, t) in mesh.tets.iter().enumerate() {
                 let mut lo = [i64::MAX; 3];
                 let mut hi = [i64::MIN; 3];
@@ -381,18 +425,26 @@ impl<'a> NodalField<'a> {
                         hi[d] = hi[d].max(b[d]);
                     }
                 }
-                for k in lo[2]..=hi[2] {
-                    for j in lo[1]..=hi[1] {
-                        for i in lo[0]..=hi[0] {
-                            let key = (k * ny + j) * nx + i;
-                            tet_bins.entry(key).or_insert_with(Vec::new).push(ti as u32);
+                for k in lo[2].max(0)..=hi[2].min(nz - 1) {
+                    for j in lo[1].max(0)..=hi[1].min(ny - 1) {
+                        for i in lo[0].max(0)..=hi[0].min(nx - 1) {
+                            let cell_idx = ((k * ny + j) * nx + i) as usize;
+                            let write_idx = write_heads[cell_idx] as usize;
+                            tet_bin_indices[write_idx] = ti as u32;
+                            write_heads[cell_idx] += 1;
                         }
                     }
                 }
             }
         }
 
-        Self { mesh, jn, vn: v, tet_bins }
+        Self {
+            mesh,
+            jn,
+            vn: v,
+            tet_bin_offsets,
+            tet_bin_indices,
+        }
     }
 
     /// Sample (J, V) at world point `p`, or `None` outside the conductive domain.
@@ -449,10 +501,12 @@ impl<'a> NodalField<'a> {
         if i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz {
             return None;
         }
-        let key = (k * ny + j) * nx + i;
-        let bin = self.tet_bins.get(&key)?;
-        for &ti in bin {
-            let t = &m.tets[ti as usize];
+        let cell_idx = (k * ny + j) * nx + i;
+        let start = self.tet_bin_offsets[cell_idx as usize] as usize;
+        let end = self.tet_bin_offsets[cell_idx as usize + 1] as usize;
+        for idx in start..end {
+            let ti = self.tet_bin_indices[idx] as usize;
+            let t = &m.tets[ti];
             let pts = [
                 f3(m.nodes[t[0] as usize]),
                 f3(m.nodes[t[1] as usize]),
@@ -508,6 +562,7 @@ impl<'a> NodalField<'a> {
         best
     }
 }
+
 
 /// Barycentric weights of `p` in tet `pts`, or `None` if outside (small tol).
 fn tet_bary(p: [f64; 3], pts: [[f64; 3]; 4]) -> Option<[f64; 4]> {
