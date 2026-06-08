@@ -37,6 +37,7 @@ import {
 } from "./types";
 
 type View = "iso" | "top" | "front" | "right";
+import type { FaceMesh } from "./fem";
 
 const SCENE_BACKGROUND: Record<"light" | "dark", number> = {
   light: 0xf8f8fa,
@@ -122,6 +123,9 @@ export class ThreeScene {
   private running = true;
   private femProgressActive = false;
   private loopFn?: (now: number) => void;
+  private cadGroup: THREE.Group | null = null;
+  private cadFaces: THREE.Mesh[] = [];
+  private currentFemMode: 'scaffold' | 'brep' = 'scaffold';
   private simProgressUniform = { value: 999999.0 };
   private preSimModelMatrix: THREE.Matrix4 | null = null;
 
@@ -2420,6 +2424,132 @@ export class ThreeScene {
       cur = cur.parent;
     }
     return "model";
+  }
+
+  setCadRep(faces: FaceMesh[] | null) {
+    if (this.cadGroup) {
+      this.modelGroup.remove(this.cadGroup);
+      this.cadGroup.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.geometry.dispose();
+          if (Array.isArray(child.material)) {
+            child.material.forEach((m) => m.dispose());
+          } else {
+            child.material.dispose();
+          }
+        }
+      });
+      this.cadGroup = null;
+      this.cadFaces = [];
+    }
+
+    if (!faces || faces.length === 0) {
+      return;
+    }
+
+    this.cadGroup = new THREE.Group();
+    this.cadGroup.name = "cadRep";
+
+    for (const f of faces) {
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.Float32BufferAttribute(f.positions, 3));
+      geom.setAttribute("normal", new THREE.Float32BufferAttribute(f.normals, 3));
+      geom.setIndex(f.indices);
+
+      // Default premium semi-transparent material
+      const mat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color("#4aa0d5"),
+        roughness: 0.2,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.5,
+        side: THREE.DoubleSide,
+      });
+
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.name = `face_${f.face_id}`;
+      mesh.userData = {
+        faceId: f.face_id,
+        solidId: f.solid_id,
+        type: "cad_face",
+      };
+
+      this.cadGroup.add(mesh);
+      this.cadFaces.push(mesh);
+    }
+
+    this.modelGroup.add(this.cadGroup);
+    
+    // Auto-fit to CAD model bounds
+    const box = new THREE.Box3();
+    box.setFromObject(this.cadGroup);
+    this.fitToBounds(box.min, box.max);
+    
+    // Sync visibility of model layers based on current mode
+    this.setFemMode(this.currentFemMode);
+  }
+
+  setFemMode(mode: 'scaffold' | 'brep') {
+    this.currentFemMode = mode;
+    if (this.mesh) {
+      this.mesh.visible = (mode === 'scaffold');
+    }
+    if (this.edgeLines) {
+      this.edgeLines.visible = (mode === 'scaffold');
+    }
+    if (this.electrodesGroup) {
+      this.electrodesGroup.visible = (mode === 'scaffold');
+    }
+    if (this.trimPlanesGroup) {
+      this.trimPlanesGroup.visible = (mode === 'scaffold');
+    }
+    if (this.cadGroup) {
+      this.cadGroup.visible = (mode === 'brep');
+    }
+  }
+
+  setCadSelections(sourceFaces: number[], sinkFaces: number[]) {
+    const sourceSet = new Set(sourceFaces);
+    const sinkSet = new Set(sinkFaces);
+
+    for (const mesh of this.cadFaces) {
+      const faceId = mesh.userData.faceId;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (sourceSet.has(faceId)) {
+        mat.color.set("#ff3366");
+        mat.opacity = 0.85;
+      } else if (sinkSet.has(faceId)) {
+        mat.color.set("#33aaff");
+        mat.opacity = 0.85;
+      } else {
+        mat.color.set("#4aa0d5");
+        mat.opacity = 0.5;
+      }
+      mat.needsUpdate = true;
+    }
+  }
+
+  raycastCadFace(clientX: number, clientY: number): { faceId: number; solidId: number } | null {
+    if (!this.cadGroup || !this.cadGroup.visible) return null;
+    const el = this.renderer.domElement;
+    const rect = el.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left)  / rect.width)  * 2 - 1;
+    const ndcY = (-(clientY - rect.top) / rect.height) * 2 + 1;
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+
+    const hits = raycaster.intersectObjects(this.cadFaces, true);
+    if (hits.length === 0) return null;
+
+    const hitObj = hits[0].object;
+    if (hitObj.userData && hitObj.userData.type === "cad_face") {
+      return {
+        faceId: hitObj.userData.faceId,
+        solidId: hitObj.userData.solidId,
+      };
+    }
+    return null;
   }
 
 
