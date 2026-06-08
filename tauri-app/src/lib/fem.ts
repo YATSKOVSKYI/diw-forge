@@ -243,6 +243,34 @@ export function femExportResults(
   return invoke<string>("fem_export_results", { resultId, format, path });
 }
 
+export interface FaceMesh {
+  face_id: number;
+  solid_id: number;
+  positions: number[];
+  normals: number[];
+  indices: number[];
+}
+
+export function femImportStepFile(path: string): Promise<FaceMesh[]> {
+  return invoke<FaceMesh[]>("fem_import_step_file", { path });
+}
+
+export function femRunBrepSimulation(
+  path: string,
+  targetElementSize: number,
+  sourceFaces: number[],
+  sinkFaces: number[],
+  sigma: number,
+): Promise<FemResultSummary> {
+  return invoke<FemResultSummary>("fem_run_brep_simulation", {
+    path,
+    targetElementSize,
+    sourceFaces,
+    sinkFaces,
+    sigma,
+  });
+}
+
 // ── Defaults ────────────────────────────────────────────────────────────────────
 
 export function defaultSimulationInput(filamentDiameter: number): SimulationInput {
