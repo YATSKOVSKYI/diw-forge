@@ -39,6 +39,8 @@ fn block_input(sigma: f64, voltage: f64, h: f32) -> SimulationInput {
             tolerance: 1e-12,
             max_iterations: 20_000,
             preconditioner: Preconditioner::Jacobi,
+            max_threads: None,
+            max_ram_mb: None,
         },
         max_glyphs: 0,
     }
@@ -226,7 +228,7 @@ fn streamlines_stay_inside_domain() {
         color_by_potential: false,
         seed_mode: SeedMode::SourceFace,
         seed_subdiv: 1,
-    }, None).unwrap();
+    });
     assert!(!sl.counts.is_empty(), "expected some streamlines");
     let tol = h; // one cell of slack
     let n = sl.positions.len() / 3;
