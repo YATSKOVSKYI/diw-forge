@@ -354,6 +354,7 @@ export function FemTab() {
   const layerMax    = useApp((s) => s.layerMax);
   const secVis      = useApp((s) => s.sectionVisible);
   const precision   = useApp((s) => s.precision);
+  const femMode     = useApp((s) => s.femMode);
 
   const stepVal = precision === 4 ? 0.0001 : precision === 3 ? 0.001 : precision === 2 ? 0.01 : 0.1;
 
@@ -533,7 +534,9 @@ export function FemTab() {
       {/* ── Steady-state DC conduction solver (V, E, J, I, R, σ_eff) ─────────── */}
       <FemSimulation />
 
-      <Section title="Simulation preparation">
+      {femMode === "scaffold" && (
+        <>
+          <Section title="Simulation preparation">
         <Switch
           label="Trim terminals"
           hint="Trim filaments at terminal boundaries"
@@ -1047,6 +1050,8 @@ export function FemTab() {
           </div>
         </div>
       </Section>
+        </>
+      )}
     </>
   );
 }
