@@ -1,0 +1,424 @@
+use cadcore::{
+    math::{Point3, Vec3, UnitVec3, Frame3},
+    geom::{Plane3, CylSurf, SphereSurf, TorusSurf},
+    topo::{BRep, Face, FaceGeom, FaceNormal, FaceExtent},
+};
+use serde::{Serialize, Deserialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FaceMesh {
+    pub face_id: u32,
+    pub solid_id: u32,
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    pub indices: Vec<u32>,
+}
+
+/// Tessellate all faces in a BRep solid and return a flat list of face meshes.
+pub fn tessellate_brep(brep: &BRep) -> Vec<FaceMesh> {
+    let mut meshes = Vec::new();
+
+    for (fid, face) in &brep.faces {
+        let face_id_raw = fid.hash() as u32; // Extract numeric ID from slotmap key
+        let mut solid_id_raw = 0u32;
+        if let Some(shell) = brep.shells.get(face.shell) {
+            solid_id_raw = shell.solid.hash() as u32;
+        }
+
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut indices = Vec::new();
+
+        // Check face normal sense
+        let normal_scale = match face.normal {
+            FaceNormal::Same => 1.0f32,
+            FaceNormal::Reversed => -1.0f32,
+        };
+
+        match &face.extent {
+            FaceExtent::Disk { radius } => {
+                if let FaceGeom::Plane(plane) = &face.geom {
+                    tessellate_disk(plane, *radius, normal_scale, &mut positions, &mut normals, &mut indices);
+                }
+            }
+            FaceExtent::PartialDisk { radius, start_angle, end_angle } => {
+                if let FaceGeom::Plane(plane) = &face.geom {
+                    tessellate_partial_disk(plane, *radius, *start_angle, *end_angle, normal_scale, &mut positions, &mut normals, &mut indices);
+                }
+            }
+            FaceExtent::Polygon { points } => {
+                if let FaceGeom::Plane(plane) = &face.geom {
+                    tessellate_polygon(plane, points, normal_scale, &mut positions, &mut normals, &mut indices);
+                }
+            }
+            FaceExtent::Cylinder { length, .. } => {
+                if let FaceGeom::Cylinder(cyl) = &face.geom {
+                    tessellate_cylinder(cyl, *length, 0.0, std::f32::consts::TAU as f64, cyl.frame.x, normal_scale, &mut positions, &mut normals, &mut indices);
+                }
+            }
+            FaceExtent::PartialCylinder { length, arc_start_angle, arc_end_angle, arc_ref_dir } => {
+                if let FaceGeom::Cylinder(cyl) = &face.geom {
+                    tessellate_cylinder(cyl, *length, *arc_start_angle, *arc_end_angle, *arc_ref_dir, normal_scale, &mut positions, &mut normals, &mut indices);
+                }
+            }
+            FaceExtent::CylinderArcFace { length, arc_start_angle, arc_end_angle, arc_ref_dir } => {
+                if let FaceGeom::Cylinder(cyl) = &face.geom {
+                    tessellate_cylinder(cyl, *length, *arc_start_angle, *arc_end_angle, *arc_ref_dir, normal_scale, &mut positions, &mut normals, &mut indices);
+                }
+            }
+            FaceExtent::RoundedRectCap { xmin, xmax, zmin, zmax, radius, y, plus_y } => {
+                if let FaceGeom::Plane(plane) = &face.geom {
+                    tessellate_rounded_rect_cap(plane, *xmin, *xmax, *zmin, *zmax, *radius, *y, *plus_y, normal_scale, &mut positions, &mut normals, &mut indices);
+                }
+            }
+            _ => {
+                // Fallback based on geometry type
+                match &face.geom {
+                    FaceGeom::Sphere(sphere) => {
+                        tessellate_sphere(sphere, normal_scale, &mut positions, &mut normals, &mut indices);
+                    }
+                    FaceGeom::Plane(plane) => {
+                        // Planar fallback: disk of default radius
+                        tessellate_disk(plane, 2.0, normal_scale, &mut positions, &mut normals, &mut indices);
+                    }
+                    FaceGeom::Cylinder(cyl) => {
+                        tessellate_cylinder(cyl, 10.0, 0.0, std::f32::consts::TAU as f64, cyl.frame.x, normal_scale, &mut positions, &mut normals, &mut indices);
+                    }
+                    FaceGeom::Torus(torus) => {
+                        tessellate_torus(torus, normal_scale, &mut positions, &mut normals, &mut indices);
+                    }
+                }
+            }
+        }
+
+        if !positions.is_empty() {
+            meshes.push(FaceMesh {
+                face_id: face_id_raw,
+                solid_id: solid_id_raw,
+                positions,
+                normals,
+                indices,
+            });
+        }
+    }
+
+    meshes
+}
+
+fn add_vertex(
+    pos: [f32; 3],
+    norm: [f32; 3],
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+) -> u32 {
+    let idx = (positions.len() / 3) as u32;
+    positions.extend_from_slice(&pos);
+    normals.extend_from_slice(&norm);
+    idx
+}
+
+fn tessellate_disk(
+    plane: &Plane3,
+    radius: f64,
+    n_scale: f32,
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+) {
+    let n = (plane.frame.z.as_vec() * n_scale as f64).cast::<f32>().to_array();
+    let center = plane.frame.origin.cast::<f32>().to_array();
+    let c_idx = add_vertex(center, n, positions, normals);
+
+    let segments = 32usize;
+    let mut rim_indices = Vec::with_capacity(segments);
+
+    for i in 0..segments {
+        let theta = (std::f32::consts::TAU * i as f32 / segments as f32) as f64;
+        let pt = plane.frame.origin + plane.frame.x.as_vec() * (radius * theta.cos()) + plane.frame.y.as_vec() * (radius * theta.sin());
+        let r_idx = add_vertex(pt.cast::<f32>().to_array(), n, positions, normals);
+        rim_indices.push(r_idx);
+    }
+
+    for i in 0..segments {
+        let i1 = (i + 1) % segments;
+        // CCW winding: center -> rim[i] -> rim[i1]
+        indices.push(c_idx);
+        if n_scale >= 0.0 {
+            indices.push(rim_indices[i]);
+            indices.push(rim_indices[i1]);
+        } else {
+            indices.push(rim_indices[i1]);
+            indices.push(rim_indices[i]);
+        }
+    }
+}
+
+fn tessellate_partial_disk(
+    plane: &Plane3,
+    radius: f64,
+    start_angle: f64,
+    end_angle: f64,
+    n_scale: f32,
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+) {
+    let n = (plane.frame.z.as_vec() * n_scale as f64).cast::<f32>().to_array();
+    let center = plane.frame.origin.cast::<f32>().to_array();
+    let c_idx = add_vertex(center, n, positions, normals);
+
+    let segments = 16usize;
+    let angle_range = end_angle - start_angle;
+    let mut rim_indices = Vec::with_capacity(segments + 1);
+
+    for i in 0..=segments {
+        let theta = start_angle + (i as f64 / segments as f64) * angle_range;
+        let pt = plane.frame.origin + plane.frame.x.as_vec() * (radius * theta.cos()) + plane.frame.y.as_vec() * (radius * theta.sin());
+        let r_idx = add_vertex(pt.cast::<f32>().to_array(), n, positions, normals);
+        rim_indices.push(r_idx);
+    }
+
+    for i in 0..segments {
+        indices.push(c_idx);
+        if n_scale >= 0.0 {
+            indices.push(rim_indices[i]);
+            indices.push(rim_indices[i + 1]);
+        } else {
+            indices.push(rim_indices[i + 1]);
+            indices.push(rim_indices[i]);
+        }
+    }
+}
+
+fn tessellate_polygon(
+    plane: &Plane3,
+    points: &[Point3],
+    n_scale: f32,
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+) {
+    if points.len() < 3 {
+        return;
+    }
+    let n = (plane.frame.z.as_vec() * n_scale as f64).cast::<f32>().to_array();
+    
+    let mut v_indices = Vec::with_capacity(points.len());
+    for pt in points {
+        let idx = add_vertex(pt.cast::<f32>().to_array(), n, positions, normals);
+        v_indices.push(idx);
+    }
+
+    // Convex fan triangulation
+    for i in 1..points.len() - 1 {
+        indices.push(v_indices[0]);
+        if n_scale >= 0.0 {
+            indices.push(v_indices[i]);
+            indices.push(v_indices[i + 1]);
+        } else {
+            indices.push(v_indices[i + 1]);
+            indices.push(v_indices[i]);
+        }
+    }
+}
+
+fn tessellate_rounded_rect_cap(
+    plane: &Plane3,
+    xmin: f64,
+    xmax: f64,
+    zmin: f64,
+    zmax: f64,
+    _radius: f64,
+    y: f64,
+    plus_y: bool,
+    n_scale: f32,
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+) {
+    // Round rectangle cap acts as a plain flat box face for rendering convenience
+    let norm_dir = if plus_y { plane.frame.y } else { -plane.frame.y };
+    let n = (norm_dir.as_vec() * n_scale as f64).cast::<f32>().to_array();
+
+    // The face lies in XZ plane (relative to parent frame) at Y = y
+    // Compute 4 corner points
+    let p00 = plane.frame.origin + plane.frame.x.as_vec() * xmin + plane.frame.y.as_vec() * y + plane.frame.z.as_vec() * zmin;
+    let p10 = plane.frame.origin + plane.frame.x.as_vec() * xmax + plane.frame.y.as_vec() * y + plane.frame.z.as_vec() * zmin;
+    let p11 = plane.frame.origin + plane.frame.x.as_vec() * xmax + plane.frame.y.as_vec() * y + plane.frame.z.as_vec() * zmax;
+    let p01 = plane.frame.origin + plane.frame.x.as_vec() * xmin + plane.frame.y.as_vec() * y + plane.frame.z.as_vec() * zmax;
+
+    let pts = vec![p00, p10, p11, p01];
+    tessellate_polygon(plane, &pts, n_scale, positions, normals, indices);
+}
+
+fn tessellate_cylinder(
+    cyl: &CylSurf,
+    length: f64,
+    start_angle: f64,
+    end_angle: f64,
+    arc_ref_dir: UnitVec3,
+    n_scale: f32,
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+) {
+    let right = UnitVec3::try_from_vec(cyl.frame.z.as_vec().cross(*arc_ref_dir.as_vec())).unwrap_or(cyl.frame.y);
+
+    let segments = 24usize;
+    let angle_range = end_angle - start_angle;
+    let is_closed = angle_range.abs() >= std::f64::consts::TAU - 1.0e-5;
+
+    let steps = if is_closed { segments } else { segments + 1 };
+    
+    // Generate rings at z = 0 and z = length
+    let mut ring0 = Vec::with_capacity(steps);
+    let mut ring1 = Vec::with_capacity(steps);
+
+    for i in 0..steps {
+        let theta = start_angle + (i as f64 / segments as f64) * angle_range;
+        let normal_dir = arc_ref_dir.as_vec() * theta.cos() + right.as_vec() * theta.sin();
+        let normal_dir_u = UnitVec3::try_from_vec(normal_dir).unwrap_or(cyl.frame.x);
+
+        let n = (normal_dir_u.as_vec() * n_scale as f64).cast::<f32>().to_array();
+        
+        let p0 = cyl.frame.origin + normal_dir_u.as_vec() * cyl.radius;
+        let p1 = p0 + cyl.frame.z.as_vec() * length;
+
+        let idx0 = add_vertex(p0.cast::<f32>().to_array(), n, positions, normals);
+        let idx1 = add_vertex(p1.cast::<f32>().to_array(), n, positions, normals);
+
+        ring0.push(idx0);
+        ring1.push(idx1);
+    }
+
+    // Connect rings with triangles
+    for i in 0..segments {
+        let i1 = (i + 1) % steps;
+        if !is_closed && i1 == 0 {
+            break;
+        }
+
+        let a0 = ring0[i];
+        let a1 = ring0[i1];
+        let b0 = ring1[i];
+        let b1 = ring1[i1];
+
+        // Quad: (a0, a1, b1, b0)
+        if n_scale >= 0.0 {
+            indices.extend([a0, b0, a1,   a1, b0, b1]);
+        } else {
+            indices.extend([a0, a1, b0,   a1, b1, b0]);
+        }
+    }
+}
+
+fn tessellate_sphere(
+    sphere: &SphereSurf,
+    n_scale: f32,
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+) {
+    let lat_segments = 12usize;
+    let lon_segments = 24usize;
+
+    // Grid of vertices
+    let mut grid = Vec::new();
+
+    for j in 0..=lat_segments {
+        let phi = -std::f32::consts::FRAC_PI_2 + (j as f32 / lat_segments as f32) * std::f32::consts::PI;
+        let (sin_phi, cos_phi) = phi.sin_cos();
+
+        let mut row = Vec::new();
+        for i in 0..=lon_segments {
+            let theta = (i as f32 / lon_segments as f32) * std::f32::consts::TAU;
+            let (sin_theta, cos_theta) = theta.sin_cos();
+
+            let nx = cos_phi * cos_theta;
+            let ny = cos_phi * sin_theta;
+            let nz = sin_phi;
+
+            let n_vec = Vec3::new(nx, ny, nz);
+            let n = (n_vec * n_scale).to_array();
+            let pt = sphere.centre + n_vec.cast::<f64>() * sphere.radius;
+
+            let idx = add_vertex(pt.cast::<f32>().to_array(), n, positions, normals);
+            row.push(idx);
+        }
+        grid.push(row);
+    }
+
+    // Triangulate grid
+    for j in 0..lat_segments {
+        for i in 0..lon_segments {
+            let a0 = grid[j][i];
+            let a1 = grid[j][i + 1];
+            let b0 = grid[j + 1][i];
+            let b1 = grid[j + 1][i + 1];
+
+            if n_scale >= 0.0 {
+                indices.extend([a0, a1, b0,   a1, b1, b0]);
+            } else {
+                indices.extend([a0, b0, a1,   a1, b0, b1]);
+            }
+        }
+    }
+}
+
+fn tessellate_torus(
+    torus: &TorusSurf,
+    n_scale: f32,
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+) {
+    // torus is represented as a grid
+    let major_segments = 24usize;
+    let minor_segments = 12usize;
+
+    let mut grid = Vec::new();
+
+    for j in 0..=major_segments {
+        let theta = (j as f32 / major_segments as f32) * std::f32::consts::TAU;
+        let (sin_theta, cos_theta) = theta.sin_cos();
+
+        let mut row = Vec::new();
+        for i in 0..=minor_segments {
+            let phi = (i as f32 / minor_segments as f32) * std::f32::consts::TAU;
+            let (sin_phi, cos_phi) = phi.sin_cos();
+
+            // Point on major circle
+            let major_pt = torus.frame.x.as_vec() * (torus.major_radius * cos_theta as f64) + torus.frame.y.as_vec() * (torus.major_radius * sin_theta as f64);
+            
+            // Radial direction vector of the major circle
+            let radial_dir = torus.frame.x.as_vec() * cos_theta as f64 + torus.frame.y.as_vec() * sin_theta as f64;
+            
+            // Normal direction of torus surface
+            let norm_dir = radial_dir * cos_phi as f64 + torus.frame.z.as_vec() * sin_phi as f64;
+            let norm_dir_u = UnitVec3::try_from_vec(norm_dir).unwrap_or(torus.frame.z);
+
+            let n = (norm_dir_u.as_vec() * n_scale as f64).cast::<f32>().to_array();
+            let pt = torus.frame.origin + major_pt + norm_dir_u.as_vec() * torus.minor_radius;
+
+            let idx = add_vertex(pt.cast::<f32>().to_array(), n, positions, normals);
+            row.push(idx);
+        }
+        grid.push(row);
+    }
+
+    // Triangulate grid
+    for j in 0..major_segments {
+        for i in 0..minor_segments {
+            let a0 = grid[j][i];
+            let a1 = grid[j][i + 1];
+            let b0 = grid[j + 1][i];
+            let b1 = grid[j + 1][i + 1];
+
+            if n_scale >= 0.0 {
+                indices.extend([a0, a1, b0,   a1, b1, b0]);
+            } else {
+                indices.extend([a0, b0, a1,   a1, b0, b1]);
+            }
+        }
+    }
+}
