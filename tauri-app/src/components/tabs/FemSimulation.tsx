@@ -314,6 +314,24 @@ export function FemSimulation() {
     showVectors: true,
   });
   const [display, setDisplay] = useState({ scaffoldOpacity: 1, electrodeOpacity: 1 });
+  const [meshLoadedKey, setMeshLoadedKey] = useState(0);
+
+  useEffect(() => {
+    const scene = sceneRef.get();
+    if (!scene) return;
+    const handleMeshChanged = () => {
+      setMeshLoadedKey((prev) => prev + 1);
+    };
+    scene.addMeshListener(handleMeshChanged);
+    // Trigger immediately if already loaded
+    if (scene.getModelGeometry()) {
+      handleMeshChanged();
+    }
+    return () => {
+      scene.removeMeshListener(handleMeshChanged);
+    };
+  }, []);
+
   const patchViz = (p: Partial<FemVizOptions>) => setVizOpts((s) => ({ ...s, ...p }));
   const patchCut = (p: Partial<typeof cut>) => setCut((s) => ({ ...s, ...p }));
   const patchDisplay = (p: Partial<typeof display>) => setDisplay((s) => ({ ...s, ...p }));
@@ -596,7 +614,7 @@ export function FemSimulation() {
     return () => {
       alive = false;
     };
-  }, [viz, result, vizOpts, cut, meshGeom]);
+  }, [viz, result, vizOpts, cut, meshGeom, meshLoadedKey]);
 
   // Clear the overlay + clip when the tab unmounts.
   useEffect(

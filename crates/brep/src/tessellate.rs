@@ -2,7 +2,7 @@ use slotmap::Key;
 use cadcore::{
     math::{Point3, Vec3, UnitVec3, Frame3},
     geom::{Plane3, CylSurf, SphereSurf, TorusSurf},
-    topo::{BRep, Face, FaceGeom, FaceNormal, FaceExtent},
+    topo::{BRep, Face, FaceGeom, FaceNormal, FaceExtent, EdgeGeom},
 };
 use serde::{Serialize, Deserialize};
 
@@ -62,22 +62,48 @@ pub fn tessellate_brep(brep: &BRep) -> Vec<FaceMesh> {
             }
             FaceExtent::Cylinder { length, .. } => {
                 if let FaceGeom::Cylinder(cyl) = &face.geom {
-                    tessellate_cylinder(cyl, *length, 0.0, std::f32::consts::TAU as f64, cyl.frame.x, normal_scale, &mut positions, &mut normals, &mut indices);
+                    let z_offset = get_face_min_z(brep, face, cyl);
+                    tessellate_cylinder(cyl, *length, z_offset, 0.0, std::f32::consts::TAU as f64, cyl.frame.x, normal_scale, &mut positions, &mut normals, &mut indices);
                 }
             }
             FaceExtent::PartialCylinder { length, arc_start_angle, arc_end_angle, arc_ref_dir } => {
                 if let FaceGeom::Cylinder(cyl) = &face.geom {
-                    tessellate_cylinder(cyl, *length, *arc_start_angle, *arc_end_angle, *arc_ref_dir, normal_scale, &mut positions, &mut normals, &mut indices);
+                    let z_offset = get_face_min_z(brep, face, cyl);
+                    tessellate_cylinder(cyl, *length, z_offset, *arc_start_angle, *arc_end_angle, *arc_ref_dir, normal_scale, &mut positions, &mut normals, &mut indices);
                 }
             }
             FaceExtent::CylinderArcFace { length, arc_start_angle, arc_end_angle, arc_ref_dir } => {
                 if let FaceGeom::Cylinder(cyl) = &face.geom {
-                    tessellate_cylinder(cyl, *length, *arc_start_angle, *arc_end_angle, *arc_ref_dir, normal_scale, &mut positions, &mut normals, &mut indices);
+                    let z_offset = get_face_min_z(brep, face, cyl);
+                    tessellate_cylinder(cyl, *length, z_offset, *arc_start_angle, *arc_end_angle, *arc_ref_dir, normal_scale, &mut positions, &mut normals, &mut indices);
                 }
             }
             FaceExtent::RoundedRectCap { xmin, xmax, zmin, zmax, radius, y, plus_y } => {
                 if let FaceGeom::Plane(plane) = &face.geom {
                     tessellate_rounded_rect_cap(plane, *xmin, *xmax, *zmin, *zmax, *radius, *y, *plus_y, normal_scale, &mut positions, &mut normals, &mut indices);
+                }
+            }
+            FaceExtent::TorusFillet { start_circle, end_circle } => {
+                if let FaceGeom::Torus(torus) = &face.geom {
+                    let c1 = start_circle.frame.origin;
+                    let c2 = end_circle.frame.origin;
+                    let x1 = torus.frame.x.dot_vec(c1 - torus.frame.origin);
+                    let y1 = torus.frame.y.dot_vec(c1 - torus.frame.origin);
+                    let theta_start = y1.atan2(x1);
+
+                    let x2 = torus.frame.x.dot_vec(c2 - torus.frame.origin);
+                    let y2 = torus.frame.y.dot_vec(c2 - torus.frame.origin);
+                    let theta_end = y2.atan2(x2);
+
+                    let mut angle_diff = theta_end - theta_start;
+                    while angle_diff > std::f64::consts::PI {
+                        angle_diff -= std::f32::consts::TAU as f64;
+                    }
+                    while angle_diff < -std::f64::consts::PI {
+                        angle_diff += std::f32::consts::TAU as f64;
+                    }
+
+                    tessellate_torus(torus, theta_start, theta_start + angle_diff, normal_scale, &mut positions, &mut normals, &mut indices);
                 }
             }
             _ => {
@@ -91,10 +117,15 @@ pub fn tessellate_brep(brep: &BRep) -> Vec<FaceMesh> {
                         tessellate_disk(plane, 2.0, normal_scale, &mut positions, &mut normals, &mut indices);
                     }
                     FaceGeom::Cylinder(cyl) => {
-                        tessellate_cylinder(cyl, 10.0, 0.0, std::f32::consts::TAU as f64, cyl.frame.x, normal_scale, &mut positions, &mut normals, &mut indices);
+                        let z_offset = get_face_min_z(brep, face, cyl);
+                        tessellate_cylinder(cyl, 10.0, z_offset, 0.0, std::f32::consts::TAU as f64, cyl.frame.x, normal_scale, &mut positions, &mut normals, &mut indices);
                     }
                     FaceGeom::Torus(torus) => {
-                        tessellate_torus(torus, normal_scale, &mut positions, &mut normals, &mut indices);
+                        if let Some((start, end)) = get_torus_fillet_angles(brep, face, torus) {
+                            tessellate_torus(torus, start, end, normal_scale, &mut positions, &mut normals, &mut indices);
+                        } else {
+                            tessellate_torus(torus, 0.0, std::f32::consts::TAU as f64, normal_scale, &mut positions, &mut normals, &mut indices);
+                        }
                     }
                 }
             }
@@ -112,6 +143,97 @@ pub fn tessellate_brep(brep: &BRep) -> Vec<FaceMesh> {
     }
 
     meshes
+}
+
+fn get_face_min_z(brep: &BRep, face: &Face, cyl: &CylSurf) -> f64 {
+    let mut min_z = f64::MAX;
+
+    let mut process_loop = |lp_id| {
+        if let Some(coedges) = brep.loop_coedges(lp_id) {
+            for ce_id in coedges {
+                if let Some(ce) = brep.coedges.get(ce_id) {
+                    if let Some(edge) = brep.edges.get(ce.edge) {
+                        for vid in [edge.v_start, edge.v_end] {
+                            if let Some(vtx) = brep.vertices.get(vid) {
+                                let z_val = cyl.frame.z.dot_vec(vtx.point - cyl.frame.origin);
+                                min_z = min_z.min(z_val);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    process_loop(face.outer_loop);
+    for &lp_id in &face.inner_loops {
+        process_loop(lp_id);
+    }
+
+    if min_z.is_finite() {
+        min_z
+    } else {
+        0.0
+    }
+}
+
+fn get_torus_fillet_angles(brep: &BRep, face: &Face, torus: &TorusSurf) -> Option<(f64, f64)> {
+    let mut centers = Vec::new();
+
+    let mut process_loop = |lp_id| {
+        if let Some(coedges) = brep.loop_coedges(lp_id) {
+            for ce_id in coedges {
+                if let Some(ce) = brep.coedges.get(ce_id) {
+                    if let Some(edge) = brep.edges.get(ce.edge) {
+                        if let EdgeGeom::Circle(circ) = &edge.geom {
+                            let dist = torus.frame.z.dot_vec(circ.frame.origin - torus.frame.origin).abs();
+                            if dist < 1.0e-2 {
+                                centers.push(circ.frame.origin);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    process_loop(face.outer_loop);
+    for &lp_id in &face.inner_loops {
+        process_loop(lp_id);
+    }
+
+    // Deduplicate centers that are very close to each other
+    let mut unique_centers: Vec<Point3> = Vec::new();
+    for c in centers {
+        if !unique_centers.iter().any(|&uc| (uc - c).length() < 1.0e-2) {
+            unique_centers.push(c);
+        }
+    }
+
+    if unique_centers.len() >= 2 {
+        let c1 = unique_centers[0];
+        let c2 = unique_centers[1];
+
+        let x1 = torus.frame.x.dot_vec(c1 - torus.frame.origin);
+        let y1 = torus.frame.y.dot_vec(c1 - torus.frame.origin);
+        let theta_start = y1.atan2(x1);
+
+        let x2 = torus.frame.x.dot_vec(c2 - torus.frame.origin);
+        let y2 = torus.frame.y.dot_vec(c2 - torus.frame.origin);
+        let theta_end = y2.atan2(x2);
+
+        let mut angle_diff = theta_end - theta_start;
+        while angle_diff > std::f64::consts::PI {
+            angle_diff -= std::f32::consts::TAU as f64;
+        }
+        while angle_diff < -std::f64::consts::PI {
+            angle_diff += std::f32::consts::TAU as f64;
+        }
+
+        Some((theta_start, theta_start + angle_diff))
+    } else {
+        None
+    }
 }
 
 fn add_vertex(
@@ -263,6 +385,7 @@ fn tessellate_rounded_rect_cap(
 fn tessellate_cylinder(
     cyl: &CylSurf,
     length: f64,
+    z_offset: f64,
     start_angle: f64,
     end_angle: f64,
     arc_ref_dir: UnitVec3,
@@ -279,7 +402,7 @@ fn tessellate_cylinder(
 
     let steps = if is_closed { segments } else { segments + 1 };
     
-    // Generate rings at z = 0 and z = length
+    // Generate rings at z = z_offset and z = z_offset + length
     let mut ring0 = Vec::with_capacity(steps);
     let mut ring1 = Vec::with_capacity(steps);
 
@@ -290,7 +413,7 @@ fn tessellate_cylinder(
 
         let n = to_f32_3(normal_dir_u.as_vec() * n_scale as f64);
         
-        let p0 = cyl.frame.origin + normal_dir_u.as_vec() * cyl.radius;
+        let p0 = cyl.frame.origin + normal_dir_u.as_vec() * cyl.radius + cyl.frame.z.as_vec() * z_offset;
         let p1 = p0 + cyl.frame.z.as_vec() * length;
 
         let idx0 = add_vertex(pt_to_f32_3(p0), n, positions, normals);
@@ -300,7 +423,7 @@ fn tessellate_cylinder(
         ring1.push(idx1);
     }
 
-    // Connect rings with triangles
+    // Connect rings with triangles (CCW winding order)
     for i in 0..segments {
         let i1 = (i + 1) % steps;
         if !is_closed && i1 == 0 {
@@ -314,9 +437,9 @@ fn tessellate_cylinder(
 
         // Quad: (a0, a1, b1, b0)
         if n_scale >= 0.0 {
-            indices.extend([a0, b0, a1,   a1, b0, b1]);
-        } else {
             indices.extend([a0, a1, b0,   a1, b1, b0]);
+        } else {
+            indices.extend([a0, b0, a1,   a1, b0, b1]);
         }
     }
 }
@@ -376,6 +499,8 @@ fn tessellate_sphere(
 
 fn tessellate_torus(
     torus: &TorusSurf,
+    start_theta: f64,
+    end_theta: f64,
     n_scale: f32,
     positions: &mut Vec<f32>,
     normals: &mut Vec<f32>,
@@ -386,9 +511,10 @@ fn tessellate_torus(
     let minor_segments = 12usize;
 
     let mut grid = Vec::new();
+    let theta_range = end_theta - start_theta;
 
     for j in 0..=major_segments {
-        let theta = (j as f32 / major_segments as f32) * std::f32::consts::TAU;
+        let theta = start_theta + (j as f32 / major_segments as f32) as f64 * theta_range;
         let (sin_theta, cos_theta) = theta.sin_cos();
 
         let mut row = Vec::new();
