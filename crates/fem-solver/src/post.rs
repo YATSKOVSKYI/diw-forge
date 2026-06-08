@@ -318,126 +318,133 @@ pub fn build_visualization(
 
 // ── Streamlines ─────────────────────────────────────────────────────────────────
 
-/// A continuous J field obtained by averaging element-wise J onto nodes.  This
-/// makes the field C0-continuous across voxel faces (shared nodes), so
-/// streamlines flow smoothly along filaments and across junctions, and — because
-/// it is only defined on conductive voxels — they can never leave the solid.
-/// A continuous J field obtained by averaging element-wise J onto nodes.  This
-/// makes the field C0-continuous across voxel faces (shared nodes), so
-/// streamlines flow smoothly along filaments and across junctions, and — because
-/// it is only defined on conductive voxels — they can never leave the solid.
+/// Pre-calculate the node-averaged current density J and flat tet spatial hash.
+/// This is done once per simulation to avoid O(N) spatial index builds during UI interaction.
+pub fn build_nodal_field_data(
+    mesh: &FemMesh,
+    fields: &[ElementField],
+) -> (Vec<[f64; 3]>, Vec<u32>, Vec<u32>) {
+    let n = mesh.node_count();
+    let mut jn = vec![[0.0f64; 3]; n];
+    let mut cnt = vec![0u32; n];
+    // Average each element's J onto its nodes (hexes then tets — matches the
+    // `fields` ordering produced by `element_fields`).
+    for (e, cell) in mesh.cells().enumerate() {
+        let j = fields[e].j;
+        for &node in cell.ids() {
+            let id = node as usize;
+            jn[id][0] += j[0];
+            jn[id][1] += j[1];
+            jn[id][2] += j[2];
+            cnt[id] += 1;
+        }
+    }
+    for id in 0..n {
+        if cnt[id] > 0 {
+            let c = cnt[id] as f64;
+            jn[id][0] /= c;
+            jn[id][1] /= c;
+            jn[id][2] /= c;
+        }
+    }
+
+    // Spatial grid for tet point-location (flat CSR structure).
+    let mut tet_bin_offsets = Vec::new();
+    let mut tet_bin_indices = Vec::new();
+    
+    if !mesh.tets.is_empty() {
+        let h = mesh.h;
+        let (nx, ny, nz) = (mesh.dims[0] as i64, mesh.dims[1] as i64, mesh.dims[2] as i64);
+        let n_cells = (nx * ny * nz) as usize;
+        let mut cell_counts = vec![0u32; n_cells];
+        
+        let vox = |c: [f32; 3]| -> [i64; 3] {
+            [
+                ((c[0] - mesh.origin[0]) / h).floor() as i64,
+                ((c[1] - mesh.origin[1]) / h).floor() as i64,
+                ((c[2] - mesh.origin[2]) / h).floor() as i64,
+            ]
+        };
+
+        // Pass 1: Count overlaps per grid cell
+        for t in &mesh.tets {
+            let mut lo = [i64::MAX; 3];
+            let mut hi = [i64::MIN; 3];
+            for &nd in t {
+                let b = vox(mesh.nodes[nd as usize]);
+                for d in 0..3 {
+                    lo[d] = lo[d].min(b[d]);
+                    hi[d] = hi[d].max(b[d]);
+                }
+            }
+            for k in lo[2].max(0)..=hi[2].min(nz - 1) {
+                for j in lo[1].max(0)..=hi[1].min(ny - 1) {
+                    for i in lo[0].max(0)..=hi[0].min(nx - 1) {
+                        let cell_idx = (k * ny + j) * nx + i;
+                        cell_counts[cell_idx as usize] += 1;
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Prefix sum to compute offsets
+        tet_bin_offsets = vec![0u32; n_cells + 1];
+        let mut sum = 0u32;
+        for c in 0..n_cells {
+            tet_bin_offsets[c] = sum;
+            sum += cell_counts[c];
+        }
+        tet_bin_offsets[n_cells] = sum;
+
+        // Pass 3: Populate indices into flat array
+        tet_bin_indices = vec![0u32; sum as usize];
+        let mut write_heads = tet_bin_offsets.clone();
+        
+        for (ti, t) in mesh.tets.iter().enumerate() {
+            let mut lo = [i64::MAX; 3];
+            let mut hi = [i64::MIN; 3];
+            for &nd in t {
+                let b = vox(mesh.nodes[nd as usize]);
+                for d in 0..3 {
+                    lo[d] = lo[d].min(b[d]);
+                    hi[d] = hi[d].max(b[d]);
+                }
+            }
+            for k in lo[2].max(0)..=hi[2].min(nz - 1) {
+                for j in lo[1].max(0)..=hi[1].min(ny - 1) {
+                    for i in lo[0].max(0)..=hi[0].min(nx - 1) {
+                        let cell_idx = ((k * ny + j) * nx + i) as usize;
+                        let write_idx = write_heads[cell_idx] as usize;
+                        tet_bin_indices[write_idx] = ti as u32;
+                        write_heads[cell_idx] += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    (jn, tet_bin_offsets, tet_bin_indices)
+}
+
 struct NodalField<'a> {
     mesh: &'a FemMesh,
     /// Node-averaged current density J, A/mm².
-    jn: Vec<[f64; 3]>,
+    jn: &'a [[f64; 3]],
     /// Node potential (for colour-by-V), V.
     vn: &'a [f64],
     /// Flat grid offsets and indices (CSR representation of the spatial hash).
-    tet_bin_offsets: Vec<u32>,
-    tet_bin_indices: Vec<u32>,
+    tet_bin_offsets: &'a [u32],
+    tet_bin_indices: &'a [u32],
 }
 
 impl<'a> NodalField<'a> {
-    fn build(mesh: &'a FemMesh, fields: &[ElementField], v: &'a [f64]) -> Self {
-        let n = mesh.node_count();
-        let mut jn = vec![[0.0f64; 3]; n];
-        let mut cnt = vec![0u32; n];
-        // Average each element's J onto its nodes (hexes then tets — matches the
-        // `fields` ordering produced by `element_fields`).
-        for (e, cell) in mesh.cells().enumerate() {
-            let j = fields[e].j;
-            for &node in cell.ids() {
-                let id = node as usize;
-                jn[id][0] += j[0];
-                jn[id][1] += j[1];
-                jn[id][2] += j[2];
-                cnt[id] += 1;
-            }
-        }
-        for id in 0..n {
-            if cnt[id] > 0 {
-                let c = cnt[id] as f64;
-                jn[id][0] /= c;
-                jn[id][1] /= c;
-                jn[id][2] /= c;
-            }
-        }
-
-        // Spatial grid for tet point-location (flat CSR structure).
-        let mut tet_bin_offsets = Vec::new();
-        let mut tet_bin_indices = Vec::new();
-        
-        if !mesh.tets.is_empty() {
-            let h = mesh.h;
-            let (nx, ny, nz) = (mesh.dims[0] as i64, mesh.dims[1] as i64, mesh.dims[2] as i64);
-            let n_cells = (nx * ny * nz) as usize;
-            let mut cell_counts = vec![0u32; n_cells];
-            
-            let vox = |c: [f32; 3]| -> [i64; 3] {
-                [
-                    ((c[0] - mesh.origin[0]) / h).floor() as i64,
-                    ((c[1] - mesh.origin[1]) / h).floor() as i64,
-                    ((c[2] - mesh.origin[2]) / h).floor() as i64,
-                ]
-            };
-
-            // Pass 1: Count overlaps per grid cell
-            for t in &mesh.tets {
-                let mut lo = [i64::MAX; 3];
-                let mut hi = [i64::MIN; 3];
-                for &nd in t {
-                    let b = vox(mesh.nodes[nd as usize]);
-                    for d in 0..3 {
-                        lo[d] = lo[d].min(b[d]);
-                        hi[d] = hi[d].max(b[d]);
-                    }
-                }
-                for k in lo[2].max(0)..=hi[2].min(nz - 1) {
-                    for j in lo[1].max(0)..=hi[1].min(ny - 1) {
-                        for i in lo[0].max(0)..=hi[0].min(nx - 1) {
-                            let cell_idx = (k * ny + j) * nx + i;
-                            cell_counts[cell_idx as usize] += 1;
-                        }
-                    }
-                }
-            }
-
-            // Pass 2: Prefix sum to compute offsets
-            tet_bin_offsets = vec![0u32; n_cells + 1];
-            let mut sum = 0u32;
-            for c in 0..n_cells {
-                tet_bin_offsets[c] = sum;
-                sum += cell_counts[c];
-            }
-            tet_bin_offsets[n_cells] = sum;
-
-            // Pass 3: Populate indices into flat array
-            tet_bin_indices = vec![0u32; sum as usize];
-            let mut write_heads = tet_bin_offsets.clone();
-            
-            for (ti, t) in mesh.tets.iter().enumerate() {
-                let mut lo = [i64::MAX; 3];
-                let mut hi = [i64::MIN; 3];
-                for &nd in t {
-                    let b = vox(mesh.nodes[nd as usize]);
-                    for d in 0..3 {
-                        lo[d] = lo[d].min(b[d]);
-                        hi[d] = hi[d].max(b[d]);
-                    }
-                }
-                for k in lo[2].max(0)..=hi[2].min(nz - 1) {
-                    for j in lo[1].max(0)..=hi[1].min(ny - 1) {
-                        for i in lo[0].max(0)..=hi[0].min(nx - 1) {
-                            let cell_idx = ((k * ny + j) * nx + i) as usize;
-                            let write_idx = write_heads[cell_idx] as usize;
-                            tet_bin_indices[write_idx] = ti as u32;
-                            write_heads[cell_idx] += 1;
-                        }
-                    }
-                }
-            }
-        }
-
+    fn new(
+        mesh: &'a FemMesh,
+        jn: &'a [[f64; 3]],
+        v: &'a [f64],
+        tet_bin_offsets: &'a [u32],
+        tet_bin_indices: &'a [u32],
+    ) -> Self {
         Self {
             mesh,
             jn,
@@ -609,10 +616,30 @@ pub fn sample_points(
     fields: &[ElementField],
     points: &[[f32; 3]],
 ) -> (Vec<f32>, Vec<f32>) {
-    let field = NodalField::build(mesh, fields, v);
+    let (jn, offsets, indices) = build_nodal_field_data(mesh, fields);
+    sample_points_cached(mesh, v, &jn, &offsets, &indices, points, None).unwrap()
+}
+
+pub fn sample_points_cached(
+    mesh: &FemMesh,
+    v: &[f64],
+    jn: &[[f64; 3]],
+    tet_bin_offsets: &[u32],
+    tet_bin_indices: &[u32],
+    points: &[[f32; 3]],
+    cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let field = NodalField::new(mesh, jn, v, tet_bin_offsets, tet_bin_indices);
     let mut pot = Vec::with_capacity(points.len());
     let mut jmag = Vec::with_capacity(points.len());
-    for &p in points {
+    for (idx, &p) in points.iter().enumerate() {
+        if idx % 1024 == 0 {
+            if let Some(ref c) = cancel {
+                if c.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("cancelled".to_string());
+                }
+            }
+        }
         match field.sample_or_nearest(p) {
             Some((j, vv)) => {
                 pot.push(vv as f32);
@@ -624,7 +651,7 @@ pub fn sample_points(
             }
         }
     }
-    (pot, jmag)
+    Ok((pot, jmag))
 }
 
 /// Integrate current-flow streamlines that stay strictly inside the conductive
@@ -645,7 +672,33 @@ pub fn streamlines(
     axis: CurrentAxis,
     opts: StreamlineOptions,
 ) -> StreamlinePayload {
-    let field = NodalField::build(mesh, fields, v);
+    let (jn, offsets, indices) = build_nodal_field_data(mesh, fields);
+    streamlines_cached(
+        result_id,
+        mesh,
+        v,
+        &jn,
+        &offsets,
+        &indices,
+        axis,
+        opts,
+        None,
+    )
+    .unwrap()
+}
+
+pub fn streamlines_cached(
+    result_id: u64,
+    mesh: &FemMesh,
+    v: &[f64],
+    jn: &[[f64; 3]],
+    tet_bin_offsets: &[u32],
+    tet_bin_indices: &[u32],
+    axis: CurrentAxis,
+    opts: StreamlineOptions,
+    cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<StreamlinePayload, String> {
+    let field = NodalField::new(mesh, jn, v, tet_bin_offsets, tet_bin_indices);
     let h = mesh.h;
     let step = (opts.step_scale.max(0.05) * h) as f64;
     let max_steps = opts.max_steps.max(2);
@@ -671,7 +724,7 @@ pub fn streamlines(
     let integrate = |seed: [f32; 3], sign: f64,
                      positions: &mut Vec<f32>,
                      scalar: &mut Vec<f32>,
-                     counts: &mut Vec<u32>| {
+                     counts: &mut Vec<u32>| -> Result<(), String> {
         let start_len = positions.len();
         let start_scalar = scalar.len();
         let mut p = seed;
@@ -679,6 +732,11 @@ pub fn streamlines(
         let mut last_rec = [f32::INFINITY; 3];
 
         for _ in 0..max_steps {
+            if let Some(ref c) = cancel {
+                if c.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("cancelled".to_string());
+                }
+            }
             let Some((_d0, mag, vv)) = dir(p) else { break };
 
             // Record (decimated) vertex.
@@ -717,6 +775,7 @@ pub fn streamlines(
         } else {
             counts.push(verts);
         }
+        Ok(())
     };
 
     match opts.seed_mode {
@@ -745,6 +804,11 @@ pub fn streamlines(
                 .collect();
             let mut seed_idx = 0usize;
             for (e, cell) in mesh.cells().enumerate() {
+                if let Some(ref c) = cancel {
+                    if c.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err("cancelled".to_string());
+                    }
+                }
                 if !cell.ids().iter().any(|n| src.contains(n)) {
                     continue;
                 }
@@ -754,7 +818,7 @@ pub fn streamlines(
                             let mut s = fields[e].center;
                             s[b] += ob;
                             s[c] += oc;
-                            integrate(s, 1.0, &mut positions, &mut scalar, &mut counts);
+                            integrate(s, 1.0, &mut positions, &mut scalar, &mut counts)?;
                         }
                     }
                 }
@@ -763,19 +827,24 @@ pub fn streamlines(
         }
         SeedMode::Volume => {
             for (e, f) in fields.iter().enumerate() {
+                if let Some(ref c) = cancel {
+                    if c.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err("cancelled".to_string());
+                    }
+                }
                 if e % seed_stride != 0 {
                     continue;
                 }
                 match opts.direction {
                     StreamlineDirection::Forward => {
-                        integrate(f.center, 1.0, &mut positions, &mut scalar, &mut counts)
+                        integrate(f.center, 1.0, &mut positions, &mut scalar, &mut counts)?;
                     }
                     StreamlineDirection::Backward => {
-                        integrate(f.center, -1.0, &mut positions, &mut scalar, &mut counts)
+                        integrate(f.center, -1.0, &mut positions, &mut scalar, &mut counts)?;
                     }
                     StreamlineDirection::Both => {
-                        integrate(f.center, 1.0, &mut positions, &mut scalar, &mut counts);
-                        integrate(f.center, -1.0, &mut positions, &mut scalar, &mut counts);
+                        integrate(f.center, 1.0, &mut positions, &mut scalar, &mut counts)?;
+                        integrate(f.center, -1.0, &mut positions, &mut scalar, &mut counts)?;
                     }
                 }
             }
@@ -783,13 +852,13 @@ pub fn streamlines(
     }
 
     let sr = range(scalar.iter().map(|&x| x as f64));
-    StreamlinePayload {
+    Ok(StreamlinePayload {
         result_id,
         positions,
         scalar,
         counts,
         scalar_range: [sr[0] as f32, sr[1] as f32],
-    }
+    })
 }
 
 /// Sample the field on a cut plane (scalar potential + J vectors per element

@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fem_solver::types::{
     CutPlaneOptions, CutPlanePayload, FemResultSummary, MeshInfo, SimulationInput,
@@ -49,9 +49,47 @@ use crate::fem_prep::{trim_segments, ScaffoldBounds, TrimPlanes, TrimSide};
 // ── Result registry ───────────────────────────────────────────────────────────
 
 /// Process-wide store of solved simulations, keyed by `result_id`.
-fn registry() -> &'static Mutex<HashMap<u64, CachedSimulation>> {
-    static REG: OnceLock<Mutex<HashMap<u64, CachedSimulation>>> = OnceLock::new();
+fn registry() -> &'static Mutex<HashMap<u64, Arc<CachedSimulation>>> {
+    static REG: OnceLock<Mutex<HashMap<u64, Arc<CachedSimulation>>>> = OnceLock::new();
     REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct CancelState {
+    streamlines: Option<Arc<AtomicBool>>,
+    sample_field: Option<Arc<AtomicBool>>,
+}
+
+fn cancel_registry() -> &'static Mutex<HashMap<u64, CancelState>> {
+    static REG: OnceLock<Mutex<HashMap<u64, CancelState>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_streamline_token(result_id: u64) -> Arc<AtomicBool> {
+    let mut reg = cancel_registry().lock().unwrap();
+    let entry = reg.entry(result_id).or_insert_with(|| CancelState {
+        streamlines: None,
+        sample_field: None,
+    });
+    if let Some(old) = &entry.streamlines {
+        old.store(true, Ordering::Relaxed);
+    }
+    let token = Arc::new(AtomicBool::new(false));
+    entry.streamlines = Some(token.clone());
+    token
+}
+
+fn get_sample_field_token(result_id: u64) -> Arc<AtomicBool> {
+    let mut reg = cancel_registry().lock().unwrap();
+    let entry = reg.entry(result_id).or_insert_with(|| CancelState {
+        streamlines: None,
+        sample_field: None,
+    });
+    if let Some(old) = &entry.sample_field {
+        old.store(true, Ordering::Relaxed);
+    }
+    let token = Arc::new(AtomicBool::new(false));
+    entry.sample_field = Some(token.clone());
+    token
 }
 
 fn next_id() -> u64 {

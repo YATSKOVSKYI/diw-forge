@@ -208,6 +208,10 @@ pub struct SolverSettings {
     pub max_iterations: usize,
     #[serde(default)]
     pub preconditioner: Preconditioner,
+    #[serde(default)]
+    pub max_threads: Option<usize>,
+    #[serde(default)]
+    pub max_ram_mb: Option<usize>,
 }
 
 impl Default for SolverSettings {
@@ -217,6 +221,8 @@ impl Default for SolverSettings {
             tolerance: 1e-8,
             max_iterations: 5000,
             preconditioner: Preconditioner::Jacobi,
+            max_threads: None,
+            max_ram_mb: Some(16384), // 16 GB default
         }
     }
 }
