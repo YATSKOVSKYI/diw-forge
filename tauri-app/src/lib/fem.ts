@@ -75,6 +75,8 @@ export interface MeshInfo {
   element_size: number;
   grid_dims: [number, number, number];
   origin: [number, number, number];
+  quality_min?: number | null;
+  quality_avg?: number | null;
 }
 
 export interface MeshGeometry {
@@ -91,6 +93,8 @@ export interface ConvergenceInfo {
   residual: number;
   converged: boolean;
   solve_ms: number;
+  memory_ram_mb?: number | null;
+  memory_vram_mb?: number | null;
 }
 
 export interface FemResultSummary {

@@ -35,7 +35,6 @@ import {
   femComputeStreamlines,
   femSampleField,
   femMeshGeometry,
-  femExportCache,
   femImportCache,
   defaultSimulationInput,
   type SimulationInput,
@@ -143,6 +142,93 @@ function eng(v: number, unit: string, digits = 4): string {
   const abs = Math.abs(v);
   if (abs !== 0 && (abs < 1e-3 || abs >= 1e5)) return `${v.toExponential(digits - 1)} ${unit}`;
   return `${v.toPrecision(digits)} ${unit}`;
+}
+
+function MeshQualitySection({ mesh }: { mesh: MeshInfo }) {
+  if (mesh.quality_avg == null || mesh.quality_min == null) return null;
+
+  const avg = mesh.quality_avg;
+  const min = mesh.quality_min;
+
+  // Determine status rating and colors (similar to ANSYS)
+  let rating = "Poor";
+  let colorClass = "text-red-400 bg-red-400/10 border-red-500/20";
+  let progressColor = "bg-red-500";
+
+  if (avg >= 0.75) {
+    rating = "Excellent";
+    colorClass = "text-emerald-400 bg-emerald-400/10 border-emerald-500/20";
+    progressColor = "bg-emerald-500";
+  } else if (avg >= 0.50) {
+    rating = "Good";
+    colorClass = "text-green-400 bg-green-400/10 border-green-500/20";
+    progressColor = "bg-green-500";
+  } else if (avg >= 0.30) {
+    rating = "Fair";
+    colorClass = "text-amber-400 bg-amber-400/10 border-amber-500/20";
+    progressColor = "bg-amber-500";
+  }
+
+  const showWarning = min < 0.25;
+
+  return (
+    <div className="rounded-lg border border-border/30 bg-muted/5 p-3 space-y-3">
+      <div className="flex items-center justify-between">
+        <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 flex items-center gap-1.5">
+          <Boxes className="w-3.5 h-3.5 text-primary" /> Mesh Quality Report
+        </div>
+        <span className={cn("text-[9px] px-1.5 py-0.5 rounded-full font-semibold border", colorClass)}>
+          {rating}
+        </span>
+      </div>
+
+      <div className="space-y-2">
+        <div className="space-y-1">
+          <div className="flex justify-between text-[10px] font-mono">
+            <span className="text-muted-foreground">Average Element Quality</span>
+            <span className="text-foreground/90 font-semibold">{(avg * 100).toFixed(1)}% ({avg.toFixed(3)})</span>
+          </div>
+          <div className="h-1.5 w-full bg-secondary/30 rounded-full overflow-hidden">
+            <div className={cn("h-full rounded-full transition-all duration-500", progressColor)} style={{ width: `${avg * 100}%` }} />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex justify-between text-[10px] font-mono">
+            <span className="text-muted-foreground">Worst Element Quality (Min)</span>
+            <span className={cn("font-semibold", min < 0.25 ? "text-amber-400" : "text-foreground/90")}>
+              {(min * 100).toFixed(1)}% ({min.toFixed(3)})
+            </span>
+          </div>
+          <div className="h-1.5 w-full bg-secondary/30 rounded-full overflow-hidden">
+            <div 
+              className={cn("h-full rounded-full transition-all duration-500", min < 0.25 ? "bg-amber-400" : "bg-primary")} 
+              style={{ width: `${min * 100}%` }} 
+            />
+          </div>
+        </div>
+      </div>
+
+      {showWarning && (
+        <div className="rounded-md border border-amber-500/20 bg-amber-500/5 p-2 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-amber-400 font-semibold text-[10px]">
+            <CircleAlert className="w-3.5 h-3.5 shrink-0" /> Actionable Recommendations
+          </div>
+          <ul className="list-disc pl-3.5 text-[9px] text-muted-foreground/90 space-y-1 leading-relaxed">
+            <li>
+              <strong>Finer Resolution</strong>: Reduce <i>Mesh resolution</i> to at most 1/3 or 1/4 of the filament diameter (e.g. <b>{(mesh.element_size * 0.75).toFixed(2)} mm</b> or lower) to resolve rounded segment caps.
+            </li>
+            <li>
+              <strong>Avoid Thin Angles</strong>: Conformal marching tetrahedra are sensitive to near-boundary voxels. Finer meshes lead to better geometric mapping and higher minimum angles.
+            </li>
+            <li>
+              <strong>Check Geometry</strong>: If layers are just barely touching, it creates highly distorted boundary tetrahedra. Ensure a solid layer overlap.
+            </li>
+          </ul>
+        </div>
+      )}
+    </div>
+  );
 }
 
 // ── Main ────────────────────────────────────────────────────────────────────────
@@ -294,7 +380,13 @@ export function FemSimulation() {
       });
     }
 
-    if (!femCache?.cache) return;
+    if (!femCache?.cache) {
+      if (femCache?.summary) {
+        setResult(femCache.summary as FemResultSummary);
+        setMesh((femCache.summary as FemResultSummary).mesh);
+      }
+      return;
+    }
     let alive = true;
     (async () => {
       try {
@@ -312,6 +404,10 @@ export function FemSimulation() {
         }
       } catch {
         /* cache incompatible — user can just re-run */
+        if (alive && femCache.summary) {
+          setResult(femCache.summary as FemResultSummary);
+          setMesh((femCache.summary as FemResultSummary).mesh);
+        }
       }
     })();
     return () => {
@@ -559,14 +655,15 @@ export function FemSimulation() {
       // Persist the solved simulation into the project so it survives reloads
       // without re-meshing/re-solving.
       try {
-        const blob = await femExportCache(res.result_id);
+        // Set cache to null to prevent transferring the massive CachedSimulation blob over the bridge.
+        // This resolves WebView OOM crashes and project saving RangeErrors.
         setFemCache({
           input,
           vizOpts: nextVizOpts,
           display,
           cut: nextCut,
           summary: res,
-          cache: blob,
+          cache: null,
         });
       } catch {
         /* non-fatal: results still usable this session */
@@ -869,18 +966,21 @@ export function FemSimulation() {
           </div>
 
           {mesh && !result && (
-            <div className="rounded-lg border border-border/30 bg-muted/5 p-2 space-y-1">
-              <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60">
-                Mesh preview
+            <div className="space-y-2.5">
+              <div className="rounded-lg border border-border/30 bg-muted/5 p-2 space-y-1">
+                <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60">
+                  Mesh preview
+                </div>
+                <ResultRow k="Nodes" v={mesh.node_count.toLocaleString()} />
+                <ResultRow k="Elements" v={mesh.element_count.toLocaleString()} />
+                <ResultRow k="Boundary faces" v={mesh.boundary_face_count.toLocaleString()} />
+                <ResultRow k="Element size" v={`${mesh.element_size.toFixed(3)} mm`} />
+                <ResultRow
+                  k="Grid"
+                  v={`${mesh.grid_dims[0]}×${mesh.grid_dims[1]}×${mesh.grid_dims[2]}`}
+                />
               </div>
-              <ResultRow k="Nodes" v={mesh.node_count.toLocaleString()} />
-              <ResultRow k="Elements" v={mesh.element_count.toLocaleString()} />
-              <ResultRow k="Boundary faces" v={mesh.boundary_face_count.toLocaleString()} />
-              <ResultRow k="Element size" v={`${mesh.element_size.toFixed(3)} mm`} />
-              <ResultRow
-                k="Grid"
-                v={`${mesh.grid_dims[0]}×${mesh.grid_dims[1]}×${mesh.grid_dims[2]}`}
-              />
+              <MeshQualitySection mesh={mesh} />
             </div>
           )}
 
@@ -940,6 +1040,12 @@ export function FemSimulation() {
             <ResultRow k="Iterations" v={String(result.convergence.iterations)} />
             <ResultRow k="Residual" v={result.convergence.residual.toExponential(2)} />
             <ResultRow k="Solve time" v={`${result.convergence.solve_ms.toFixed(1)} ms`} />
+            {result.convergence.memory_ram_mb != null && (
+              <ResultRow k="CPU Memory" v={`${result.convergence.memory_ram_mb.toFixed(2)} MB`} />
+            )}
+            {result.convergence.memory_vram_mb != null && result.convergence.memory_vram_mb > 0 && (
+              <ResultRow k="GPU VRAM" v={`${result.convergence.memory_vram_mb.toFixed(2)} MB`} />
+            )}
             <div className="flex items-center gap-1.5 pt-0.5">
               {result.convergence.converged ? (
                 <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-semibold">
@@ -952,6 +1058,7 @@ export function FemSimulation() {
               )}
             </div>
           </div>
+          <MeshQualitySection mesh={result.mesh} />
         </Section>
       )}
 
