@@ -128,6 +128,19 @@ export class ThreeScene {
   private currentFemMode: 'scaffold' | 'brep' = 'scaffold';
   private simProgressUniform = { value: 999999.0 };
   private preSimModelMatrix: THREE.Matrix4 | null = null;
+  private meshListeners: (() => void)[] = [];
+
+  addMeshListener(cb: () => void) {
+    this.meshListeners.push(cb);
+  }
+
+  removeMeshListener(cb: () => void) {
+    this.meshListeners = this.meshListeners.filter(l => l !== cb);
+  }
+
+  private notifyMeshListeners() {
+    this.meshListeners.forEach(l => l());
+  }
 
   // ── Orientation gizmo (DOM-driven, no WebGL overhead) ────────────────────
   // Each axis ball is a <button> in React; ThreeScene projects world-axis
@@ -537,6 +550,7 @@ export class ThreeScene {
     this.mesh = new THREE.Mesh(geom, this.material);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
+    this.mesh.visible = (this.currentFemMode === 'scaffold');
 
     // Custom depth & distance materials for shadow reveal
     const customDepthMat = new THREE.MeshDepthMaterial({
@@ -555,7 +569,7 @@ export class ThreeScene {
       if (edgesGeom && this.renderState.cad_edges) {
         this.edgeLines = new THREE.LineSegments(edgesGeom, this.edgeMaterial);
         this.edgeLines.renderOrder = 2;
-        this.edgeLines.visible = true;
+        this.edgeLines.visible = (this.currentFemMode === 'scaffold');
         this.edgeLines.userData.threshold = this.renderState.cad_edge_threshold;
         this.modelGroup.add(this.edgeLines);
       }
@@ -573,6 +587,8 @@ export class ThreeScene {
     if (this.currentScaffold) {
       this.setScaffold(this.currentScaffold);
     }
+    this.setFemMode(this.currentFemMode);
+    this.notifyMeshListeners();
   }
 
   // ── FEM field visualization host ───────────────────────────────────────────
@@ -2456,18 +2472,19 @@ export class ThreeScene {
       geom.setAttribute("normal", new THREE.Float32BufferAttribute(f.normals, 3));
       geom.setIndex(f.indices);
 
-      // Default premium semi-transparent material
+      // Default premium neutral opaque material (prevents transparent sorting artifacts)
       const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color("#4aa0d5"),
-        roughness: 0.2,
+        color: new THREE.Color("#e2e8f0"), // Sleek neutral light gray
+        roughness: 0.5,
         metalness: 0.1,
-        transparent: true,
-        opacity: 0.5,
+        transparent: false,
         side: THREE.DoubleSide,
       });
 
       const mesh = new THREE.Mesh(geom, mat);
       mesh.name = `face_${f.face_id}`;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       mesh.userData = {
         faceId: f.face_id,
         solidId: f.solid_id,
@@ -2506,6 +2523,7 @@ export class ThreeScene {
     if (this.cadGroup) {
       this.cadGroup.visible = (mode === 'brep');
     }
+    this.updateStencilCaps();
   }
 
   setCadSelections(sourceFaces: number[], sinkFaces: number[]) {
@@ -2516,14 +2534,17 @@ export class ThreeScene {
       const faceId = mesh.userData.faceId;
       const mat = mesh.material as THREE.MeshStandardMaterial;
       if (sourceSet.has(faceId)) {
-        mat.color.set("#ff3366");
-        mat.opacity = 0.85;
+        mat.color.set("#ff3366"); // Solid vibrant red for source
+        mat.transparent = false;
+        mat.opacity = 1.0;
       } else if (sinkSet.has(faceId)) {
-        mat.color.set("#33aaff");
-        mat.opacity = 0.85;
+        mat.color.set("#33aaff"); // Solid vibrant blue for sink
+        mat.transparent = false;
+        mat.opacity = 1.0;
       } else {
-        mat.color.set("#4aa0d5");
-        mat.opacity = 0.5;
+        mat.color.set("#e2e8f0"); // Solid neutral gray
+        mat.transparent = false;
+        mat.opacity = 1.0;
       }
       mat.needsUpdate = true;
     }
@@ -2648,7 +2669,7 @@ export class ThreeScene {
 
     this.edgeLines = new THREE.LineSegments(edges, this.edgeMaterial);
     this.edgeLines.renderOrder = 2;
-    this.edgeLines.visible = this.renderState.cad_edges;
+    this.edgeLines.visible = this.renderState.cad_edges && (this.currentFemMode === 'scaffold');
     this.edgeLines.userData.threshold = this.renderState.cad_edge_threshold;
     this.modelGroup.add(this.edgeLines);
   }
@@ -2678,7 +2699,7 @@ export class ThreeScene {
     const isFemOrFigures = this.currentTab === "fem" || this.currentTab === "figures";
     
     // Stencil caps are active when in the FEM/Figures tab, trim is enabled and applied, and we have a valid mesh
-    if (!s || !s.trim_enabled || !s.trim_applied || !isFemOrFigures || !this.mesh || !this.mesh.geometry) {
+    if (this.currentFemMode === 'brep' || !s || !s.trim_enabled || !s.trim_applied || !isFemOrFigures || !this.mesh || !this.mesh.geometry) {
       return;
     }
 
@@ -3444,6 +3465,7 @@ export class ThreeScene {
 
     // Add electrodesGroup to modelGroup so they follow its transformations (rotate/pan/scale)
     this.modelGroup.add(this.electrodesGroup);
+    this.setFemMode(this.currentFemMode);
   }
 
   // ── Print simulation ─────────────────────────────────────────────────────────

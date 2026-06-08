@@ -304,8 +304,7 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
                     let p_start = brep.vertices.get(v_start).unwrap().point;
                     let p_end = brep.vertices.get(v_end).unwrap().point;
                     let d_vec = p_end - p_start;
-                    let len = d_vec.length();
-                    let dir = if len > 1e-9 { d_vec / len } else { Vec3::X };
+                    let dir = UnitVec3::try_from_vec(d_vec).unwrap_or(UnitVec3::X);
                     EdgeGeom::Line(Line3::new(p_start, dir))
                 };
 
