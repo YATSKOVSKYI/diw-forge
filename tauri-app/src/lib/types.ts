@@ -223,6 +223,7 @@ export interface ProjectSettingsV1 {
   femSinkFaces?: number[];
   femTargetElementSize?: number;
   femSigma?: number;
+  femMeshType?: 'voxel' | 'tetrahedral';
 }
 
 /** Versioned on-disk project format. */

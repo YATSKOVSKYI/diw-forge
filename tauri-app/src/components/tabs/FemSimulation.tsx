@@ -268,6 +268,8 @@ export function FemSimulation() {
   const setFemTargetElementSize = useApp((s) => s.setFemTargetElementSize);
   const femSigma = useApp((s) => s.femSigma);
   const setFemSigma = useApp((s) => s.setFemSigma);
+  const femMeshType = useApp((s) => s.femMeshType);
+  const setFemMeshType = useApp((s) => s.setFemMeshType);
 
   const [input, setInput] = useState<SimulationInput>(() => {
     const base = defaultSimulationInput(scaffold.filament_diameter);
@@ -721,6 +723,7 @@ export function FemSimulation() {
           femSourceFaces,
           femSinkFaces,
           femSigma,
+          femMeshType,
         );
         if (useApp.getState().femCancelTriggered) return;
         setResult(res);
@@ -755,7 +758,7 @@ export function FemSimulation() {
           setFemCache({
             input: {
               ...input,
-              mesh: { ...input.mesh, target_element_size: femTargetElementSize },
+              mesh: { ...input.mesh, target_element_size: femTargetElementSize, mesh_type: femMeshType },
               sigma_scaffold: femSigma,
             },
             vizOpts: nextVizOpts,
@@ -1080,8 +1083,23 @@ export function FemSimulation() {
               onChange={setFemSigma}
             />
 
+            <Segmented<"voxel" | "tetrahedral">
+              label="Mesh type"
+              value={femMeshType}
+              onChange={setFemMeshType}
+              options={[
+                { value: "voxel", label: "Voxel (hex)" },
+                { value: "tetrahedral", label: "Tetrahedral" },
+              ]}
+            />
+            <p className="text-[9px] text-muted-foreground/70 leading-normal">
+              {femMeshType === "tetrahedral"
+                ? "Conformal tetrahedral mesh (marching-tets) following the CAD boundary surfaces. Accurate but heavier to build."
+                : "Structured voxel/hex mesh — fast to build, blocky surface."}
+            </p>
+
             <NumField
-              label="Target voxel size"
+              label={femMeshType === "voxel" ? "Target voxel size" : "Mesh resolution (element size)"}
               unit="mm"
               value={femTargetElementSize}
               step={0.05}

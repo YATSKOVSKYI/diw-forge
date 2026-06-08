@@ -554,6 +554,7 @@ pub async fn fem_run_brep_simulation(
     source_faces: Vec<u32>,
     sink_faces: Vec<u32>,
     sigma: f64,
+    mesh_type: fem_solver::types::MeshType,
 ) -> Result<FemResultSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let report = emitter(window);
@@ -565,14 +566,27 @@ pub async fn fem_run_brep_simulation(
         let brep = brep::read_step_to_brep(&contents)
             .map_err(|e| format!("failed to parse STEP: {}", e))?;
 
-        report("Voxelizing geometry", 0.2);
-        let mesh = brep::build_voxel_mesh_from_brep(
-            &brep,
-            target_element_size,
-            &source_faces,
-            &sink_faces,
-            sigma,
-        )?;
+        report("Meshing geometry", 0.2);
+        let mesh = match mesh_type {
+            fem_solver::types::MeshType::Voxel => {
+                brep::build_voxel_mesh_from_brep(
+                    &brep,
+                    target_element_size,
+                    &source_faces,
+                    &sink_faces,
+                    sigma,
+                )?
+            }
+            fem_solver::types::MeshType::Tetrahedral => {
+                brep::build_tet_mesh_from_brep(
+                    &brep,
+                    target_element_size,
+                    &source_faces,
+                    &sink_faces,
+                    sigma,
+                )?
+            }
+        };
 
         report("Solving Conduction Problem", 0.4);
         
@@ -594,7 +608,7 @@ pub async fn fem_run_brep_simulation(
             mesh: fem_solver::types::MeshSettings {
                 target_element_size: target_element_size as f32,
                 refine_electrodes: false,
-                mesh_type: fem_solver::types::MeshType::Voxel,
+                mesh_type,
                 weld_contacts: false,
             },
             solver: fem_solver::types::SolverSettings {

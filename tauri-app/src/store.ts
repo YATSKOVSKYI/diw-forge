@@ -157,6 +157,7 @@ interface AppState {
   femSinkFaces: number[];
   femTargetElementSize: number;
   femSigma: number;
+  femMeshType: 'voxel' | 'tetrahedral';
   setFemMode: (mode: 'scaffold' | 'brep') => void;
   setFemStepPath: (path: string | null) => void;
   setFemStepFaces: (faces: FaceMesh[]) => void;
@@ -164,6 +165,7 @@ interface AppState {
   setFemSinkFaces: (faces: number[]) => void;
   setFemTargetElementSize: (size: number) => void;
   setFemSigma: (sigma: number) => void;
+  setFemMeshType: (type: 'voxel' | 'tetrahedral') => void;
   loadProject:        (p: ProjectFileV1) => void;
   getProject:         () => ProjectFileV1;
 
@@ -603,6 +605,7 @@ export const useApp = create<AppState>((set, get) => ({
   femSinkFaces: [],
   femTargetElementSize: 0.2,
   femSigma: 1.0,
+  femMeshType: 'voxel',
   setFemMode: (mode) => set({ femMode: mode }),
   setFemStepPath: (path) => set({ femStepPath: path }),
   setFemStepFaces: (faces) => set({ femStepFaces: faces }),
@@ -610,6 +613,7 @@ export const useApp = create<AppState>((set, get) => ({
   setFemSinkFaces: (faces) => set({ femSinkFaces: faces }),
   setFemTargetElementSize: (size) => set({ femTargetElementSize: size }),
   setFemSigma: (sigma) => set({ femSigma: sigma }),
+  setFemMeshType: (type) => set({ femMeshType: type }),
 
   loadProject: (p) => set((s) => {
     const settings = p.settings;
@@ -657,6 +661,7 @@ export const useApp = create<AppState>((set, get) => ({
       femSinkFaces: settings?.femSinkFaces ?? s.femSinkFaces,
       femTargetElementSize: settings?.femTargetElementSize ?? s.femTargetElementSize,
       femSigma: settings?.femSigma ?? s.femSigma,
+      femMeshType: settings?.femMeshType ?? s.femMeshType,
       projectDirty: false,
     };
   }),
@@ -696,6 +701,7 @@ export const useApp = create<AppState>((set, get) => ({
         femSinkFaces: s.femSinkFaces,
         femTargetElementSize: s.femTargetElementSize,
         femSigma: s.femSigma,
+        femMeshType: s.femMeshType,
       },
     };
   },
