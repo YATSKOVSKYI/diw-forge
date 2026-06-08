@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
+import { save, open } from "@tauri-apps/plugin-dialog";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
@@ -24,6 +24,7 @@ import {
   Zap,
   CircleCheck,
   CircleAlert,
+  FolderOpen,
 } from "lucide-react";
 import {
   femGenerateMesh,
@@ -47,6 +48,8 @@ import {
   type FemGeometryOptions,
   type VisualizationPayload,
   type MeshGeometry,
+  femImportStepFile,
+  femRunBrepSimulation,
 } from "@/lib/fem";
 
 // ── Small inline numeric field (sci-notation friendly, unlike a slider) ─────────
@@ -250,6 +253,22 @@ export function FemSimulation() {
   const setFemLegend = useApp((s) => s.setFemLegend);
   const setFemProgress = useApp((s) => s.setFemProgress);
   const femProgress = useApp((s) => s.femProgress);
+
+  // B-Rep CAD simulation state
+  const femMode = useApp((s) => s.femMode);
+  const setFemMode = useApp((s) => s.setFemMode);
+  const femStepPath = useApp((s) => s.femStepPath);
+  const setFemStepPath = useApp((s) => s.setFemStepPath);
+  const femStepFaces = useApp((s) => s.femStepFaces);
+  const setFemStepFaces = useApp((s) => s.setFemStepFaces);
+  const femSourceFaces = useApp((s) => s.femSourceFaces);
+  const setFemSourceFaces = useApp((s) => s.setFemSourceFaces);
+  const femSinkFaces = useApp((s) => s.femSinkFaces);
+  const setFemSinkFaces = useApp((s) => s.setFemSinkFaces);
+  const femTargetElementSize = useApp((s) => s.femTargetElementSize);
+  const setFemTargetElementSize = useApp((s) => s.setFemTargetElementSize);
+  const femSigma = useApp((s) => s.femSigma);
+  const setFemSigma = useApp((s) => s.setFemSigma);
 
   const [input, setInput] = useState<SimulationInput>(() => {
     const base = defaultSimulationInput(scaffold.filament_diameter);
@@ -629,7 +648,40 @@ export function FemSimulation() {
     setFemLegend(entries);
   }, [result, vizOpts, cut, setFemLegend]);
 
+  async function onImportStep() {
+    setError(null);
+    try {
+      const path = await open({
+        multiple: false,
+        filters: [{ name: "STEP CAD Model", extensions: ["step", "stp"] }],
+      });
+      if (!path || typeof path !== "string") return;
+
+      setBusy("mesh");
+      setFemProgress({ active: true, stage: "Importing STEP CAD model...", fraction: 0 });
+      
+      const faces = await femImportStepFile(path);
+      setFemStepPath(path);
+      setFemStepFaces(faces);
+      setFemSourceFaces([]);
+      setFemSinkFaces([]);
+
+      const scene = sceneRef.get();
+      scene?.setCadRep(faces);
+      scene?.setCadSelections([], []);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+      setFemProgress({ active: false });
+    }
+  }
+
   async function onGenerateMesh() {
+    if (femMode === "brep") {
+      onRun();
+      return;
+    }
     if (!parsed) return;
     setBusy("mesh");
     setError(null);
@@ -651,6 +703,83 @@ export function FemSimulation() {
   }
 
   async function onRun() {
+    if (femMode === "brep") {
+      if (!femStepPath) {
+        setError("Please load a STEP file first.");
+        return;
+      }
+      if (femSourceFaces.length === 0 || femSinkFaces.length === 0) {
+        setError("Please select at least one Source face and one Sink face in the viewport.");
+        return;
+      }
+      setBusy("solve");
+      setError(null);
+      setFemProgress({ active: true, stage: "Solving B-Rep conduction...", fraction: 0 });
+      try {
+        const res = await femRunBrepSimulation(
+          femStepPath,
+          femTargetElementSize,
+          femSourceFaces,
+          femSinkFaces,
+          femSigma,
+        );
+        if (useApp.getState().femCancelTriggered) return;
+        setResult(res);
+        setMesh(res.mesh);
+
+        // Pull the visualization payload for the 3D overlay
+        const payload = await femGetVisualizationData(res.result_id);
+        setViz(payload);
+
+        // Boundary geometry for the mesh wireframe
+        try {
+          setMeshGeom(await femMeshGeometry(res.result_id));
+        } catch {
+          /* non-fatal */
+        }
+
+        // Set viz defaults from B-Rep mesh
+        const midX = res.mesh.origin[0] + (res.mesh.grid_dims[0] * res.mesh.element_size) / 2;
+        const nextVizOpts = { ...vizOpts, elementSize: res.mesh.element_size };
+        const nextCut = { ...cut, axis: "x" as CurrentAxis, position: midX };
+        setVizOpts(nextVizOpts);
+        setCut(nextCut);
+
+        // Persist simulation cache
+        let exportedCache = null;
+        try {
+          exportedCache = await femExportCache(res.result_id);
+        } catch (err) {
+          console.warn("Failed to export B-Rep simulation cache:", err);
+        }
+        try {
+          setFemCache({
+            input: {
+              ...input,
+              mesh: { ...input.mesh, target_element_size: femTargetElementSize },
+              sigma_scaffold: femSigma,
+            },
+            vizOpts: nextVizOpts,
+            display,
+            cut: nextCut,
+            summary: res,
+            cache: exportedCache,
+          });
+        } catch {
+          /* non-fatal */
+        }
+      } catch (e) {
+        if (useApp.getState().femCancelTriggered) return;
+        setError(String(e));
+      } finally {
+        if (!useApp.getState().femCancelTriggered) {
+          setBusy(null);
+          setFemProgress({ active: false });
+        }
+      }
+      return;
+    }
+
     if (!parsed) return;
     setBusy("solve");
     setError(null);
@@ -723,9 +852,12 @@ export function FemSimulation() {
     setError(null);
     setFemCache(null); // drop the persisted cache for this structure
     setFemLegend(null);
+    setFemSourceFaces([]);
+    setFemSinkFaces([]);
     const s = sceneRef.get();
     s?.clearFemOverlay();
     s?.setFemClip(null);
+    s?.setCadSelections([], []);
   }
 
   async function onExport(format: "json" | "csv") {
@@ -747,167 +879,300 @@ export function FemSimulation() {
   return (
     <>
       <Section title="DC conduction simulation">
-        {noGeometry && (
-          <div className="rounded-lg border border-dashed border-border/60 bg-muted/5 p-3 text-center text-[10px] text-muted-foreground">
-            Load or generate a scaffold first — the FEM domain is built from the
-            printed filament geometry.
-          </div>
-        )}
-
-        <Switch
-          label="Enable FEM simulation"
-          hint="Steady-state div(σ·∇V)=0 with ideal electrode contacts"
-          checked={input.enabled}
-          onChange={(v) => patch({ enabled: v })}
+        <Segmented<'scaffold' | 'brep'>
+          label="Simulation Domain"
+          value={femMode}
+          onChange={(v) => {
+            setFemMode(v);
+            sceneRef.get()?.setFemMode(v);
+          }}
+          options={[
+            { value: "scaffold", label: "G-code Scaffold" },
+            { value: "brep", label: "CAD B-Rep STEP" },
+          ]}
         />
 
-        {input.enabled && (
-          <div className="space-y-3 pt-1">
-            <Segmented<"voltage" | "current">
-              label="Drive (input excitation)"
-              value={input.input_mode}
-              onChange={(v) => patch({ input_mode: v })}
-              options={[
-                { value: "voltage", label: "Voltage (V)" },
-                { value: "current", label: "Current (A)" },
-              ]}
-            />
-            {input.input_mode === "voltage" ? (
-              <NumField
-                label="Input voltage ΔV (V_in)"
-                unit="V"
-                value={input.voltage}
-                onChange={(v) => patch({ voltage: v })}
-              />
-            ) : (
-              <NumField
-                label="Input current I"
-                unit="A"
-                value={input.input_current}
-                onChange={(v) => patch({ input_current: v })}
-              />
-            )}
-            <NumField
-              label="Scaffold conductivity σ (material)"
-              unit="S/mm"
-              value={input.sigma_scaffold}
-              onChange={(v) => patch({ sigma_scaffold: v })}
-            />
-            {input.electrode_mode === "solid_silver" && (
-              <NumField
-                label="Silver conductivity σ_Ag"
-                unit="S/mm"
-                value={input.sigma_silver}
-                onChange={(v) => patch({ sigma_silver: v })}
-              />
+        {femMode === "scaffold" ? (
+          <>
+            {noGeometry && (
+              <div className="rounded-lg border border-dashed border-border/60 bg-muted/5 p-3 text-center text-[10px] text-muted-foreground mt-2">
+                Load or generate a scaffold first — the FEM domain is built from the
+                printed filament geometry.
+              </div>
             )}
 
-            <Segmented<"dirichlet_contact" | "solid_silver">
-              label="Electrode mode"
-              value={input.electrode_mode}
-              onChange={(v) => patch({ electrode_mode: v })}
-              options={[
-                { value: "dirichlet_contact", label: "Dirichlet contact" },
-                { value: "solid_silver", label: "Solid silver" },
-              ]}
-            />
+            <div className="mt-2">
+              <Switch
+                label="Enable FEM simulation"
+                hint="Steady-state div(σ·∇V)=0 with ideal electrode contacts"
+                checked={input.enabled}
+                onChange={(v) => patch({ enabled: v })}
+              />
+            </div>
 
-            <Segmented<CurrentAxis>
-              label="Current axis"
-              value={input.current_axis}
-              onChange={(v) => patch({ current_axis: v })}
-              options={[
-                { value: "x", label: "X" },
-                { value: "y", label: "Y" },
-                { value: "z", label: "Z" },
-              ]}
-            />
-
-            {/* Which electrode is the source (drive) and which is ground.
-                Labels follow the chosen axis so the geometry is unambiguous. */}
-            {(() => {
-              const a = input.current_axis;
-              const minLabel = a === "x" ? "Left (−X)" : a === "y" ? "Front (−Y)" : "Bottom (−Z)";
-              const maxLabel = a === "x" ? "Right (+X)" : a === "y" ? "Back (+Y)" : "Top (+Z)";
-              const driveWord = input.input_mode === "current" ? "current" : "voltage";
-              return (
-                <div className="space-y-1.5">
-                  <Segmented<"min" | "max">
-                    label="Source electrode (drive)"
-                    value={input.source_at_max ? "max" : "min"}
-                    onChange={(v) => patch({ source_at_max: v === "max" })}
-                    options={[
-                      { value: "min", label: minLabel },
-                      { value: "max", label: maxLabel },
-                    ]}
+            {input.enabled && (
+              <div className="space-y-3 pt-1">
+                <Segmented<"voltage" | "current">
+                  label="Drive (input excitation)"
+                  value={input.input_mode}
+                  onChange={(v) => patch({ input_mode: v })}
+                  options={[
+                    { value: "voltage", label: "Voltage (V)" },
+                    { value: "current", label: "Current (A)" },
+                  ]}
+                />
+                {input.input_mode === "voltage" ? (
+                  <NumField
+                    label="Input voltage ΔV (V_in)"
+                    unit="V"
+                    value={input.voltage}
+                    onChange={(v) => patch({ voltage: v })}
                   />
-                  <p className="text-[9px] text-muted-foreground/70 leading-normal">
-                    {`${input.source_at_max ? maxLabel : minLabel} electrode applies the ${driveWord}; ${
-                      input.source_at_max ? minLabel : maxLabel
-                    } is ground (0 V). Current flows between them along ${a.toUpperCase()}.`}
-                  </p>
-                </div>
-              );
-            })()}
+                ) : (
+                  <NumField
+                    label="Input current I"
+                    unit="A"
+                    value={input.input_current}
+                    onChange={(v) => patch({ input_current: v })}
+                  />
+                )}
+                <NumField
+                  label="Scaffold conductivity σ (material)"
+                  unit="S/mm"
+                  value={input.sigma_scaffold}
+                  onChange={(v) => patch({ sigma_scaffold: v })}
+                />
+                {input.electrode_mode === "solid_silver" && (
+                  <NumField
+                    label="Silver conductivity σ_Ag"
+                    unit="S/mm"
+                    value={input.sigma_silver}
+                    onChange={(v) => patch({ sigma_silver: v })}
+                  />
+                )}
 
-            {/* Effective length */}
-            <Segmented<EffectiveLengthMode["mode"]>
-              label="Effective length L_eff"
-              value={input.effective_length.mode}
-              onChange={(m) =>
-                patch({
-                  effective_length:
-                    m === "user_defined"
-                      ? { mode: "user_defined", value: result?.effective_length ?? mesh?.element_size ?? 1 }
-                      : ({ mode: m } as EffectiveLengthMode),
-                })
-              }
-              options={[
-                { value: "full", label: "Full" },
-                { value: "auto_trimmed", label: "Trimmed" },
-                { value: "user_defined", label: "Custom" },
-              ]}
+                <Segmented<"dirichlet_contact" | "solid_silver">
+                  label="Electrode mode"
+                  value={input.electrode_mode}
+                  onChange={(v) => patch({ electrode_mode: v })}
+                  options={[
+                    { value: "dirichlet_contact", label: "Dirichlet contact" },
+                    { value: "solid_silver", label: "Solid silver" },
+                  ]}
+                />
+
+                <Segmented<CurrentAxis>
+                  label="Current axis"
+                  value={input.current_axis}
+                  onChange={(v) => patch({ current_axis: v })}
+                  options={[
+                    { value: "x", label: "X" },
+                    { value: "y", label: "Y" },
+                    { value: "z", label: "Z" },
+                  ]}
+                />
+
+                {(() => {
+                  const a = input.current_axis;
+                  const minLabel = a === "x" ? "Left (−X)" : a === "y" ? "Front (−Y)" : "Bottom (−Z)";
+                  const maxLabel = a === "x" ? "Right (+X)" : a === "y" ? "Back (+Y)" : "Top (+Z)";
+                  const driveWord = input.input_mode === "current" ? "current" : "voltage";
+                  return (
+                    <div className="space-y-1.5">
+                      <Segmented<"min" | "max">
+                        label="Source electrode (drive)"
+                        value={input.source_at_max ? "max" : "min"}
+                        onChange={(v) => patch({ source_at_max: v === "max" })}
+                        options={[
+                          { value: "min", label: minLabel },
+                          { value: "max", label: maxLabel },
+                        ]}
+                      />
+                      <p className="text-[9px] text-muted-foreground/70 leading-normal">
+                        {`${input.source_at_max ? maxLabel : minLabel} electrode applies the ${driveWord}; ${
+                          input.source_at_max ? minLabel : maxLabel
+                        } is ground (0 V). Current flows between them along ${a.toUpperCase()}.`}
+                      </p>
+                    </div>
+                  );
+                })()}
+
+                {/* Effective length */}
+                <Segmented<EffectiveLengthMode["mode"]>
+                  label="Effective length L_eff"
+                  value={input.effective_length.mode}
+                  onChange={(m) =>
+                    patch({
+                      effective_length:
+                        m === "user_defined"
+                          ? { mode: "user_defined", value: result?.effective_length ?? mesh?.element_size ?? 1 }
+                          : ({ mode: m } as EffectiveLengthMode),
+                    })
+                  }
+                  options={[
+                    { value: "full", label: "Full" },
+                    { value: "auto_trimmed", label: "Trimmed" },
+                    { value: "user_defined", label: "Custom" },
+                  ]}
+                />
+                {input.effective_length.mode === "user_defined" && (
+                  <NumField
+                    label="L_eff value"
+                    unit="mm"
+                    value={input.effective_length.value}
+                    onChange={(v) => patch({ effective_length: { mode: "user_defined", value: v } })}
+                  />
+                )}
+
+                {/* Cross-section */}
+                <Segmented<CrossSectionMode["mode"]>
+                  label="Cross-section A_eff"
+                  value={input.cross_section.mode}
+                  onChange={(m) =>
+                    patch({
+                      cross_section:
+                        m === "user_defined"
+                          ? { mode: "user_defined", value: result?.effective_area ?? 1 }
+                          : ({ mode: m } as CrossSectionMode),
+                    })
+                  }
+                  options={[
+                    { value: "bounding_box", label: "Bbox" },
+                    { value: "conductive", label: "Conductive" },
+                    { value: "user_defined", label: "Custom" },
+                  ]}
+                />
+                {input.cross_section.mode === "user_defined" && (
+                  <NumField
+                    label="A_eff value"
+                    unit="mm²"
+                    value={input.cross_section.value}
+                    onChange={(v) => patch({ cross_section: { mode: "user_defined", value: v } })}
+                  />
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="space-y-3 pt-2">
+            <div className="space-y-1.5">
+              <span className="text-[11px] text-muted-foreground leading-none">CAD Geometry Model</span>
+              <Button
+                variant="outline"
+                size="md"
+                full
+                onClick={onImportStep}
+                disabled={busy !== null}
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                {femStepPath ? "Change STEP file..." : "Import STEP file..."}
+              </Button>
+              {femStepPath && (
+                <div className="text-[10px] text-muted-foreground/85 font-mono break-all p-2 rounded bg-muted/5 border border-border/30">
+                  {femStepPath.split(/[\\/]/).pop()}
+                </div>
+              )}
+            </div>
+
+            <NumField
+              label="Scaffold conductivity σ"
+              unit="S/mm"
+              value={femSigma}
+              onChange={setFemSigma}
             />
-            {input.effective_length.mode === "user_defined" && (
-              <NumField
-                label="L_eff value"
-                unit="mm"
-                value={input.effective_length.value}
-                onChange={(v) => patch({ effective_length: { mode: "user_defined", value: v } })}
-              />
+
+            <NumField
+              label="Target voxel size"
+              unit="mm"
+              value={femTargetElementSize}
+              step={0.05}
+              onChange={setFemTargetElementSize}
+            />
+
+            <div className="space-y-2 rounded-lg border border-border/30 bg-muted/5 p-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-primary" /> Boundary Conditions
+              </div>
+              
+              <div className="flex justify-between items-center text-[11px]">
+                <span className="text-muted-foreground flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#ff3366]" />
+                  Source Electrodes (V+)
+                </span>
+                <span className="font-mono font-semibold text-red-400">
+                  {femSourceFaces.length} faces selected
+                </span>
+              </div>
+
+              <div className="flex justify-between items-center text-[11px]">
+                <span className="text-muted-foreground flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#33aaff]" />
+                  Sink Electrodes (GND)
+                </span>
+                <span className="font-mono font-semibold text-sky-400">
+                  {femSinkFaces.length} faces selected
+                </span>
+              </div>
+
+              <p className="text-[9px] text-muted-foreground/70 leading-normal pt-1 border-t border-border/30">
+                Click on individual faces of the CAD model in the 3D viewport to label them as Source electrodes or Sink electrodes.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <Button
+                variant="primary"
+                size="md"
+                className="col-span-2 font-semibold"
+                disabled={!femStepPath || femSourceFaces.length === 0 || femSinkFaces.length === 0 || busy !== null}
+                onClick={onRun}
+              >
+                {busy === "solve" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                Run B-Rep simulation
+              </Button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={onReset}>
+                <RotateCcw className="w-3 h-3" /> Reset
+              </Button>
+              <Button variant="ghost" size="sm" disabled={!result} onClick={() => onExport("csv")}>
+                <Download className="w-3 h-3" /> CSV
+              </Button>
+              <Button variant="ghost" size="sm" disabled={!result} onClick={() => onExport("json")}>
+                <Download className="w-3 h-3" /> JSON
+              </Button>
+            </div>
+
+            {mesh && !result && (
+              <div className="space-y-2.5">
+                <div className="rounded-lg border border-border/30 bg-muted/5 p-2 space-y-1">
+                  <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60">
+                    Mesh preview
+                  </div>
+                  <ResultRow k="Nodes" v={mesh.node_count.toLocaleString()} />
+                  <ResultRow k="Elements" v={mesh.element_count.toLocaleString()} />
+                  <ResultRow k="Boundary faces" v={mesh.boundary_face_count.toLocaleString()} />
+                  <ResultRow k="Element size" v={`${mesh.element_size.toFixed(3)} mm`} />
+                  <ResultRow
+                    k="Grid"
+                    v={`${mesh.grid_dims[0]}×${mesh.grid_dims[1]}×${mesh.grid_dims[2]}`}
+                  />
+                </div>
+                <MeshQualitySection mesh={mesh} />
+              </div>
             )}
 
-            {/* Cross-section */}
-            <Segmented<CrossSectionMode["mode"]>
-              label="Cross-section A_eff"
-              value={input.cross_section.mode}
-              onChange={(m) =>
-                patch({
-                  cross_section:
-                    m === "user_defined"
-                      ? { mode: "user_defined", value: result?.effective_area ?? 1 }
-                      : ({ mode: m } as CrossSectionMode),
-                })
-              }
-              options={[
-                { value: "bounding_box", label: "Bbox" },
-                { value: "conductive", label: "Conductive" },
-                { value: "user_defined", label: "Custom" },
-              ]}
-            />
-            {input.cross_section.mode === "user_defined" && (
-              <NumField
-                label="A_eff value"
-                unit="mm²"
-                value={input.cross_section.value}
-                onChange={(v) => patch({ cross_section: { mode: "user_defined", value: v } })}
-              />
+            {error && (
+              <div className="flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive/5 p-2">
+                <CircleAlert className="w-3.5 h-3.5 text-destructive shrink-0 mt-0.5" />
+                <p className="text-[10px] text-muted-foreground font-mono break-all">{error}</p>
+              </div>
             )}
           </div>
         )}
       </Section>
 
-      {input.enabled && (
+      {femMode === "scaffold" && input.enabled && (
         <Section title="Mesh & solver">
           <Segmented<"voxel" | "tetrahedral">
             label="Mesh type"

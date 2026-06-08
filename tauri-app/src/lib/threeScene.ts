@@ -2480,10 +2480,8 @@ export class ThreeScene {
 
     this.modelGroup.add(this.cadGroup);
     
-    // Auto-fit to CAD model bounds
-    const box = new THREE.Box3();
-    box.setFromObject(this.cadGroup);
-    this.fitToBounds(box.min, box.max);
+    this.lastBounds = { min: box.min, max: box.max };
+    this.fitToBounds();
     
     // Sync visibility of model layers based on current mode
     this.setFemMode(this.currentFemMode);
