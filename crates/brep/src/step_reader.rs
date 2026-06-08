@@ -206,7 +206,7 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
                     get_dir(parse_ref(x_ref)?, UnitVec3::X)
                 };
 
-                let y = UnitVec3::try_from_vec(z.as_vec().cross(*x.as_vec())).unwrap_or(UnitVec3::Y);
+                let y = UnitVec3::try_from_vec(z.as_vec().cross(x.as_vec())).unwrap_or(UnitVec3::Y);
                 frames.insert(id, Frame3 { origin, x, y, z });
             }
         }
@@ -251,7 +251,7 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
             "CIRCLE" => {
                 if ent.args.len() >= 3 {
                     let frame_ref = parse_ref(&ent.args[1])?;
-                    let frame = frames.get(&frame_ref).copied().unwrap_or_default();
+                    let frame = frames.get(&frame_ref).copied().unwrap_or(Frame3::WORLD);
                     let radius = ent.args[2].parse::<f64>().unwrap_or(1.0);
                     circles.insert(id, Circle3::new(frame.origin, frame.z, radius));
                 }
@@ -259,10 +259,10 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
             "ELLIPSE" => {
                 if ent.args.len() >= 4 {
                     let frame_ref = parse_ref(&ent.args[1])?;
-                    let frame = frames.get(&frame_ref).copied().unwrap_or_default();
+                    let frame = frames.get(&frame_ref).copied().unwrap_or(Frame3::WORLD);
                     let r_maj = ent.args[2].parse::<f64>().unwrap_or(1.0);
                     let r_min = ent.args[3].parse::<f64>().unwrap_or(1.0);
-                    ellipses.insert(id, Ellipse3::new(frame, r_maj, r_min));
+                    ellipses.insert(id, Ellipse3::new(frame.origin, frame.z, frame.x, r_maj, r_min));
                 }
             }
             _ => {}
@@ -295,7 +295,7 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
                     EdgeGeom::Line(l) => {
                         let p_start = brep.vertices.get(v_start).unwrap().point;
                         let p_end = brep.vertices.get(v_end).unwrap().point;
-                        l.dir.dot_vec(p_end - p_start)
+                        l.direction.dot_vec(p_end - p_start)
                     }
                     EdgeGeom::Circle(_) | EdgeGeom::Ellipse(_) => std::f32::consts::TAU as f64,
                 };
@@ -399,14 +399,14 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
             "PLANE" => {
                 if ent.args.len() >= 2 {
                     let frame_ref = parse_ref(&ent.args[1])?;
-                    let frame = frames.get(&frame_ref).copied().unwrap_or_default();
+                    let frame = frames.get(&frame_ref).copied().unwrap_or(Frame3::WORLD);
                     carrier_planes.insert(id, Plane3 { frame });
                 }
             }
             "CYLINDRICAL_SURFACE" => {
                 if ent.args.len() >= 3 {
                     let frame_ref = parse_ref(&ent.args[1])?;
-                    let frame = frames.get(&frame_ref).copied().unwrap_or_default();
+                    let frame = frames.get(&frame_ref).copied().unwrap_or(Frame3::WORLD);
                     let radius = ent.args[2].parse::<f64>().unwrap_or(1.0);
                     carrier_cylinders.insert(id, CylSurf::new(frame.origin, frame.z, radius));
                 }
@@ -422,10 +422,10 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
             "TOROIDAL_SURFACE" => {
                 if ent.args.len() >= 4 {
                     let frame_ref = parse_ref(&ent.args[1])?;
-                    let frame = frames.get(&frame_ref).copied().unwrap_or_default();
+                    let frame = frames.get(&frame_ref).copied().unwrap_or(Frame3::WORLD);
                     let r_maj = ent.args[2].parse::<f64>().unwrap_or(1.0);
                     let r_min = ent.args[3].parse::<f64>().unwrap_or(1.0);
-                    carrier_tori.insert(id, TorusSurf::new(frame, r_maj, r_min));
+                    carrier_tori.insert(id, TorusSurf::new(frame.origin, frame.z, r_maj, r_min));
                 }
             }
             _ => {}
