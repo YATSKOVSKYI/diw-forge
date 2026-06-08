@@ -533,3 +533,93 @@ pub fn fem_export_results(result_id: u64, format: String, path: String) -> Resul
     }
     Ok(path)
 }
+
+/// Import a STEP B-Rep CAD model, parse it, and return its tessellated faces for 3D selection.
+#[tauri::command]
+pub fn fem_import_step_file(path: String) -> Result<Vec<brep::FaceMesh>, String> {
+    let contents = std::fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read STEP file: {}", e))?;
+    let brep = brep::read_step_to_brep(&contents)
+        .map_err(|e| format!("failed to parse STEP: {}", e))?;
+    let meshes = brep::tessellate_brep(&brep);
+    Ok(meshes)
+}
+
+/// Mesh and solve steady-state electrical conduction on a custom STEP B-Rep CAD model.
+#[tauri::command]
+pub async fn fem_run_brep_simulation(
+    window: tauri::Window,
+    path: String,
+    target_element_size: f64,
+    source_faces: Vec<u32>,
+    sink_faces: Vec<u32>,
+    sigma: f64,
+) -> Result<FemResultSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = emitter(window);
+        report("Loading STEP file", 0.05);
+        let contents = std::fs::read_to_string(&path)
+            .map_err(|e| format!("failed to read STEP file: {}", e))?;
+        
+        report("Parsing B-Rep", 0.1);
+        let brep = brep::read_step_to_brep(&contents)
+            .map_err(|e| format!("failed to parse STEP: {}", e))?;
+
+        report("Voxelizing geometry", 0.2);
+        let mesh = brep::build_voxel_mesh_from_brep(
+            &brep,
+            target_element_size,
+            &source_faces,
+            &sink_faces,
+            sigma,
+        )?;
+
+        report("Solving Conduction Problem", 0.4);
+        
+        // Construct a SimulationInput matching this run
+        let input = SimulationInput {
+            enabled: true,
+            input_mode: fem_solver::types::InputMode::Voltage,
+            voltage: 1.0,
+            input_current: 0.01,
+            sigma_scaffold: sigma,
+            sigma_silver: 6.3e4,
+            electrode_mode: fem_solver::types::ElectrodeMode::DirichletContact,
+            current_axis: fem_solver::types::CurrentAxis::Z, // fallback axis
+            source_at_max: false,
+            effective_length: fem_solver::types::EffectiveLengthMode::AutoTrimmed,
+            cross_section: fem_solver::types::CrossSectionMode::BoundingBox,
+            filament_diameter: target_element_size as f32, // fallback
+            contact_depth: None,
+            mesh: fem_solver::types::MeshSettings {
+                target_element_size: target_element_size as f32,
+                refine_electrodes: false,
+                mesh_type: fem_solver::types::MeshType::Voxel,
+                weld_contacts: false,
+            },
+            solver: fem_solver::types::SolverSettings {
+                prefer_gpu: false,
+                tolerance: 1e-7,
+                max_iterations: 30000,
+                preconditioner: fem_solver::types::Preconditioner::Jacobi,
+                max_threads: None,
+                max_ram_mb: Some(16384),
+            },
+            max_glyphs: 20000,
+        };
+
+        let id = next_id();
+        let sim = solve_on_mesh_with_progress(id, mesh, &input, &|st, f| report(st, 0.4 + f * 0.6))
+            .map_err(|e| e.to_string())?;
+        report("Done", 1.0);
+        let cached = sim.into_cached();
+        let summary = cached.summary.clone();
+        registry()
+            .lock()
+            .map_err(|_| "result registry poisoned".to_string())?
+            .insert(id, Arc::new(cached));
+        Ok(summary)
+    })
+    .await
+    .map_err(|e| format!("solve task failed: {e}"))?
+}
