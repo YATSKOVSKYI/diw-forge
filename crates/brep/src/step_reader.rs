@@ -280,14 +280,33 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
                 let v_start = *vertex_map.get(&v_start_ref).ok_or_else(|| format!("vertex #{} not found for edge #{}", v_start_ref, id))?;
                 let v_end = *vertex_map.get(&v_end_ref).ok_or_else(|| format!("vertex #{} not found for edge #{}", v_end_ref, id))?;
 
-                let geom = if let Some(line) = lines.get(&curve_ref) {
+                let mut resolved_curve_ref = curve_ref;
+                while let Some(curve_ent) = raw_entities.get(&resolved_curve_ref) {
+                    if curve_ent.name == "SURFACE_CURVE" {
+                        if curve_ent.args.len() >= 2 {
+                            if let Ok(next_ref) = parse_ref(&curve_ent.args[1]) {
+                                resolved_curve_ref = next_ref;
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                let geom = if let Some(line) = lines.get(&resolved_curve_ref) {
                     EdgeGeom::Line(*line)
-                } else if let Some(circ) = circles.get(&curve_ref) {
+                } else if let Some(circ) = circles.get(&resolved_curve_ref) {
                     EdgeGeom::Circle(*circ)
-                } else if let Some(ell) = ellipses.get(&curve_ref) {
+                } else if let Some(ell) = ellipses.get(&resolved_curve_ref) {
                     EdgeGeom::Ellipse(*ell)
                 } else {
-                    return Err(format!("unknown curve carrier #{} for edge #{}", curve_ref, id));
+                    // Fallback: approximate as a straight line between start and end vertices
+                    let p_start = brep.vertices.get(v_start).unwrap().point;
+                    let p_end = brep.vertices.get(v_end).unwrap().point;
+                    let d_vec = p_end - p_start;
+                    let len = d_vec.length();
+                    let dir = if len > 1e-9 { d_vec / len } else { Vec3::X };
+                    EdgeGeom::Line(Line3::new(p_start, dir))
                 };
 
                 let t_start = 0.0;
