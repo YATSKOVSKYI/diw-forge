@@ -494,6 +494,23 @@ pub struct BrepExportResult {
     pub stats:     BrepStats,
 }
 
+/// Progress event payload emitted on the `brep-progress` channel during export.
+#[derive(Clone, Serialize)]
+pub struct BrepProgress {
+    pub stage:    String,
+    pub fraction: f32,
+}
+
+fn brep_stage(pct: usize) -> &'static str {
+    match pct {
+        0..=4 => "Preparing",
+        5..=80 => "Sweeping filaments",
+        81..=89 => "Combining (analytic union)",
+        90..=99 => "Writing STEP",
+        _ => "Done",
+    }
+}
+
 #[derive(Serialize)]
 pub struct BrepStats {
     pub toolpaths: u32,
@@ -518,6 +535,7 @@ impl From<ExportStats> for BrepStats {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn export_brep_step(
+    window:          tauri::Window,
     parsed:          ParseResult,
     brep_params:     BrepParams,
     section_visible: Vec<bool>,
@@ -525,6 +543,10 @@ pub fn export_brep_step(
     layer_max:       u32,
     path:            String,
 ) -> Result<BrepExportResult, String> {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use tauri::Emitter;
+
     // Extract full (unclipped) toolpaths — cadcore clips them via clip_polyline.
     let toolpaths = brep::extract_toolpaths(
         &parsed.segments,
@@ -534,11 +556,42 @@ pub fn export_brep_step(
         brep_params.max_segments,
         Some(&section_visible),
     );
-    let file     = fs::File::create(&path).map_err(|e| e.to_string())?;
-    let mut w    = BufWriter::new(file);
-    let progress = AtomicUsize::new(0);
-    let stats    = write_brep_step(&mut w, &toolpaths, &brep_params, &progress)
-        .map_err(|e| e.to_string())?;
+
+    // Run the build/union/serialise on a worker thread so we can poll the
+    // shared progress counter and stream `brep-progress` events to the UI
+    // (the union of large models is fast, but the user gets live feedback and
+    // never sees a frozen window).
+    let progress = Arc::new(AtomicUsize::new(0));
+    let pc = progress.clone();
+    let path_c = path.clone();
+    let worker = std::thread::spawn(move || -> Result<ExportStats, String> {
+        let file = fs::File::create(&path_c).map_err(|e| e.to_string())?;
+        let mut w = BufWriter::new(file);
+        let stats = write_brep_step(&mut w, &toolpaths, &brep_params, &pc)
+            .map_err(|e| e.to_string())?;
+        w.flush().map_err(|e| e.to_string())?;
+        Ok(stats)
+    });
+
+    let emit = |pct: usize| {
+        let _ = window.emit(
+            "brep-progress",
+            BrepProgress {
+                stage: brep_stage(pct).to_string(),
+                fraction: (pct as f32 / 100.0).clamp(0.0, 1.0),
+            },
+        );
+    };
+    emit(0);
+    while !worker.is_finished() {
+        emit(progress.load(Ordering::Relaxed));
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    let stats = worker
+        .join()
+        .map_err(|_| "export thread panicked".to_string())??;
+    emit(100);
+
     Ok(BrepExportResult { path, stats: stats.into() })
 }
 

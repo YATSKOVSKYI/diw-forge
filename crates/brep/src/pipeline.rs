@@ -437,7 +437,13 @@ pub fn write_brep_step(
     // в”Ђв”Ђ Fuse (geometric Boolean union) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let solids_before_fuse = brep.solids.len();
     if params.fuse_layers {
-        eprintln!("[brep] fuse_layers requested but disabled; exporting analytic solids unchanged");
+        // Analytic Boolean union of the scaffold filaments into one watertight
+        // solid (electrodes are detected by name and left as separate solids).
+        // When disabled, the independent overlapping solids are exported as
+        // before — the caller chooses union vs no-union.
+        progress.store(88, Ordering::Relaxed);
+        let n = cadcore::ops::union_solids(&mut brep);
+        eprintln!("[brep] fuse_layers: analytic union → {n} solids (electrodes kept separate)");
     }
     let solids_after_fuse = brep.solids.len();
 
@@ -1838,7 +1844,9 @@ mod tests {
     /// caller sends `true`, export must preserve the independent analytic sweep
     /// solids instead of shell-composing or running a mesh Boolean fallback.
     #[test]
-    fn fuse_layers_request_is_ignored_pending_cadcore_boolean() {
+    fn no_fuse_exports_independent_solids() {
+        // The union toggle "off" path: each filament stays an independent
+        // overlapping solid (the legacy SpaceClaim-Combine workflow).
         let toolpaths = vec![
             Toolpath {
                 layer: 0,
@@ -1858,7 +1866,7 @@ mod tests {
         ];
         let params = BrepParams {
             radius: 0.2,
-            fuse_layers: true,
+            fuse_layers: false,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);

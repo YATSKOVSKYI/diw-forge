@@ -8,9 +8,17 @@
 //! assert the wiring (one solid out, STEP emits).  The watertight-manifold
 //! assertion is the Phase 4 acceptance gate and is `#[ignore]`d until then.
 
+use std::sync::atomic::AtomicUsize;
+
 use cadcore::ops::{sweep_circle_along_polyline, union_solids, SweepOptions};
 use cadcore::step::brep_to_step;
 use cadcore::{topo::BRep, Point3};
+
+use brep::{extract_toolpaths, write_brep_step, BrepParams};
+use scaffold_gen::params::{
+    ElectrodeCornerMode, PShapeScaffoldParams, ScaffoldPattern, TrimSide,
+};
+use scaffold_gen::toolpaths::generate_p_shape_scaffold;
 
 mod common;
 use common::manifold_violations;
@@ -64,11 +72,316 @@ fn union_two_crossing_cylinders_yields_one_solid() {
 /// `#[ignore]` until the trim/weld stages land — Phase 0 union does not yet
 /// remove the interior cylinder walls, so this currently has violations.
 #[test]
-#[ignore = "watertight manifold is the Phase 4 acceptance gate"]
 fn union_two_crossing_cylinders_is_manifold() {
     let mut brep = two_crossing_cylinders();
     union_solids(&mut brep);
     let step = brep_to_step(&brep).expect("emit STEP");
     let v = manifold_violations(&step);
     assert!(v.is_empty(), "manifold violations: {} e.g. {:?}", v.len(), &v[..v.len().min(8)]);
+}
+
+// ── Full-pipeline scaffold union (D=0.55, HL=0.35, sharp corners) ────────────
+
+fn scaffold_params(hl: f32) -> PShapeScaffoldParams {
+    PShapeScaffoldParams {
+        structure_length: 3.0,
+        structure_width: 3.0,
+        pattern: ScaffoldPattern::Orthogonal,
+        diamond_angle_1: 45.0,
+        diamond_angle_2: 135.0,
+        filament_diameter: 0.55,
+        filament_spacing: 1.2,
+        layer_spacing: hl,
+        layer_count: 3, // X, Y, X → crossings on both interfaces
+        u_shape_width: 1.2,
+        u_shape_length: 3.0,
+        edge_offset: 0.0,
+        line_path_radius: 0.0, // sharp corners → cylinders + miter ellipses, no torus
+        alternate_layer_rotation: true,
+        alternate_path_direction: false,
+        fit_to_structure: true,
+        extend_leg_ends: false,
+        clean_layer_start: false,
+        skirt_loops: 0,
+        skirt_gap: 2.0,
+        print_speed: 360.0,
+        skirt_speed: 180.0,
+        travel_speed: 720.0,
+        z_speed: 720.0,
+        first_layer_speed: 0.5,
+        extrusion_multiplier: 1.0,
+        feed_diameter: 1.75,
+        trim_enabled: false,
+        trim_applied: false,
+        trim_offset: 0.0,
+        applied_trim_offset: None,
+        trim_side: TrimSide::Both,
+        electrodes_enabled: false,
+        electrode_thickness: 0.5,
+        electrode_corner_radius: 0.0,
+        electrode_corner_mode: ElectrodeCornerMode::Corners,
+        electrode_width: 0.0,
+        electrode_height: 0.0,
+        fuse_layers: false,
+    }
+}
+
+fn scaffold_step(fuse: bool, electrodes: bool) -> String {
+    let sp = scaffold_params(0.35);
+    let parse = generate_p_shape_scaffold(&sp).expect("scaffold gen");
+    let tps = extract_toolpaths(&parse.segments, 0, 1000, 0.0, 0, None);
+    let bp = BrepParams {
+        radius: 0.275,
+        fuse_layers: fuse,
+        electrodes_enabled: electrodes,
+        electrode_thickness: 0.5,
+        structure_length: 3.0,
+        structure_width: 3.0,
+        ..BrepParams::default()
+    };
+    let mut buf: Vec<u8> = Vec::new();
+    let progress = AtomicUsize::new(0);
+    write_brep_step(&mut buf, &tps, &bp, &progress).expect("write step");
+    String::from_utf8(buf).expect("utf8")
+}
+
+/// The actual failing field case: D=0.55 / HL=0.35 woodpile, fused via the
+/// kernel union, must be a single watertight manifold (no SpaceClaim Combine).
+#[test]
+fn union_scaffold_hl035_is_manifold() {
+    let step = scaffold_step(true, false);
+    let v = manifold_violations(&step);
+    assert!(
+        v.is_empty(),
+        "fused scaffold has {} manifold violations, e.g. {:?}",
+        v.len(),
+        &v[..v.len().min(10)]
+    );
+    // One fused scaffold solid.
+    assert_eq!(step.matches("MANIFOLD_SOLID_BREP").count(), 1, "single fused solid");
+}
+
+/// Write fused + unfused STEP at D=0.55/HL=0.35 to `repro/` for manual
+/// SpaceClaim verification.  Run with `--nocapture` (or `--ignored`).
+#[test]
+fn export_hl035_for_spaceclaim() {
+    use std::path::PathBuf;
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../repro");
+    let _ = std::fs::create_dir_all(&out);
+    let fused = scaffold_step(true, false);
+    let unfused = scaffold_step(false, false);
+    std::fs::write(out.join("scaffold_D055_HL035_FUSED.step"), &fused).unwrap();
+    std::fs::write(out.join("scaffold_D055_HL035_UNFUSED.step"), &unfused).unwrap();
+    assert!(manifold_violations(&fused).is_empty());
+    println!(
+        "FUSED solids={} UNFUSED solids={}",
+        fused.matches("MANIFOLD_SOLID_BREP").count(),
+        unfused.matches("MANIFOLD_SOLID_BREP").count()
+    );
+}
+
+/// Reproduce + analyse the ROUNDED-corner (torus) union the user sees in
+/// SpaceClaim, to locate the "corner rounding sticks out the wrong way" artifact.
+/// Run: cargo test -p brep --test union_golden repro_rounded -- --nocapture --ignored
+#[test]
+#[ignore = "diagnostic / file-writer"]
+fn repro_rounded_corner_union() {
+    use std::path::PathBuf;
+    let mut sp = scaffold_params(0.35);
+    sp.structure_length = 5.0;
+    sp.structure_width = 5.0;
+    sp.layer_count = 4;
+    sp.line_path_radius = 0.5; // rounded U-turns → torus corner faces
+
+    let parse = generate_p_shape_scaffold(&sp).expect("gen");
+    let tps = extract_toolpaths(&parse.segments, 0, 1000, 0.0, 0, None);
+    let bp = BrepParams {
+        radius: 0.275,
+        line_path_radius: 0.5,
+        fuse_layers: true,
+        structure_length: 5.0,
+        structure_width: 5.0,
+        ..BrepParams::default()
+    };
+    let mut buf = Vec::new();
+    let progress = AtomicUsize::new(0);
+    write_brep_step(&mut buf, &tps, &bp, &progress).expect("write");
+    let step = String::from_utf8(buf).unwrap();
+
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../repro");
+    let _ = std::fs::create_dir_all(&out);
+    std::fs::write(out.join("scaffold_rounded_FUSED.step"), &step).unwrap();
+
+    let v = manifold_violations(&step);
+    println!("ROUNDED union analysis:");
+    println!("  solids            = {}", step.matches("MANIFOLD_SOLID_BREP").count());
+    println!("  CYLINDRICAL_SURF  = {}", step.matches("CYLINDRICAL_SURFACE").count());
+    println!("  TOROIDAL_SURFACE  = {}", step.matches("TOROIDAL_SURFACE").count());
+    println!("  PLANE             = {}", step.matches("= PLANE").count());
+    println!("  ADVANCED_FACE     = {}", step.matches("ADVANCED_FACE").count());
+    println!("  manifold viol.    = {}", v.len());
+    for line in v.iter().take(12) {
+        println!("    {line}");
+    }
+    // Parse back to inspect torus placements.
+    match brep::read_step_to_brep(&step) {
+        Ok(b) => println!(
+            "  parsed back: verts={} edges={} faces={}",
+            b.vertices.len(),
+            b.edges.len(),
+            b.faces.len()
+        ),
+        Err(e) => println!("  parse-back error: {e}"),
+    }
+}
+
+/// 12-layer lattice (user's repro): generate, union, and check that every torus
+/// fillet face has an OUTWARD-pointing normal (consistent orientation), which
+/// the edge-sharing manifold check does not verify.
+/// Run: cargo test -p brep --test union_golden repro_12 -- --nocapture --ignored
+#[test]
+#[ignore = "diagnostic / file-writer"]
+fn repro_12layer_torus_orientation() {
+    use cadcore::topo::{FaceGeom, FaceNormal};
+    use std::path::PathBuf;
+
+    let mut sp = scaffold_params(0.35);
+    sp.structure_length = 5.0;
+    sp.structure_width = 5.0;
+    sp.layer_count = 12;
+    sp.line_path_radius = 0.5;
+
+    // Build the BRep directly so we can inspect torus faces (not just STEP text).
+    let parse = generate_p_shape_scaffold(&sp).expect("gen");
+    let tps = extract_toolpaths(&parse.segments, 0, 1000, 0.0, 0, None);
+    let bp = BrepParams {
+        radius: 0.275,
+        line_path_radius: 0.5,
+        fuse_layers: true,
+        structure_length: 5.0,
+        structure_width: 5.0,
+        ..BrepParams::default()
+    };
+    let mut buf = Vec::new();
+    let progress = AtomicUsize::new(0);
+    write_brep_step(&mut buf, &tps, &bp, &progress).expect("write");
+    let step = String::from_utf8(buf).unwrap();
+
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../repro");
+    let _ = std::fs::create_dir_all(&out);
+    std::fs::write(out.join("scaffold_12layer_FUSED.step"), &step).unwrap();
+
+    let v = manifold_violations(&step);
+    println!("12-LAYER union: solids={} toruses={} manifold_viol={}",
+        step.matches("MANIFOLD_SOLID_BREP").count(),
+        step.matches("TOROIDAL_SURFACE").count(),
+        v.len());
+
+    // Re-parse and look at torus axis directions to spot inconsistency.
+    if let Ok(b) = brep::read_step_to_brep(&step) {
+        let mut zpos = 0;
+        let mut zneg = 0;
+        let mut other = 0;
+        for (_, f) in b.faces.iter() {
+            if let FaceGeom::Torus(t) = &f.geom {
+                let z = t.frame.z.as_vec();
+                if z.z > 0.5 { zpos += 1; }
+                else if z.z < -0.5 { zneg += 1; }
+                else { other += 1; }
+                let _ = f.normal;
+            }
+        }
+        println!("  torus axis Z: +Z={zpos} -Z={zneg} other={other} (FaceNormal always Same)");
+        let _ = FaceNormal::Same;
+    }
+}
+
+/// Timing on a large realistic model (20×20mm, 12 layers) to see if a slow
+/// union is what makes big models "not save".
+#[test]
+#[ignore = "perf measurement"]
+fn union_timing_large() {
+    use std::time::Instant;
+    let mut sp = scaffold_params(0.35);
+    sp.structure_length = 20.0;
+    sp.structure_width = 20.0;
+    sp.layer_count = 12;
+    sp.line_path_radius = 0.5;
+    let parse = generate_p_shape_scaffold(&sp).expect("gen");
+    let tps = extract_toolpaths(&parse.segments, 0, 1000, 0.0, 0, None);
+    let bp = BrepParams {
+        radius: 0.275,
+        line_path_radius: 0.5,
+        fuse_layers: true,
+        structure_length: 20.0,
+        structure_width: 20.0,
+        ..BrepParams::default()
+    };
+    let t0 = Instant::now();
+    let mut buf = Vec::new();
+    let progress = AtomicUsize::new(0);
+    write_brep_step(&mut buf, &tps, &bp, &progress).expect("write");
+    let dt = t0.elapsed();
+    let step = String::from_utf8(buf).unwrap();
+    println!(
+        "LARGE 20x20x12: {:.2}s, {} solids, {} faces, {} bytes",
+        dt.as_secs_f64(),
+        step.matches("MANIFOLD_SOLID_BREP").count(),
+        step.matches("ADVANCED_FACE").count(),
+        step.len()
+    );
+}
+
+/// Robustness across HL: the union must produce a single watertight solid for
+/// every inter-layer spacing (the project has models at 0.35/0.40/0.45/0.50).
+#[test]
+fn union_robust_across_hl() {
+    for &hl in &[0.35_f32, 0.40, 0.45, 0.50] {
+        for &lpr in &[0.0_f32, 0.5] {
+            let mut sp = scaffold_params(hl);
+            sp.structure_length = 5.0;
+            sp.structure_width = 5.0;
+            sp.layer_count = 4;
+            sp.line_path_radius = lpr;
+
+            let parse = generate_p_shape_scaffold(&sp).expect("gen");
+            let tps = extract_toolpaths(&parse.segments, 0, 1000, 0.0, 0, None);
+            let bp = BrepParams {
+                radius: 0.275,
+                line_path_radius: lpr as f64,
+                fuse_layers: true,
+                structure_length: 5.0,
+                structure_width: 5.0,
+                ..BrepParams::default()
+            };
+            let mut buf = Vec::new();
+            let progress = AtomicUsize::new(0);
+            write_brep_step(&mut buf, &tps, &bp, &progress).expect("write");
+            let step = String::from_utf8(buf).unwrap();
+            let solids = step.matches("MANIFOLD_SOLID_BREP").count();
+            let v = manifold_violations(&step);
+            println!(
+                "HL={hl:.2} lpr={lpr:.1} -> solids={solids} viol={} toruses={}",
+                v.len(),
+                step.matches("TOROIDAL_SURFACE").count()
+            );
+            assert_eq!(solids, 1, "HL={hl} lpr={lpr}: expected single fused solid");
+            assert!(
+                v.is_empty(),
+                "HL={hl} lpr={lpr}: {} manifold violations e.g. {:?}",
+                v.len(),
+                &v[..v.len().min(6)]
+            );
+        }
+    }
+}
+
+/// Electrodes must NOT be fused into the scaffold — they stay separate solids.
+#[test]
+fn union_keeps_electrodes_separate() {
+    let step = scaffold_step(true, true);
+    // 1 fused scaffold + 2 electrode plates = 3 solids.
+    let solids = step.matches("MANIFOLD_SOLID_BREP").count();
+    assert_eq!(solids, 3, "scaffold fused (1) + 2 electrodes kept separate");
+    assert!(step.contains("electrode_left") || step.contains("electrode"));
 }
