@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   FileDown, Download, CheckCircle2, AlertCircle, Loader2, Code2,
@@ -33,7 +34,20 @@ export function ExportTab() {
 
   const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  // Combine (analytic union) toggle for the B-Rep STEP export.
+  const [fuseLayers, setFuseLayers] = useState(false);
+  // Live progress for the B-Rep export (emitted on the `brep-progress` channel).
+  const [brepProg, setBrepProg] = useState<{ stage: string; fraction: number } | null>(null);
   const disabled = !parsed || busy !== null;
+
+  useEffect(() => {
+    const un = listen<{ stage: string; fraction: number }>("brep-progress", (e) => {
+      setBrepProg(e.payload);
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
 
   function sectionVec(): boolean[] {
     return sectionVisibilityMask(sectionVis);
@@ -87,6 +101,7 @@ export function ExportTab() {
 
     setBusy("brep");
     setStatus(null);
+    setBrepProg({ stage: "Preparing", fraction: 0 });
     try {
       const brepParams = {
         radius:              tube.diameter / 2,
@@ -111,7 +126,7 @@ export function ExportTab() {
         electrode_corner_mode:   scaffold.electrode_corner_mode ?? "vertical",
         electrode_width:         scaffold.electrode_width,
         electrode_height:        scaffold.electrode_height,
-        fuse_layers:             false,
+        fuse_layers:             fuseLayers,
         layer_spacing:       scaffold.layer_spacing,
       };
       const transformedParsed = rebuildAndSortParseResult(parsed, transform);
@@ -123,14 +138,18 @@ export function ExportTab() {
         layerMax,
         path,
       });
+      const combined = fuseLayers
+        ? ` · ${res.stats.solids === 1 ? "combined ✓" : `NOT combined (${res.stats.solids} solids)`}`
+        : "";
       setStatus({
         ok: true,
-        msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs → ${trimPath(res.path)}`,
+        msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs${combined} → ${trimPath(res.path)}`,
       });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
     } finally {
       setBusy(null);
+      setBrepProg(null);
     }
   }
 
@@ -193,6 +212,12 @@ export function ExportTab() {
       <Section title="CAD B-Rep · STEP">
         <div className="flex flex-col gap-3 mb-3 p-3 rounded-lg border border-border/40 bg-muted/10">
           <Switch
+            label="Combine filaments (union)"
+            hint="Fuse crossing scaffold filaments into one watertight solid — no SpaceClaim Combine needed. Electrodes stay separate. Off = independent overlapping solids."
+            checked={fuseLayers}
+            onChange={setFuseLayers}
+          />
+          <Switch
             label="Add silver electrodes"
             hint="Attach silver plate contact boundaries"
             checked={scaffold.electrodes_enabled}
@@ -222,11 +247,28 @@ export function ExportTab() {
           {busy === "brep" ? "Building solid…" : "Export B-Rep STEP"}
         </Button>
 
+        {busy === "brep" && brepProg && (
+          <div className="mt-2">
+            <div className="flex justify-between text-[11px] text-muted-foreground mb-1">
+              <span>{brepProg.stage}…</span>
+              <span>{Math.round(brepProg.fraction * 100)}%</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-muted/40 overflow-hidden">
+              <div
+                className="h-full bg-primary transition-all duration-150"
+                style={{ width: `${Math.max(4, brepProg.fraction * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         <p className="text-[11px] text-muted-foreground mt-2">
           Exact analytic surfaces (cylinders · toruses · planes) via{" "}
           <span className="font-medium text-foreground/70">cadcore</span>.
           Opens in FreeCAD, SolidWorks, Rhino, SpaceClaim.
-          Pure Rust · O(N) construction · no Boolean ops.
+          {fuseLayers
+            ? " Combine on: filaments fused into one watertight solid (electrodes separate)."
+            : " Combine off: independent overlapping solids (union later in your CAD tool)."}
         </p>
       </Section>
 

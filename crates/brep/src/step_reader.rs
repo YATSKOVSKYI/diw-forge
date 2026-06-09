@@ -316,6 +316,11 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
                         l.direction.dot_vec(p_end - p_start)
                     }
                     EdgeGeom::Circle(_) | EdgeGeom::Ellipse(_) => std::f32::consts::TAU as f64,
+                    // The reader does not currently parse POLYLINE into a
+                    // Polyline edge; parametrise defensively by chord length.
+                    EdgeGeom::Polyline(pts) => {
+                        pts.windows(2).map(|w| (w[1] - w[0]).length()).sum()
+                    }
                 };
 
                 let eid = brep.add_edge(Edge {
