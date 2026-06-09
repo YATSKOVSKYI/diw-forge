@@ -14,13 +14,12 @@ use brep::{write_brep_step, BrepParams, ExportStats};
 use gcode_parser::{ParseResult, SectionType};
 use mesh_export::{write_obj, write_step, write_stl};
 use mesh_gen::{
-    build_brep_preview_mesh, build_tube_mesh,
-    build_tube_mesh_with_progress, build_brep_preview_mesh_with_progress,
-    TubeParams,
+    build_brep_preview_mesh, build_brep_preview_mesh_with_progress, build_tube_mesh,
+    build_tube_mesh_with_progress, TubeParams,
 };
 use scaffold_gen::{
-    compute_layout, generate_p_shape_scaffold, generate_scaffold_gcode,
-    snap_to_clean_tile, LayoutSummary, PShapeScaffoldParams,
+    compute_layout, generate_p_shape_scaffold, generate_scaffold_gcode, snap_to_clean_tile,
+    LayoutSummary, PShapeScaffoldParams,
 };
 use serde::Serialize;
 
@@ -45,8 +44,7 @@ pub fn app_version() -> String {
 /// etc.  Errors are flattened to `String` for easy display.
 #[tauri::command]
 pub fn parse_gcode_file(path: String) -> Result<ParseResult, String> {
-    let text = fs::read_to_string(PathBuf::from(&path))
-        .map_err(|e| format!("read failed: {e}"))?;
+    let text = fs::read_to_string(PathBuf::from(&path)).map_err(|e| format!("read failed: {e}"))?;
     Ok(gcode_parser::parse(&text))
 }
 
@@ -102,21 +100,28 @@ pub fn snap_scaffold_pitch(params: PShapeScaffoldParams) -> PShapeScaffoldParams
 #[tauri::command]
 pub fn export_scaffold_gcode(
     params: PShapeScaffoldParams,
-    path:   String,
+    path: String,
 ) -> Result<GcodeExportResult, String> {
     let gcode = generate_scaffold_gcode(&params).map_err(|e| e.to_string())?;
 
-    let extrude_moves = gcode.lines()
+    let extrude_moves = gcode
+        .lines()
         .filter(|l| l.starts_with("G1 ") && l.contains(" E"))
         .count() as u32;
-    let travel_moves = gcode.lines()
+    let travel_moves = gcode
+        .lines()
         .filter(|l| l.starts_with("G1 ") && !l.contains(" E"))
         .count() as u32;
     let total_segments = extrude_moves + travel_moves;
 
     fs::write(&path, &gcode).map_err(|e| e.to_string())?;
 
-    Ok(GcodeExportResult { path, extrude_moves, travel_moves, total_segments })
+    Ok(GcodeExportResult {
+        path,
+        extrude_moves,
+        travel_moves,
+        total_segments,
+    })
 }
 
 // ── Project file I/O ──────────────────────────────────────────────────────────
@@ -157,13 +162,13 @@ pub fn save_binary_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
 /// and feeds them into a `THREE.BufferGeometry` directly.
 #[derive(Serialize)]
 pub struct MeshData {
-    pub positions: Vec<f32>,    // x,y,z per vertex
-    pub normals:   Vec<f32>,    // x,y,z per vertex
-    pub colors:    Vec<f32>,    // r,g,b,a per vertex
-    pub indices:   Vec<u32>,
+    pub positions: Vec<f32>, // x,y,z per vertex
+    pub normals: Vec<f32>,   // x,y,z per vertex
+    pub colors: Vec<f32>,    // r,g,b,a per vertex
+    pub indices: Vec<u32>,
     pub vertex_count: u32,
-    pub index_count:  u32,
-    pub progress:  Vec<f32>,    // cumulative distance per vertex in mm
+    pub index_count: u32,
+    pub progress: Vec<f32>, // cumulative distance per vertex in mm
     pub clean_y_bounds: [f32; 2],
     pub clean_x_bounds: [f32; 2],
 }
@@ -180,16 +185,19 @@ fn pack(
 ) -> MeshData {
     let n = verts.len();
     let mut positions = Vec::with_capacity(n * 3);
-    let mut normals   = Vec::with_capacity(n * 3);
-    let mut colors    = Vec::with_capacity(n * 4);
+    let mut normals = Vec::with_capacity(n * 3);
+    let mut colors = Vec::with_capacity(n * 4);
     for v in &verts {
         positions.extend_from_slice(&v.position);
         normals.extend_from_slice(&v.normal);
         colors.extend_from_slice(&v.color);
     }
-    let index_count  = indices.len() as u32;
+    let index_count = indices.len() as u32;
     MeshData {
-        positions, normals, colors, indices,
+        positions,
+        normals,
+        colors,
+        indices,
         vertex_count: n as u32,
         index_count,
         progress,
@@ -212,9 +220,9 @@ fn make_section_mask(visible: &[bool]) -> [bool; SectionType::COUNT] {
 struct TrimOutcome {
     segments: Vec<gcode_parser::Segment>,
     physical_y_start: f32,
-    physical_y_end:   f32,
+    physical_y_end: f32,
     physical_x_start: f32,
-    physical_x_end:   f32,
+    physical_x_end: f32,
 }
 
 /// Compute centreline bounds, derive trim planes, run the kernel trim and
@@ -229,31 +237,35 @@ struct TrimOutcome {
 /// arc — the flat cap is then created mid-arc and the scaffold still looks
 /// rounded from outside.
 fn apply_trim(
-    segments:         Vec<gcode_parser::Segment>,
-    params:           &TubeParams,
-    trim_enabled:     bool,
-    trim_offset:      f32,
-    trim_side:        Option<&str>,
-    fuse_layers:      bool,
-    structure_width:  Option<f32>,
+    segments: Vec<gcode_parser::Segment>,
+    params: &TubeParams,
+    trim_enabled: bool,
+    trim_offset: f32,
+    trim_side: Option<&str>,
+    fuse_layers: bool,
+    structure_width: Option<f32>,
     structure_length: Option<f32>,
-    arc_radius:       f32,   // scaffold line_path_radius
-    tag:              &str,
+    arc_radius: f32, // scaffold line_path_radius
+    tag: &str,
 ) -> TrimOutcome {
-    let bounds          = ScaffoldBounds::from_segments(&segments);
+    let bounds = ScaffoldBounds::from_segments(&segments);
     let filament_radius = params.diameter / 2.0;
 
     // The `clean_*_bounds` returned to the frontend must match the reference
     // used for the trim planes so the red overlay planes in the 3D viewport
     // land exactly on the cut faces.
-    let ref_y_lo = structure_width.map_or(bounds.y_start - filament_radius,
-                                          |_| bounds.y_start.min(0.0));
-    let ref_y_hi = structure_width.unwrap_or(bounds.y_end + filament_radius)
-                       .max(bounds.y_end);
-    let ref_x_lo = structure_length.map_or(bounds.x_start - filament_radius,
-                                            |_| bounds.x_start.min(0.0));
-    let ref_x_hi = structure_length.unwrap_or(bounds.x_end + filament_radius)
-                       .max(bounds.x_end);
+    let ref_y_lo = structure_width.map_or(bounds.y_start - filament_radius, |_| {
+        bounds.y_start.min(0.0)
+    });
+    let ref_y_hi = structure_width
+        .unwrap_or(bounds.y_end + filament_radius)
+        .max(bounds.y_end);
+    let ref_x_lo = structure_length.map_or(bounds.x_start - filament_radius, |_| {
+        bounds.x_start.min(0.0)
+    });
+    let ref_x_hi = structure_length
+        .unwrap_or(bounds.x_end + filament_radius)
+        .max(bounds.x_end);
 
     if !trim_enabled {
         println!(
@@ -263,16 +275,21 @@ fn apply_trim(
         return TrimOutcome {
             segments,
             physical_y_start: ref_y_lo,
-            physical_y_end:   ref_y_hi,
+            physical_y_end: ref_y_hi,
             physical_x_start: ref_x_lo,
-            physical_x_end:   ref_x_hi,
+            physical_x_end: ref_x_hi,
         };
     }
 
-    let side   = TrimSide::parse(trim_side);
+    let side = TrimSide::parse(trim_side);
     let planes = TrimPlanes::from_params(
-        bounds, filament_radius, trim_offset, side,
-        structure_width, structure_length, arc_radius,
+        bounds,
+        filament_radius,
+        trim_offset,
+        side,
+        structure_width,
+        structure_length,
+        arc_radius,
     );
     let before = segments.len();
     let report = trim_segments(&segments, planes, filament_radius);
@@ -282,17 +299,25 @@ fn apply_trim(
          ref y=[{:.3},{:.3}] x=[{:.3},{:.3}] \
          planes y=[{:.3},{:.3}] x=[{:.3},{:.3}] \
          segs before={before} kept={} dropped={} clipped={}",
-        ref_y_lo, ref_y_hi, ref_x_lo, ref_x_hi,
-        planes.y_min, planes.y_max, planes.x_min, planes.x_max,
-        report.kept.len(), report.dropped, report.clipped,
+        ref_y_lo,
+        ref_y_hi,
+        ref_x_lo,
+        ref_x_hi,
+        planes.y_min,
+        planes.y_max,
+        planes.x_min,
+        planes.x_max,
+        report.kept.len(),
+        report.dropped,
+        report.clipped,
     );
 
     TrimOutcome {
-        segments:         report.kept,
+        segments: report.kept,
         physical_y_start: ref_y_lo,
-        physical_y_end:   ref_y_hi,
+        physical_y_end: ref_y_hi,
         physical_x_start: ref_x_lo,
-        physical_x_end:   ref_x_hi,
+        physical_x_end: ref_x_hi,
     }
 }
 
@@ -301,19 +326,19 @@ fn apply_trim(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn build_mesh(
-    parsed:            ParseResult,
-    params:            TubeParams,
-    show_travel:       bool,
-    section_visible:   Vec<bool>,
-    layer_min:         u32,
-    layer_max:         u32,
-    trim_enabled:      Option<bool>,
-    trim_offset:       Option<f32>,
-    trim_side:         Option<String>,
-    structure_width:   Option<f32>,   // scaffold Y extent
-    structure_length:  Option<f32>,   // scaffold X extent
-    line_path_radius:  Option<f32>,   // scaffold arc radius — guards against mid-arc cut
-    fuse_layers:       Option<bool>,
+    parsed: ParseResult,
+    params: TubeParams,
+    show_travel: bool,
+    section_visible: Vec<bool>,
+    layer_min: u32,
+    layer_max: u32,
+    trim_enabled: Option<bool>,
+    trim_offset: Option<f32>,
+    trim_side: Option<String>,
+    structure_width: Option<f32>,  // scaffold Y extent
+    structure_length: Option<f32>, // scaffold X extent
+    line_path_radius: Option<f32>, // scaffold arc radius — guards against mid-arc cut
+    fuse_layers: Option<bool>,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let trim_outcome = apply_trim(
@@ -330,10 +355,17 @@ pub fn build_mesh(
     );
 
     let (verts, idxs, progress) = build_tube_mesh_with_progress(
-        &trim_outcome.segments, &params, show_travel, &mask, layer_min, layer_max,
+        &trim_outcome.segments,
+        &params,
+        show_travel,
+        &mask,
+        layer_min,
+        layer_max,
     );
     pack(
-        verts, idxs, progress,
+        verts,
+        idxs,
+        progress,
         [trim_outcome.physical_y_start, trim_outcome.physical_y_end],
         [trim_outcome.physical_x_start, trim_outcome.physical_x_end],
     )
@@ -344,19 +376,19 @@ pub fn build_mesh(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn build_brep_preview(
-    parsed:            ParseResult,
-    params:            TubeParams,
-    show_travel:       bool,
-    section_visible:   Vec<bool>,
-    layer_min:         u32,
-    layer_max:         u32,
-    trim_enabled:      Option<bool>,
-    trim_offset:       Option<f32>,
-    trim_side:         Option<String>,
-    structure_width:   Option<f32>,
-    structure_length:  Option<f32>,
-    line_path_radius:  Option<f32>,
-    fuse_layers:       Option<bool>,
+    parsed: ParseResult,
+    params: TubeParams,
+    show_travel: bool,
+    section_visible: Vec<bool>,
+    layer_min: u32,
+    layer_max: u32,
+    trim_enabled: Option<bool>,
+    trim_offset: Option<f32>,
+    trim_side: Option<String>,
+    structure_width: Option<f32>,
+    structure_length: Option<f32>,
+    line_path_radius: Option<f32>,
+    fuse_layers: Option<bool>,
 ) -> MeshData {
     let mask = make_section_mask(&section_visible);
     let trim_outcome = apply_trim(
@@ -373,10 +405,17 @@ pub fn build_brep_preview(
     );
 
     let (verts, idxs, progress) = build_brep_preview_mesh_with_progress(
-        &trim_outcome.segments, &params, show_travel, &mask, layer_min, layer_max,
+        &trim_outcome.segments,
+        &params,
+        show_travel,
+        &mask,
+        layer_min,
+        layer_max,
     );
     pack(
-        verts, idxs, progress,
+        verts,
+        idxs,
+        progress,
         [trim_outcome.physical_y_start, trim_outcome.physical_y_end],
         [trim_outcome.physical_x_start, trim_outcome.physical_x_end],
     )
@@ -386,43 +425,62 @@ pub fn build_brep_preview(
 
 #[derive(Serialize)]
 pub struct ExportResult {
-    pub path:      String,
+    pub path: String,
     pub triangles: u32,
-    pub vertices:  u32,
+    pub vertices: u32,
 }
 
 fn build_mesh_for_export(
-    parsed:          &ParseResult,
-    params:          &TubeParams,
-    show_travel:     bool,
+    parsed: &ParseResult,
+    params: &TubeParams,
+    show_travel: bool,
     section_visible: Vec<bool>,
-    layer_min:       u32,
-    layer_max:       u32,
-    brep_preview:    bool,
+    layer_min: u32,
+    layer_max: u32,
+    brep_preview: bool,
 ) -> (Vec<mesh_gen::Vertex>, Vec<u32>) {
     let mask = make_section_mask(&section_visible);
     if brep_preview {
-        build_brep_preview_mesh(&parsed.segments, params, show_travel, &mask, layer_min, layer_max)
+        build_brep_preview_mesh(
+            &parsed.segments,
+            params,
+            show_travel,
+            &mask,
+            layer_min,
+            layer_max,
+        )
     } else {
-        build_tube_mesh(&parsed.segments, params, show_travel, &mask, layer_min, layer_max)
+        build_tube_mesh(
+            &parsed.segments,
+            params,
+            show_travel,
+            &mask,
+            layer_min,
+            layer_max,
+        )
     }
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn export_stl(
-    parsed:          ParseResult,
-    params:          TubeParams,
-    show_travel:     bool,
+    parsed: ParseResult,
+    params: TubeParams,
+    show_travel: bool,
     section_visible: Vec<bool>,
-    layer_min:       u32,
-    layer_max:       u32,
-    brep_preview:    bool,
-    path:            String,
+    layer_min: u32,
+    layer_max: u32,
+    brep_preview: bool,
+    path: String,
 ) -> Result<ExportResult, String> {
     let (verts, idxs) = build_mesh_for_export(
-        &parsed, &params, show_travel, section_visible,
-        layer_min, layer_max, brep_preview,
+        &parsed,
+        &params,
+        show_travel,
+        section_visible,
+        layer_min,
+        layer_max,
+        brep_preview,
     );
     let file = fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut w = BufWriter::new(file);
@@ -430,25 +488,30 @@ pub fn export_stl(
     Ok(ExportResult {
         path,
         triangles: (idxs.len() / 3) as u32,
-        vertices:  verts.len() as u32,
+        vertices: verts.len() as u32,
     })
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn export_obj(
-    parsed:          ParseResult,
-    params:          TubeParams,
-    show_travel:     bool,
+    parsed: ParseResult,
+    params: TubeParams,
+    show_travel: bool,
     section_visible: Vec<bool>,
-    layer_min:       u32,
-    layer_max:       u32,
-    brep_preview:    bool,
-    path:            String,
+    layer_min: u32,
+    layer_max: u32,
+    brep_preview: bool,
+    path: String,
 ) -> Result<ExportResult, String> {
     let (verts, idxs) = build_mesh_for_export(
-        &parsed, &params, show_travel, section_visible,
-        layer_min, layer_max, brep_preview,
+        &parsed,
+        &params,
+        show_travel,
+        section_visible,
+        layer_min,
+        layer_max,
+        brep_preview,
     );
     let file = fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut w = BufWriter::new(file);
@@ -456,25 +519,30 @@ pub fn export_obj(
     Ok(ExportResult {
         path,
         triangles: (idxs.len() / 3) as u32,
-        vertices:  verts.len() as u32,
+        vertices: verts.len() as u32,
     })
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn export_step(
-    parsed:          ParseResult,
-    params:          TubeParams,
-    show_travel:     bool,
+    parsed: ParseResult,
+    params: TubeParams,
+    show_travel: bool,
     section_visible: Vec<bool>,
-    layer_min:       u32,
-    layer_max:       u32,
-    brep_preview:    bool,
-    path:            String,
+    layer_min: u32,
+    layer_max: u32,
+    brep_preview: bool,
+    path: String,
 ) -> Result<ExportResult, String> {
     let (verts, idxs) = build_mesh_for_export(
-        &parsed, &params, show_travel, section_visible,
-        layer_min, layer_max, brep_preview,
+        &parsed,
+        &params,
+        show_travel,
+        section_visible,
+        layer_min,
+        layer_max,
+        brep_preview,
     );
     let file = fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut w = BufWriter::new(file);
@@ -482,7 +550,7 @@ pub fn export_step(
     Ok(ExportResult {
         path,
         triangles: (idxs.len() / 3) as u32,
-        vertices:  verts.len() as u32,
+        vertices: verts.len() as u32,
     })
 }
 
@@ -490,14 +558,14 @@ pub fn export_step(
 
 #[derive(Serialize)]
 pub struct BrepExportResult {
-    pub path:      String,
-    pub stats:     BrepStats,
+    pub path: String,
+    pub stats: BrepStats,
 }
 
 /// Progress event payload emitted on the `brep-progress` channel during export.
 #[derive(Clone, Serialize)]
 pub struct BrepProgress {
-    pub stage:    String,
+    pub stage: String,
     pub fraction: f32,
 }
 
@@ -512,18 +580,62 @@ fn brep_stage(pct: usize) -> &'static str {
 }
 
 #[derive(Serialize)]
+pub struct BrepStepStats {
+    pub cylindrical_faces: u32,
+    pub toroidal_faces: u32,
+    pub generic_swept_faces: u32,
+    pub polyline_trim_curves: u32,
+    pub shared_edge_curves: u32,
+}
+
+#[derive(Serialize)]
 pub struct BrepStats {
     pub toolpaths: u32,
-    pub solids:    u32,
-    pub segments:  u32,
+    pub solids: u32,
+    pub segments: u32,
+    pub union: Option<BrepUnionStats>,
+    pub step: Option<BrepStepStats>,
+}
+
+#[derive(Serialize)]
+pub struct BrepUnionStats {
+    pub elbow_broad_phase: u32,
+    pub elbow_real_overlaps: u32,
+    pub elbow_overlap_found: u32,
+    pub elbow_curves: u32,
+    pub elbow_open_curves: u32,
+    pub elbow_open_trims: u32,
+    pub elbow_closed_trims: u32,
+    pub cylinder_cross_trims: u32,
+    pub marching_fallbacks: u32,
+    pub partial_open_trims: bool,
 }
 
 impl From<ExportStats> for BrepStats {
     fn from(s: ExportStats) -> Self {
         Self {
             toolpaths: s.toolpaths as u32,
-            solids:    s.solids    as u32,
-            segments:  s.segments  as u32,
+            solids: s.solids as u32,
+            segments: s.segments as u32,
+            union: s.union.map(|u| BrepUnionStats {
+                elbow_broad_phase: u.elbow_broad_phase as u32,
+                elbow_real_overlaps: u.elbow_real_overlaps as u32,
+                elbow_overlap_found: u.elbow_overlap_found as u32,
+                elbow_curves: u.elbow_curves as u32,
+                elbow_open_curves: u.elbow_open_curves as u32,
+                elbow_open_trims: u.elbow_open_trims as u32,
+                elbow_closed_trims: u.elbow_closed_trims as u32,
+                cylinder_cross_trims: u.cylinder_cross_trims as u32,
+                marching_fallbacks: u.marching_fallbacks as u32,
+                partial_open_trims: u.partial_open_trims,
+            }),
+            step: s.step.map(|st| BrepStepStats {
+                cylindrical_faces: st.cylindrical_faces as u32,
+                toroidal_faces: st.toroidal_faces as u32,
+                generic_swept_faces: st.generic_swept_faces as u32,
+                polyline_trim_curves: st.polyline_trim_curves as u32,
+                shared_edge_curves: st.shared_edge_curves as u32,
+            }),
         }
     }
 }
@@ -535,16 +647,16 @@ impl From<ExportStats> for BrepStats {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn export_brep_step(
-    window:          tauri::Window,
-    parsed:          ParseResult,
-    brep_params:     BrepParams,
+    window: tauri::Window,
+    parsed: ParseResult,
+    brep_params: BrepParams,
     section_visible: Vec<bool>,
-    layer_min:       u32,
-    layer_max:       u32,
-    path:            String,
+    layer_min: u32,
+    layer_max: u32,
+    path: String,
 ) -> Result<BrepExportResult, String> {
-    use std::sync::Arc;
     use std::sync::atomic::Ordering;
+    use std::sync::Arc;
     use tauri::Emitter;
 
     // Extract full (unclipped) toolpaths — cadcore clips them via clip_polyline.
@@ -567,8 +679,8 @@ pub fn export_brep_step(
     let worker = std::thread::spawn(move || -> Result<ExportStats, String> {
         let file = fs::File::create(&path_c).map_err(|e| e.to_string())?;
         let mut w = BufWriter::new(file);
-        let stats = write_brep_step(&mut w, &toolpaths, &brep_params, &pc)
-            .map_err(|e| e.to_string())?;
+        let stats =
+            write_brep_step(&mut w, &toolpaths, &brep_params, &pc).map_err(|e| e.to_string())?;
         w.flush().map_err(|e| e.to_string())?;
         Ok(stats)
     });
@@ -592,17 +704,20 @@ pub fn export_brep_step(
         .map_err(|_| "export thread panicked".to_string())??;
     emit(100);
 
-    Ok(BrepExportResult { path, stats: stats.into() })
+    Ok(BrepExportResult {
+        path,
+        stats: stats.into(),
+    })
 }
 
 /// Compute diagnostics for trimming.
 #[tauri::command]
 pub fn get_trim_diagnostics(
-    parsed:          ParseResult,
-    brep_params:     brep::BrepParams,
+    parsed: ParseResult,
+    brep_params: brep::BrepParams,
     section_visible: Vec<bool>,
-    layer_min:       u32,
-    layer_max:       u32,
+    layer_min: u32,
+    layer_max: u32,
 ) -> Result<brep::TrimDiagnostics, String> {
     let toolpaths = brep::extract_toolpaths(
         &parsed.segments,
@@ -619,9 +734,9 @@ pub fn get_trim_diagnostics(
 
 #[derive(Serialize)]
 pub struct GcodeExportResult {
-    pub path:           String,
-    pub extrude_moves:  u32,
-    pub travel_moves:   u32,
+    pub path: String,
+    pub extrude_moves: u32,
+    pub travel_moves: u32,
     pub total_segments: u32,
 }
 
@@ -638,10 +753,7 @@ const DEFAULT_E_PER_MM: f32 = 0.0333;
 /// filament / 0.2 mm layer height); they work fine for re-printing scaffolds
 /// and are close enough for visualisation of imported files.
 #[tauri::command]
-pub fn export_gcode(
-    parsed: ParseResult,
-    path:   String,
-) -> Result<GcodeExportResult, String> {
+pub fn export_gcode(parsed: ParseResult, path: String) -> Result<GcodeExportResult, String> {
     let file = fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut w = BufWriter::new(file);
 
@@ -656,10 +768,7 @@ pub fn export_gcode(
     })
 }
 
-fn write_gcode_impl(
-    w:      &mut impl Write,
-    parsed: &ParseResult,
-) -> std::io::Result<(u32, u32)> {
+fn write_gcode_impl(w: &mut impl Write, parsed: &ParseResult) -> std::io::Result<(u32, u32)> {
     writeln!(w, "; G-code exported by DIW Forge")?;
     writeln!(w, "; Layers  : {}", parsed.layer_count)?;
     writeln!(w, "; Segments: {}", parsed.segments.len())?;
@@ -673,7 +782,7 @@ fn write_gcode_impl(
     let mut current_layer: i64 = -1;
     let mut e: f32 = 0.0;
     let mut extrude_moves: u32 = 0;
-    let mut travel_moves:  u32 = 0;
+    let mut travel_moves: u32 = 0;
 
     // Track the last emitted position to suppress redundant G0 moves.
     let mut last_x = f32::NAN;
@@ -690,9 +799,8 @@ fn write_gcode_impl(
 
         // Move to segment start if we're not already there.
         let [sx, sy, sz] = seg.start;
-        let needs_reposition = (sx - last_x).abs() > 1e-4
-            || (sy - last_y).abs() > 1e-4
-            || (sz - last_z).abs() > 1e-4;
+        let needs_reposition =
+            (sx - last_x).abs() > 1e-4 || (sy - last_y).abs() > 1e-4 || (sz - last_z).abs() > 1e-4;
         if needs_reposition {
             writeln!(w, "G0 X{sx:.3} Y{sy:.3} Z{sz:.3} F6000")?;
             travel_moves += 1;
@@ -720,11 +828,14 @@ fn write_gcode_impl(
 
     writeln!(w)?;
     writeln!(w, "; ── End of print ──────────────────────────────────")?;
-    writeln!(w, "G0 Z{:.3} F3000  ; lift nozzle", parsed.bounds_max[2] + 10.0)?;
+    writeln!(
+        w,
+        "G0 Z{:.3} F3000  ; lift nozzle",
+        parsed.bounds_max[2] + 10.0
+    )?;
     writeln!(w, "M84               ; motors off")?;
 
     Ok((extrude_moves, travel_moves))
 }
 
 // All trim / bounds helpers now live in `fem_prep`.
-
