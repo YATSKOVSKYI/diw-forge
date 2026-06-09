@@ -138,12 +138,22 @@ export function ExportTab() {
         layerMax,
         path,
       });
+      const union = res.stats.union;
+      const step = res.stats.step;
       const combined = fuseLayers
-        ? ` · ${res.stats.solids === 1 ? "combined ✓" : `NOT combined (${res.stats.solids} solids)`}`
+        ? union?.partial_open_trims
+          ? ` · partial union: ${union.elbow_open_trims}/${union.elbow_open_curves} open trims converted`
+          : ` · ${res.stats.solids === 1 ? "combined ✓" : `NOT combined (${res.stats.solids} solids)`}`
+        : "";
+      const unionDiag = union
+        ? ` · overlaps ${union.elbow_overlap_found}/${union.elbow_real_overlaps} · curves ${union.elbow_curves}`
+        : "";
+      const stepDiag = step
+        ? ` · STEP: Cyl ${step.cylindrical_faces} · Tor ${step.toroidal_faces} · Poly ${step.polyline_trim_curves} · Shared ${step.shared_edge_curves}`
         : "";
       setStatus({
-        ok: true,
-        msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs${combined} → ${trimPath(res.path)}`,
+        ok: !union?.partial_open_trims,
+        msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs${combined}${unionDiag}${stepDiag} → ${trimPath(res.path)}`,
       });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });

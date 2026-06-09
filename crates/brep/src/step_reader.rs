@@ -570,7 +570,7 @@ pub fn read_step_to_brep(contents: &str) -> Result<BRep, String> {
         if ent.name == "ADVANCED_FACE" {
             if ent.args.len() >= 4 {
                 let bound_refs = parse_ref_list(&ent.args[1])?;
-                let surface_ref = parse_ref(&ent.args[2])?;
+                let surface_ref = parse_ref(ent.args[2].trim().trim_start_matches('(').trim_end_matches(')'))?;
                 let sense_str = ent.args[3].trim();
                 let sense = if sense_str == ".F." { FaceNormal::Reversed } else { FaceNormal::Same };
 

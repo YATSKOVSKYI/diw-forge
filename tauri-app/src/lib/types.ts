@@ -408,7 +408,30 @@ export interface ExportResult {
 
 export interface BrepExportResult {
   path:  string;
-  stats: { toolpaths: number; solids: number; segments: number };
+  stats: {
+    toolpaths: number;
+    solids: number;
+    segments: number;
+    union?: {
+      elbow_broad_phase: number;
+      elbow_real_overlaps: number;
+      elbow_overlap_found: number;
+      elbow_curves: number;
+      elbow_open_curves: number;
+      elbow_open_trims: number;
+      elbow_closed_trims: number;
+      cylinder_cross_trims: number;
+      marching_fallbacks: number;
+      partial_open_trims: boolean;
+    } | null;
+    step?: {
+      cylindrical_faces: number;
+      toroidal_faces: number;
+      generic_swept_faces: number;
+      polyline_trim_curves: number;
+      shared_edge_curves: number;
+    } | null;
+  };
 }
 
 export type BrepCornerMode = "auto" | "centerline_radius" | "edge_chamfer";

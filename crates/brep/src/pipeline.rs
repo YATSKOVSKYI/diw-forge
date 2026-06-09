@@ -176,10 +176,37 @@ impl Default for BrepParams {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StepStats {
+    pub cylindrical_faces: usize,
+    pub toroidal_faces: usize,
+    pub generic_swept_faces: usize,
+    pub polyline_trim_curves: usize,
+    pub shared_edge_curves: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExportStats {
     pub toolpaths: usize,
     pub solids: usize,
     pub segments: usize,
+    #[serde(default)]
+    pub union: Option<UnionStats>,
+    #[serde(default)]
+    pub step: Option<StepStats>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UnionStats {
+    pub elbow_broad_phase: usize,
+    pub elbow_real_overlaps: usize,
+    pub elbow_overlap_found: usize,
+    pub elbow_curves: usize,
+    pub elbow_open_curves: usize,
+    pub elbow_open_trims: usize,
+    pub elbow_closed_trims: usize,
+    pub cylinder_cross_trims: usize,
+    pub marching_fallbacks: usize,
+    pub partial_open_trims: bool,
 }
 
 // в”Ђв”Ђ Public entry point в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -271,8 +298,12 @@ pub fn write_brep_step(
         // Sweep without pre-clipping the polyline.
         // The whole filament becomes a single sweep solid; trim is applied
         // post-sweep by half_space_cut_brep.
-        let path_segs =
-            cadcore_path_segments(&full_points, sweep_path_radius_global, params.radius);
+        let path_segs = cadcore_path_segments(
+            &full_points,
+            sweep_path_radius_global,
+            params.radius,
+            params.fuse_layers,
+        );
         if path_segs.is_empty() {
             continue;
         }
@@ -391,58 +422,97 @@ pub fn write_brep_step(
                 zmax = cz + half_h;
             }
 
-        let th = params.electrode_thickness;
-        let trim_side = params.trim_side.as_deref().unwrap_or("both");
-        let has_left = matches!(trim_side, "both" | "left" | "all");
-        let has_right = matches!(trim_side, "both" | "right" | "all");
+            let th = params.electrode_thickness;
+            let trim_side = params.trim_side.as_deref().unwrap_or("both");
+            let has_left = matches!(trim_side, "both" | "left" | "all");
+            let has_right = matches!(trim_side, "both" | "right" | "all");
 
-        let cr = params.electrode_corner_radius;
-        let mode = params.electrode_corner_mode.as_str();
+            let cr = params.electrode_corner_radius;
+            let mode = params.electrode_corner_mode.as_str();
 
-        // Build function dispatch:
-        //   "full"     → Minkowski sum (all 12 edges + 8 corners)
-        //   "vertical" → Z-parallel edges only (legacy mode)
-        //   anything else (incl. "") → XZ-corners (Y-parallel edges = front-view corners)
-        macro_rules! build_electrode {
-            ($y0:expr, $y1:expr, $label:expr) => {
-                match mode {
-                    "full" => {
-                        let _ = cadcore::ops::build_solid_rounded_box_full(
-                            &mut brep, xmin, xmax, $y0, $y1, zmin, zmax, cr,
-                            Some($label.to_string()),
-                        );
+            // Build function dispatch:
+            //   "full"     → Minkowski sum (all 12 edges + 8 corners)
+            //   "vertical" → Z-parallel edges only (legacy mode)
+            //   anything else (incl. "") → XZ-corners (Y-parallel edges = front-view corners)
+            macro_rules! build_electrode {
+                ($y0:expr, $y1:expr, $label:expr) => {
+                    match mode {
+                        "full" => {
+                            let _ = cadcore::ops::build_solid_rounded_box_full(
+                                &mut brep,
+                                xmin,
+                                xmax,
+                                $y0,
+                                $y1,
+                                zmin,
+                                zmax,
+                                cr,
+                                Some($label.to_string()),
+                            );
+                        }
+                        "vertical" => {
+                            let _ = cadcore::ops::build_solid_rounded_box(
+                                &mut brep,
+                                xmin,
+                                xmax,
+                                $y0,
+                                $y1,
+                                zmin,
+                                zmax,
+                                cr,
+                                Some($label.to_string()),
+                            );
+                        }
+                        _ => {
+                            // Default: XZ corners — round the 4 Y-parallel edges
+                            let _ = cadcore::ops::build_solid_rounded_box_xz(
+                                &mut brep,
+                                xmin,
+                                xmax,
+                                $y0,
+                                $y1,
+                                zmin,
+                                zmax,
+                                cr,
+                                Some($label.to_string()),
+                            );
+                        }
                     }
-                    "vertical" => {
-                        let _ = cadcore::ops::build_solid_rounded_box(
-                            &mut brep, xmin, xmax, $y0, $y1, zmin, zmax, cr,
-                            Some($label.to_string()),
-                        );
-                    }
-                    _ => {
-                        // Default: XZ corners — round the 4 Y-parallel edges
-                        let _ = cadcore::ops::build_solid_rounded_box_xz(
-                            &mut brep, xmin, xmax, $y0, $y1, zmin, zmax, cr,
-                            Some($label.to_string()),
-                        );
-                    }
-                }
-            };
-        }
+                };
+            }
 
-        if has_left  { build_electrode!(y_lo - th, y_lo,       "electrode_left"); }
-        if has_right { build_electrode!(y_hi,       y_hi + th, "electrode_right"); }
+            if has_left {
+                build_electrode!(y_lo - th, y_lo, "electrode_left");
+            }
+            if has_right {
+                build_electrode!(y_hi, y_hi + th, "electrode_right");
+            }
         } // end flush-envelope guard
     }
 
     // в”Ђв”Ђ Fuse (geometric Boolean union) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let solids_before_fuse = brep.solids.len();
+    let mut union_stats = None;
     if params.fuse_layers {
         // Analytic Boolean union of the scaffold filaments into one watertight
         // solid (electrodes are detected by name and left as separate solids).
         // When disabled, the independent overlapping solids are exported as
         // before — the caller chooses union vs no-union.
         progress.store(88, Ordering::Relaxed);
-        let n = cadcore::ops::union_solids(&mut brep);
+        let report = cadcore::ops::union_solids_with_report(&mut brep);
+        let n = report.solids;
+        union_stats = Some(UnionStats {
+            elbow_broad_phase: report.elbow_broad_phase,
+            elbow_real_overlaps: report.elbow_real_overlaps,
+            elbow_overlap_found: report.elbow_overlap_found,
+            elbow_curves: report.elbow_curves,
+            elbow_open_curves: report.elbow_open_curves,
+            elbow_open_trims: report.elbow_open_trims,
+            elbow_closed_trims: report.elbow_closed_trims,
+            cylinder_cross_trims: report.cylinder_cross_trims,
+            marching_fallbacks: report.marching_fallbacks,
+            partial_open_trims: report.elbow_open_curves > report.elbow_open_trims,
+        });
         eprintln!("[brep] fuse_layers: analytic union → {n} solids (electrodes kept separate)");
     }
     let solids_after_fuse = brep.solids.len();
@@ -456,6 +526,38 @@ pub fn write_brep_step(
 
     progress.store(90, Ordering::Relaxed);
 
+    let mut cylindrical_faces = 0;
+    let mut toroidal_faces = 0;
+    let generic_swept_faces = 0;
+    for face in brep.faces.values() {
+        match face.geom {
+            cadcore::topo::FaceGeom::Cylinder(_) => cylindrical_faces += 1,
+            cadcore::topo::FaceGeom::Torus(_) => toroidal_faces += 1,
+            _ => {}
+        }
+    }
+
+    let mut polyline_trim_curves = 0;
+    for edge in brep.edges.values() {
+        if matches!(edge.geom, cadcore::topo::EdgeGeom::Polyline(_)) {
+            polyline_trim_curves += 1;
+        }
+    }
+
+    let mut edge_counts = std::collections::HashMap::new();
+    for coedge in brep.coedges.values() {
+        *edge_counts.entry(coedge.edge).or_insert(0) += 1;
+    }
+    let shared_edge_curves = edge_counts.values().filter(|&&count| count > 1).count();
+
+    let step_stats = StepStats {
+        cylindrical_faces,
+        toroidal_faces,
+        generic_swept_faces,
+        polyline_trim_curves,
+        shared_edge_curves,
+    };
+
     let step_text =
         brep_to_step(&brep).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
     out_writer.write_all(step_text.as_bytes())?;
@@ -464,7 +566,8 @@ pub fn write_brep_step(
 
     eprintln!(
         "[brep] export complete: paths={} swept={} segs={}  {}  \
-         fuse={} solids {}/{}  electrodes={}",
+         fuse={} solids {}/{}  electrodes={}  \
+         step_stats=(cyl_faces={} tor_faces={} gen_faces={} poly_curves={} shared_edges={})",
         capped_tps.len(),
         ok_count,
         total_segs,
@@ -473,12 +576,19 @@ pub fn write_brep_step(
         solids_before_fuse,
         solids_after_fuse,
         params.electrodes_enabled,
+        step_stats.cylindrical_faces,
+        step_stats.toroidal_faces,
+        step_stats.generic_swept_faces,
+        step_stats.polyline_trim_curves,
+        step_stats.shared_edge_curves,
     );
 
     Ok(ExportStats {
         toolpaths: capped_tps.len(),
         solids: solids_after_fuse,
         segments: total_segs,
+        union: union_stats,
+        step: Some(step_stats),
     })
 }
 
@@ -685,7 +795,9 @@ fn cadcore_path_segments(
     points: &[Point3],
     line_path_radius: f64,
     profile_radius: f64,
+    sharp_corners: bool,
 ) -> Vec<SweepPathSegment> {
+    let _ = sharp_corners; // reserved; see docs/swept-tube-ssi-pipeline.md (B-spline path)
     let sampled =
         cadcore::ops::analytic_path_from_polyline_samples(points, PathApproxOptions::default());
     let sampled_has_arcs = sampled
@@ -1330,7 +1442,7 @@ pub fn run_trim_diagnostics(toolpaths: &[Toolpath], params: &BrepParams) -> Trim
             }
 
             let path_segs =
-                cadcore_path_segments(&sub_poly, sweep_path_radius_global, params.radius);
+                cadcore_path_segments(&sub_poly, sweep_path_radius_global, params.radius, false);
             if path_segs.is_empty() {
                 continue;
             }
@@ -1428,13 +1540,14 @@ mod tests {
     /// e.g. the electrode cap plane origin at (0, y, 0)) are NOT part of the
     /// visible solid and would pollute the bounds with off-geometry values.
     fn step_xz_bounds(step: &str) -> (f64, f64, f64, f64) {
-        let (mut x_lo, mut x_hi, mut z_lo, mut z_hi) =
-            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        let (mut x_lo, mut x_hi, mut z_lo, mut z_hi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
         for line in step.lines() {
             if !line.contains("CARTESIAN_POINT('v',") {
                 continue;
             }
-            let Some(open) = line.find("CARTESIAN_POINT") else { continue };
+            let Some(open) = line.find("CARTESIAN_POINT") else {
+                continue;
+            };
             // coordinates live in the last (...) tuple on the line
             let tail = &line[open..];
             // The coordinate tuple is the LAST '(' … ')' pair; `rfind('(')`
@@ -1448,9 +1561,13 @@ mod tests {
                 .split(',')
                 .filter_map(|s| s.trim().parse::<f64>().ok())
                 .collect();
-            if nums.len() != 3 { continue; }
-            x_lo = x_lo.min(nums[0]); x_hi = x_hi.max(nums[0]);
-            z_lo = z_lo.min(nums[2]); z_hi = z_hi.max(nums[2]);
+            if nums.len() != 3 {
+                continue;
+            }
+            x_lo = x_lo.min(nums[0]);
+            x_hi = x_hi.max(nums[0]);
+            z_lo = z_lo.min(nums[2]);
+            z_hi = z_hi.max(nums[2]);
         }
         (x_lo, x_hi, z_lo, z_hi)
     }
@@ -1467,24 +1584,23 @@ mod tests {
         scaffold.skirt_loops = 0;
 
         let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
-        let toolpaths =
-            crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
+        let toolpaths = crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
         assert!(!toolpaths.is_empty(), "scaffold produced no toolpaths");
 
         let r = scaffold.filament_diameter as f64 * 0.5;
 
         // Centreline XZ bbox of the actual swept filaments.
-        let (mut cx_lo, mut cx_hi, mut cz_lo, mut cz_hi) =
-            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        let (mut cx_lo, mut cx_hi, mut cz_lo, mut cz_hi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
         for tp in &toolpaths {
             for p in &tp.points {
-                cx_lo = cx_lo.min(p[0]); cx_hi = cx_hi.max(p[0]);
-                cz_lo = cz_lo.min(p[2]); cz_hi = cz_hi.max(p[2]);
+                cx_lo = cx_lo.min(p[0]);
+                cx_hi = cx_hi.max(p[0]);
+                cz_lo = cz_lo.min(p[2]);
+                cz_hi = cz_hi.max(p[2]);
             }
         }
         // Expected flush plate extents = envelope = centreline bbox ± radius.
-        let (ex_lo, ex_hi, ez_lo, ez_hi) =
-            (cx_lo - r, cx_hi + r, cz_lo - r, cz_hi + r);
+        let (ex_lo, ex_hi, ez_lo, ez_hi) = (cx_lo - r, cx_hi + r, cz_lo - r, cz_hi + r);
 
         let params = BrepParams {
             radius: r,
@@ -1506,14 +1622,22 @@ mod tests {
         // The exported geometry's outermost XZ extents must equal the flush
         // envelope: the electrode reaches exactly these, nothing exceeds them.
         let tol = 1.0e-4;
-        assert!((gz_lo - ez_lo).abs() < tol,
-            "plate not flush at bottom: export z_min={gz_lo:.4}, expected {ez_lo:.4}");
-        assert!((gz_hi - ez_hi).abs() < tol,
-            "plate not flush at top: export z_max={gz_hi:.4}, expected {ez_hi:.4}");
-        assert!((gx_lo - ex_lo).abs() < tol,
-            "plate not flush at left: export x_min={gx_lo:.4}, expected {ex_lo:.4}");
-        assert!((gx_hi - ex_hi).abs() < tol,
-            "plate not flush at right: export x_max={gx_hi:.4}, expected {ex_hi:.4}");
+        assert!(
+            (gz_lo - ez_lo).abs() < tol,
+            "plate not flush at bottom: export z_min={gz_lo:.4}, expected {ez_lo:.4}"
+        );
+        assert!(
+            (gz_hi - ez_hi).abs() < tol,
+            "plate not flush at top: export z_max={gz_hi:.4}, expected {ez_hi:.4}"
+        );
+        assert!(
+            (gx_lo - ex_lo).abs() < tol,
+            "plate not flush at left: export x_min={gx_lo:.4}, expected {ex_lo:.4}"
+        );
+        assert!(
+            (gx_hi - ex_hi).abs() < tol,
+            "plate not flush at right: export x_max={gx_hi:.4}, expected {ex_hi:.4}"
+        );
     }
 
     #[test]
@@ -1523,24 +1647,23 @@ mod tests {
         scaffold.skirt_loops = 0;
 
         let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
-        let toolpaths =
-            crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
+        let toolpaths = crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
         assert!(!toolpaths.is_empty(), "scaffold produced no toolpaths");
 
         let r = scaffold.filament_diameter as f64 * 0.5;
 
         // Centreline XZ bbox of the actual swept filaments.
-        let (mut cx_lo, mut cx_hi, mut cz_lo, mut cz_hi) =
-            (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        let (mut cx_lo, mut cx_hi, mut cz_lo, mut cz_hi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
         for tp in &toolpaths {
             for p in &tp.points {
-                cx_lo = cx_lo.min(p[0]); cx_hi = cx_hi.max(p[0]);
-                cz_lo = cz_lo.min(p[2]); cz_hi = cz_hi.max(p[2]);
+                cx_lo = cx_lo.min(p[0]);
+                cx_hi = cx_hi.max(p[0]);
+                cz_lo = cz_lo.min(p[2]);
+                cz_hi = cz_hi.max(p[2]);
             }
         }
         // Expected auto envelope = centreline bbox ± radius.
-        let (ex_lo, ex_hi, ez_lo, ez_hi) =
-            (cx_lo - r, cx_hi + r, cz_lo - r, cz_hi + r);
+        let (ex_lo, ex_hi, ez_lo, ez_hi) = (cx_lo - r, cx_hi + r, cz_lo - r, cz_hi + r);
         let auto_cx = (ex_lo + ex_hi) / 2.0;
         let auto_cz = (ez_lo + ez_hi) / 2.0;
 
@@ -1570,18 +1693,26 @@ mod tests {
         // The width must be exactly custom_w, centered around auto_cx.
         let expected_x_lo = auto_cx - custom_w / 2.0;
         let expected_x_hi = auto_cx + custom_w / 2.0;
-        assert!((gx_lo - expected_x_lo).abs() < tol,
-            "plate width override fail: x_min={gx_lo:.4}, expected {expected_x_lo:.4}");
-        assert!((gx_hi - expected_x_hi).abs() < tol,
-            "plate width override fail: x_max={gx_hi:.4}, expected {expected_x_hi:.4}");
+        assert!(
+            (gx_lo - expected_x_lo).abs() < tol,
+            "plate width override fail: x_min={gx_lo:.4}, expected {expected_x_lo:.4}"
+        );
+        assert!(
+            (gx_hi - expected_x_hi).abs() < tol,
+            "plate width override fail: x_max={gx_hi:.4}, expected {expected_x_hi:.4}"
+        );
 
         // The height must be exactly custom_h, centered around auto_cz.
         let expected_z_lo = auto_cz - custom_h / 2.0;
         let expected_z_hi = auto_cz + custom_h / 2.0;
-        assert!((gz_lo - expected_z_lo).abs() < tol,
-            "plate height override fail: z_min={gz_lo:.4}, expected {expected_z_lo:.4}");
-        assert!((gz_hi - expected_z_hi).abs() < tol,
-            "plate height override fail: z_max={gz_hi:.4}, expected {expected_z_hi:.4}");
+        assert!(
+            (gz_lo - expected_z_lo).abs() < tol,
+            "plate height override fail: z_min={gz_lo:.4}, expected {expected_z_lo:.4}"
+        );
+        assert!(
+            (gz_hi - expected_z_hi).abs() < tol,
+            "plate height override fail: z_max={gz_hi:.4}, expected {expected_z_hi:.4}"
+        );
     }
 
     #[test]
