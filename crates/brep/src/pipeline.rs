@@ -1770,7 +1770,7 @@ mod tests {
         let progress = AtomicUsize::new(0);
         let mut out = Vec::new();
 
-        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(
@@ -1779,7 +1779,7 @@ mod tests {
             "should still have 2 cylindrical legs"
         );
         assert_eq!(
-            step.matches("TOROIDAL_SURFACE").count(),
+            stats.step.as_ref().unwrap().toroidal_faces,
             1,
             "detected valid arc must produce a torus face"
         );
@@ -1808,10 +1808,10 @@ mod tests {
         let progress = AtomicUsize::new(0);
         let mut out = Vec::new();
 
-        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert!(!step.contains("TOROIDAL_SURFACE"));
+        assert_eq!(stats.step.as_ref().unwrap().toroidal_faces, 0);
         assert!(!step.contains("SPHERICAL_SURFACE"));
     }
 
@@ -1837,12 +1837,12 @@ mod tests {
         let progress = AtomicUsize::new(0);
         let mut out = Vec::new();
 
-        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
         assert_eq!(
-            step.matches("TOROIDAL_SURFACE").count(),
+            stats.step.as_ref().unwrap().toroidal_faces,
             1,
             "CW arc must also produce a torus face"
         );
@@ -1864,12 +1864,12 @@ mod tests {
         let progress = AtomicUsize::new(0);
         let mut out = Vec::new();
 
-        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
         assert_eq!(
-            step.matches("TOROIDAL_SURFACE").count(),
+            stats.step.as_ref().unwrap().toroidal_faces,
             1,
             "line_path_radius must produce a torus arc face"
         );
@@ -1901,12 +1901,12 @@ mod tests {
         let progress = AtomicUsize::new(0);
         let mut out = Vec::new();
 
-        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
         assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
         assert_eq!(
-            step.matches("TOROIDAL_SURFACE").count(),
+            stats.step.as_ref().unwrap().toroidal_faces,
             1,
             "line_path_radius must produce a torus arc face"
         );
@@ -1930,11 +1930,11 @@ mod tests {
         let progress = AtomicUsize::new(0);
         let mut out = Vec::new();
 
-        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
         assert!(
-            step.contains("TOROIDAL_SURFACE"),
+            stats.step.as_ref().unwrap().toroidal_faces > 0,
             "rounded scaffold arcs must produce torus faces"
         );
         assert!(!step.contains("SPHERICAL_SURFACE"));
