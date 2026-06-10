@@ -292,6 +292,12 @@ pub fn write_brep_step(
     // The legacy polyline-clip path is kept as a fallback for cases where
     // half_space_cut_brep does not recognise a solid (returns Unknown).
 
+    // Per-filament analytic centre-line segments (Line/Arc), keyed by the swept
+    // solid name `path_N`, passed to the union so it can intersect crossing legs
+    // with the WHOLE continuous filament tube (closed bite loops) instead of one
+    // segment at a time.
+    let mut filament_segs: Vec<(String, Vec<SweepPathSegment>)> = Vec::new();
+
     for (idx, tp) in capped_tps.iter().enumerate() {
         let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
 
@@ -307,6 +313,7 @@ pub fn write_brep_step(
         if path_segs.is_empty() {
             continue;
         }
+        filament_segs.push((format!("path_{idx}"), path_segs.clone()));
 
         let opts = SweepOptions {
             fillet_corners: false,
@@ -499,7 +506,7 @@ pub fn write_brep_step(
         // When disabled, the independent overlapping solids are exported as
         // before — the caller chooses union vs no-union.
         progress.store(88, Ordering::Relaxed);
-        let report = cadcore::ops::union_solids_with_report(&mut brep);
+        let report = cadcore::ops::union_solids_with_centerlines(&mut brep, &filament_segs);
         let n = report.solids;
         union_stats = Some(UnionStats {
             elbow_broad_phase: report.elbow_broad_phase,
