@@ -279,20 +279,58 @@ fn repro_12layer_torus_orientation() {
 
     // Re-parse and look at torus axis directions to spot inconsistency.
     if let Ok(b) = brep::read_step_to_brep(&step) {
-        let mut zpos = 0;
-        let mut zneg = 0;
-        let mut other = 0;
-        for (_, f) in b.faces.iter() {
+        let mut printed = false;
+        let mut n_inward = 0;
+        let mut n_outward = 0;
+        use cadcore::math::{Vec3, UnitVec3};
+        for (fid, f) in b.faces.iter() {
             if let FaceGeom::Torus(t) = &f.geom {
-                let z = t.frame.z.as_vec();
-                if z.z > 0.5 { zpos += 1; }
-                else if z.z < -0.5 { zneg += 1; }
-                else { other += 1; }
-                let _ = f.normal;
+                if let Some(coedges) = b.loop_coedges(f.outer_loop) {
+                    for ce_id in coedges {
+                        let ce = b.coedges.get(ce_id).unwrap();
+                        let edge = b.edges.get(ce.edge).unwrap();
+                        let p = b.vertices.get(edge.v_start).unwrap().point;
+                        let local_p = t.frame.to_local_point(p);
+                        let local_centerline_dir = Vec3::new(local_p.x, local_p.y, 0.0).normalize();
+                        let local_centerline_pt = local_centerline_dir * t.major_radius;
+                        let centerline_pt = t.frame.to_world_point(Point3::new(local_centerline_pt.x, local_centerline_pt.y, 0.0));
+                        let outward_dir = (p - centerline_pt).normalize();
+                        
+                        let theta = local_p.y.atan2(local_p.x);
+                        let phi_dir = local_p - Point3::new(local_centerline_pt.x, local_centerline_pt.y, 0.0);
+                        let phi = phi_dir.z.atan2(local_centerline_dir.dot(phi_dir));
+                        
+                        let mut normal = t.normal_at(theta, phi);
+                        if f.normal == FaceNormal::Reversed {
+                            normal = normal.flip();
+                        }
+                        let dot = outward_dir.dot(normal.as_vec());
+                        
+                        if !printed {
+                            println!("DEBUG TORUS FACE #{:?}:", fid);
+                            println!("  torus origin: {:?}", t.frame.origin);
+                            println!("  torus z: {:?}", t.frame.z.as_vec());
+                            println!("  p: {:?}", p);
+                            println!("  local_p: {:?}", local_p);
+                            println!("  local_centerline_pt: {:?}", local_centerline_pt);
+                            println!("  centerline_pt: {:?}", centerline_pt);
+                            println!("  outward_dir: {:?}", outward_dir);
+                            println!("  theta: {}, phi: {}", theta, phi);
+                            println!("  normal: {:?}", normal.as_vec());
+                            println!("  dot: {}", dot);
+                            printed = true;
+                        }
+                        
+                        if dot < -0.1 {
+                            n_inward += 1;
+                        } else if dot > 0.1 {
+                            n_outward += 1;
+                        }
+                    }
+                }
             }
         }
-        println!("  torus axis Z: +Z={zpos} -Z={zneg} other={other} (FaceNormal always Same)");
-        let _ = FaceNormal::Same;
+        println!("  torus normal validation: outward={n_outward} inward={n_inward}");
     }
 }
 
@@ -330,6 +368,45 @@ fn union_timing_large() {
         step.matches("ADVANCED_FACE").count(),
         step.len()
     );
+}
+
+fn validate_torus_normals(step: &str) -> usize {
+    let mut n_inward = 0;
+    if let Ok(b) = brep::read_step_to_brep(step) {
+        use cadcore::topo::FaceGeom;
+        use cadcore::topo::FaceNormal;
+        use cadcore::math::{Vec3, Point3};
+        for (_fid, f) in b.faces.iter() {
+            if let FaceGeom::Torus(t) = &f.geom {
+                if let Some(coedges) = b.loop_coedges(f.outer_loop) {
+                    for ce_id in coedges {
+                        let ce = b.coedges.get(ce_id).unwrap();
+                        let edge = b.edges.get(ce.edge).unwrap();
+                        let p = b.vertices.get(edge.v_start).unwrap().point;
+                        let local_p = t.frame.to_local_point(p);
+                        let local_centerline_dir = Vec3::new(local_p.x, local_p.y, 0.0).normalize();
+                        let local_centerline_pt = local_centerline_dir * t.major_radius;
+                        let centerline_pt = t.frame.to_world_point(Point3::new(local_centerline_pt.x, local_centerline_pt.y, 0.0));
+                        let outward_dir = (p - centerline_pt).normalize();
+                        
+                        let theta = local_p.y.atan2(local_p.x);
+                        let phi_dir = local_p - Point3::new(local_centerline_pt.x, local_centerline_pt.y, 0.0);
+                        let phi = phi_dir.z.atan2(local_centerline_dir.dot(phi_dir));
+                        
+                        let mut normal = t.normal_at(theta, phi);
+                        if f.normal == FaceNormal::Reversed {
+                            normal = normal.flip();
+                        }
+                        let dot = outward_dir.dot(normal.as_vec());
+                        if dot < -0.1 {
+                            n_inward += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    n_inward
 }
 
 /// Robustness across HL: the union must produce a single watertight solid for
@@ -372,8 +449,51 @@ fn union_robust_across_hl() {
                 v.len(),
                 &v[..v.len().min(6)]
             );
+            let inward = validate_torus_normals(&step);
+            assert_eq!(inward, 0, "HL={hl} lpr={lpr}: expected 0 inward torus normals, got {inward}");
         }
     }
+}
+
+/// Rounded (torus-corner) fused scaffold must export its curved elbows as exact
+/// rational B-spline patches, NOT ambiguous trimmed `TOROIDAL_SURFACE`s (which
+/// importers resolve to the wrong 90°/270° band, so the U-turns "don't connect
+/// to the tube").  Manifold edge-sharing must still hold.
+#[test]
+fn rounded_union_emits_bspline_not_torus() {
+    let mut sp = scaffold_params(0.35);
+    sp.structure_length = 5.0;
+    sp.structure_width = 5.0;
+    sp.layer_count = 4;
+    sp.line_path_radius = 0.5; // rounded U-turns → torus corner faces
+
+    let parse = generate_p_shape_scaffold(&sp).expect("gen");
+    let tps = extract_toolpaths(&parse.segments, 0, 1000, 0.0, 0, None);
+    let bp = BrepParams {
+        radius: 0.275,
+        line_path_radius: 0.5,
+        fuse_layers: true,
+        structure_length: 5.0,
+        structure_width: 5.0,
+        ..BrepParams::default()
+    };
+    let mut buf = Vec::new();
+    let progress = AtomicUsize::new(0);
+    write_brep_step(&mut buf, &tps, &bp, &progress).expect("write");
+    let step = String::from_utf8(buf).unwrap();
+
+    assert_eq!(
+        step.matches("TOROIDAL_SURFACE").count(),
+        0,
+        "no ambiguous trimmed toruses must remain"
+    );
+    assert!(
+        step.matches("B_SPLINE_SURFACE").count() > 0,
+        "curved elbows must be emitted as B-spline patches"
+    );
+    assert_eq!(step.matches("MANIFOLD_SOLID_BREP").count(), 1, "single fused solid");
+    let v = manifold_violations(&step);
+    assert!(v.is_empty(), "manifold violations: {} e.g. {:?}", v.len(), &v[..v.len().min(8)]);
 }
 
 /// Electrodes must NOT be fused into the scaffold — they stay separate solids.
@@ -384,4 +504,22 @@ fn union_keeps_electrodes_separate() {
     let solids = step.matches("MANIFOLD_SOLID_BREP").count();
     assert_eq!(solids, 3, "scaffold fused (1) + 2 electrodes kept separate");
     assert!(step.contains("electrode_left") || step.contains("electrode"));
+}
+
+#[test]
+fn check_model_test_step() {
+    let path = "c:\\projects\\3DcadCore\\model-test.step";
+    if let Ok(contents) = std::fs::read_to_string(path) {
+        let v = manifold_violations(&contents);
+        let inward = validate_torus_normals(&contents);
+        println!("MODEL TEST STEP ANALYSIS:");
+        println!("  solids            = {}", contents.matches("MANIFOLD_SOLID_BREP").count());
+        println!("  manifold violations = {}", v.len());
+        for line in &v {
+            println!("    {line}");
+        }
+        println!("  inward toruses     = {}", inward);
+    } else {
+        println!("model-test.step not found");
+    }
 }

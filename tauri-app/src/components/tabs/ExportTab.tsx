@@ -138,22 +138,21 @@ export function ExportTab() {
         layerMax,
         path,
       });
-      const union = res.stats.union;
       const step = res.stats.step;
+      // Success = the union produced a single watertight solid (when fusing).
+      // The old "open trims" stat is obsolete (tangent-junction notch trimming
+      // is intentionally disabled — the elbows are exact B-spline patches and
+      // crossings are trimmed as closed holes), so it no longer gates success.
+      const oneSolid = res.stats.solids === 1;
       const combined = fuseLayers
-        ? union?.partial_open_trims
-          ? ` · partial union: ${union.elbow_open_trims}/${union.elbow_open_curves} open trims converted`
-          : ` · ${res.stats.solids === 1 ? "combined ✓" : `NOT combined (${res.stats.solids} solids)`}`
-        : "";
-      const unionDiag = union
-        ? ` · overlaps ${union.elbow_overlap_found}/${union.elbow_real_overlaps} · curves ${union.elbow_curves}`
+        ? ` · ${oneSolid ? "combined ✓" : `NOT combined (${res.stats.solids} solids)`}`
         : "";
       const stepDiag = step
         ? ` · STEP: Cyl ${step.cylindrical_faces} · Tor ${step.toroidal_faces} · Poly ${step.polyline_trim_curves} · Shared ${step.shared_edge_curves}`
         : "";
       setStatus({
-        ok: !union?.partial_open_trims,
-        msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs${combined}${unionDiag}${stepDiag} → ${trimPath(res.path)}`,
+        ok: !fuseLayers || oneSolid,
+        msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs${combined}${stepDiag} → ${trimPath(res.path)}`,
       });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
