@@ -567,6 +567,25 @@ pub fn write_brep_step(
 
     let step_text =
         brep_to_step(&brep).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+
+    // In-process gate on the EMITTED text (cadcore-union): the writer dedupes
+    // edges geometrically, so the authoritative manifold check for this path
+    // runs on what was actually serialised.  A violation means receiving CADs
+    // (SolidWorks/SpaceClaim) will see an open shell — fail loudly.
+    if params.fuse_layers {
+        let violations = cadcore::union::validate::step_text::manifold_check(&step_text);
+        if violations.is_empty() {
+            eprintln!("[brep][union] STEP manifold gate OK (every edge shared 2×, opposite senses)");
+        } else {
+            eprintln!(
+                "[brep][union][GATE FAILURE] {} manifold violations in emitted STEP — output NOT SolidWorks-safe",
+                violations.len()
+            );
+            for v in violations.iter().take(8) {
+                eprintln!("[brep][union][gate] {v}");
+            }
+        }
+    }
     out_writer.write_all(step_text.as_bytes())?;
 
     progress.store(100, Ordering::Relaxed);
