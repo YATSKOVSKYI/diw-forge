@@ -298,7 +298,28 @@ pub fn write_brep_step(
     // segment at a time.
     let mut filament_segs: Vec<(String, Vec<SweepPathSegment>)> = Vec::new();
 
+    // ── Native fuse decision ──────────────────────────────────────────────────
+    // When the user asks to Combine AND the model is expressible as rounded
+    // serpentine filaments, build & fuse it natively with the universal
+    // `cadcore::union::arrange::scaffold::fuse_scaffold` (BOP-clean: analytic
+    // cylinders + torus fillets + flat disk caps).  This needs a positive bend
+    // radius and no half-space trimming (which only the swept-solid path
+    // supports).  If the model isn't native-expressible we fall back to the
+    // per-path sweep + legacy union below.
+    let native_filaments = if params.fuse_layers
+        && params.line_path_radius > 0.0
+        && !(params.trim_enabled && !clip_planes.is_empty())
+    {
+        build_scaffold_filaments(&capped_tps, params)
+    } else {
+        None
+    };
+    let use_native_fuse = native_filaments.is_some();
+
     for (idx, tp) in capped_tps.iter().enumerate() {
+        if use_native_fuse {
+            break; // native scaffold fuse replaces the per-path sweep
+        }
         let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
 
         // Sweep without pre-clipping the polyline.
@@ -500,11 +521,23 @@ pub fn write_brep_step(
     // в”Ђв”Ђ Fuse (geometric Boolean union) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let solids_before_fuse = brep.solids.len();
     let mut union_stats = None;
-    if params.fuse_layers {
-        // Analytic Boolean union of the scaffold filaments into one watertight
-        // solid (electrodes are detected by name and left as separate solids).
-        // When disabled, the independent overlapping solids are exported as
-        // before — the caller chooses union vs no-union.
+    if let Some(filaments) = native_filaments {
+        // ── Native universal fuse (cadcore-union) ─────────────────────────────
+        // BOP-clean: analytic CYLINDRICAL/TOROIDAL surfaces, smooth degree-3
+        // crossing curves, flat disk caps — opens cleanly in SolidWorks /
+        // SpaceClaim.  Electrodes were already added as their own solids and
+        // are untouched (fuse_scaffold only assembles the filament faces).
+        progress.store(88, Ordering::Relaxed);
+        let n_fil = filaments.len();
+        cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &filaments);
+        ok_count += n_fil; // the fused scaffold counts as exported geometry
+        eprintln!("[brep] fuse_layers: native cadcore-union fuse → {n_fil} filaments → 1 scaffold solid");
+    } else if params.fuse_layers {
+        // ── Legacy fallback (cadcore-ops) ─────────────────────────────────────
+        // Used when the model is not expressible as rounded serpentine
+        // filaments (sharp corners / reversal cusps / half-space trimming) so
+        // the native engine cannot consume it.  Manifold-correct STEP, though
+        // not always OCC-BOP-clean.
         progress.store(88, Ordering::Relaxed);
         let report = cadcore::ops::union_solids_with_centerlines(&mut brep, &filament_segs);
         let n = report.solids;
@@ -520,7 +553,7 @@ pub fn write_brep_step(
             marching_fallbacks: report.marching_fallbacks,
             partial_open_trims: report.elbow_open_curves > report.elbow_open_trims,
         });
-        eprintln!("[brep] fuse_layers: analytic union → {n} solids (electrodes kept separate)");
+        eprintln!("[brep] fuse_layers: legacy cadcore-ops union → {n} solids (electrodes kept separate)");
     }
     let solids_after_fuse = brep.solids.len();
 
@@ -945,6 +978,229 @@ fn line_path_segments(points: &[Point3]) -> Vec<SweepPathSegment> {
 #[inline]
 fn point3(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
+}
+
+/// Recover the SHARP-corner serpentine vertices from an already-rounded
+/// toolpath.
+///
+/// The scaffold generator rounds every corner into a 24-segment quarter-circle
+/// arc (`round_corners`), so the raw polyline is *straight legs* separated by
+/// dense *arc runs*.  Feeding those arc samples to `Filament::serpentine` is
+/// catastrophic: it treats every 3.75° arc step as a corner and the fillet
+/// tangent offset `r·tan(½·3.75°)`… no — the inverse: a near-straight corner
+/// makes `tan(½α)` tiny, so the implied leg blows up to tens of mm.
+///
+/// Instead we rebuild the ORIGINAL corners: collect the maximal truly-collinear
+/// runs (the legs, length ≥ `min_leg`), discard the arc samples between them,
+/// and place each corner at the intersection of the two adjacent leg lines.
+/// `Filament::serpentine` then lays exactly one torus fillet per real corner.
+///
+/// Returns `None` when the path can't be modelled as straight legs (fewer than
+/// one qualifying leg, or a ~180° reversal) — the caller falls back to the
+/// legacy union.
+fn corner_vertices(points: &[Point3], min_leg: f64) -> Option<Vec<Point3>> {
+    use cadcore::math::UnitVec3;
+    // 1. dedupe near-coincident samples.
+    let mut pts: Vec<Point3> = Vec::new();
+    for &p in points {
+        if pts.last().map_or(true, |&q| (p - q).length() > 1.0e-6) {
+            pts.push(p);
+        }
+    }
+    if pts.len() < 2 {
+        return None;
+    }
+    if pts.len() == 2 {
+        return Some(pts); // a single straight leg
+    }
+
+    // 2. group consecutive segments into maximal collinear runs.
+    //    A run keeps its first point, last point, and unit direction.
+    struct Run {
+        start: Point3,
+        end: Point3,
+        dir: UnitVec3,
+        len: f64,
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < pts.len() {
+        let Some(dir) = UnitVec3::try_from_vec(pts[i + 1] - pts[i]) else {
+            i += 1;
+            continue;
+        };
+        let start = pts[i];
+        let mut j = i + 1;
+        // extend while the next segment stays (nearly) parallel.
+        while j + 1 < pts.len() {
+            if let Some(d2) = UnitVec3::try_from_vec(pts[j + 1] - pts[j]) {
+                if dir.dot(d2).clamp(-1.0, 1.0) > 0.999 {
+                    j += 1;
+                    continue;
+                }
+            }
+            break;
+        }
+        let end = pts[j];
+        runs.push(Run { start, end, dir, len: (end - start).length() });
+        i = j;
+    }
+
+    // 3. keep only LEG runs (long enough to be a real straight leg, not an arc
+    //    sample).  Arc steps are ~r·3.75° ≈ sub-0.1 mm; legs are mm-scale.
+    let legs: Vec<&Run> = runs.iter().filter(|r| r.len >= min_leg).collect();
+    if legs.is_empty() {
+        return None;
+    }
+    if legs.len() == 1 {
+        return Some(vec![legs[0].start, legs[0].end]);
+    }
+
+    // 4. corner between consecutive legs = intersection of their lines (solved
+    //    in the layer's XY plane; Z is constant along a layer).
+    let intersect_xy = |a: &Run, b: &Run| -> Option<Point3> {
+        let (px, py) = (a.start.x, a.start.y);
+        let (rx, ry) = (a.dir.as_vec().x, a.dir.as_vec().y);
+        let (qx, qy) = (b.start.x, b.start.y);
+        let (sx, sy) = (b.dir.as_vec().x, b.dir.as_vec().y);
+        let denom = rx * sy - ry * sx;
+        if denom.abs() < 1.0e-9 {
+            return None; // parallel legs — no clean corner
+        }
+        let t = ((qx - px) * sy - (qy - py) * sx) / denom;
+        Some(Point3::new(px + rx * t, py + ry * t, a.end.z))
+    };
+
+    let mut verts = vec![legs[0].start];
+    for w in legs.windows(2) {
+        // reject ~180° reversals (not filletable with one constant-radius arc).
+        if w[0].dir.dot(w[1].dir).clamp(-1.0, 1.0) < -0.999 {
+            return None;
+        }
+        match intersect_xy(w[0], w[1]) {
+            Some(c) => verts.push(c),
+            None => return None,
+        }
+    }
+    verts.push(legs[legs.len() - 1].end);
+
+    // Merge corners that landed closer than `min_leg`: two reconstructed
+    // corners that nearly coincide would otherwise leave a micro-leg
+    // (degenerate cylinder face → OCC-invalid).  Keep the first/last vertex.
+    let mut merged: Vec<Point3> = Vec::with_capacity(verts.len());
+    for (k, &v) in verts.iter().enumerate() {
+        let is_end = k == 0 || k == verts.len() - 1;
+        match merged.last() {
+            Some(&prev) if !is_end && (v - prev).length() < min_leg => continue,
+            _ => merged.push(v),
+        }
+    }
+    // If the last segment collapsed, drop the duplicated tail.
+    if merged.len() >= 2 {
+        let n = merged.len();
+        if (merged[n - 1] - merged[n - 2]).length() < min_leg {
+            merged.remove(n - 2);
+        }
+    }
+    if merged.len() < 2 {
+        return None;
+    }
+    Some(merged)
+}
+
+/// Build one [`Filament`] per scaffold toolpath for the native cadcore-union
+/// fuse (`fuse_scaffold`).  Returns `None` if the model is not expressible as
+/// constant-radius serpentine filaments (a reversal cusp, or a cornered path
+/// with no room for the bend radius) — the caller then falls back to the
+/// legacy union.
+fn build_scaffold_filaments(
+    tps: &[&Toolpath],
+    params: &BrepParams,
+) -> Option<Vec<cadcore::union::arrange::scaffold::Filament>> {
+    use cadcore::union::arrange::scaffold::Filament;
+    let mut filaments = Vec::new();
+    for tp in tps {
+        match tp.feature {
+            SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
+            _ => {}
+        }
+        let pts: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
+        // Discriminate real straight runs (legs AND short serpentine
+        // connectors) from the generator's rounded-corner arc SAMPLES.  An arc
+        // step spans ≈ lpr·(3.75°) ≈ lpr·0.065; any real straight run (a
+        // connector is ≥ the row pitch ≥ ~2·lpr) is far longer.  0.2·lpr sits
+        // safely between the two.
+        let min_leg = (params.line_path_radius * 0.2).max(1.0e-3);
+        let verts = corner_vertices(&pts, min_leg)?;
+        if verts.len() < 2 {
+            continue; // degenerate / single-point path
+        }
+        // Clamp the bend radius so BOTH fillets on the shortest leg fit.
+        // `max_fitting_corner_radius` returns the radius where one fillet's
+        // tangent offset equals the whole leg; a leg is filleted at BOTH ends,
+        // so use 0.45 (matching the generator's own `round_corners` clamp) to
+        // leave the leg positive-length after trimming — otherwise serpentine
+        // produces degenerate (≈0 mm) cylinder faces that OCC rejects.
+        let mut fillet = params.line_path_radius;
+        if let Some(maxr) = max_fitting_corner_radius(&verts) {
+            fillet = fillet.min(maxr * 0.45);
+        }
+        if verts.len() > 2 && fillet <= 1.0e-4 {
+            return None; // cornered path with no room to fillet → not native-expressible
+        }
+        filaments.push(Filament::serpentine(&verts, params.radius, fillet.max(1.0e-4)));
+    }
+    if !filaments.is_empty() {
+        let legs: usize = filaments.iter().map(|f| f.legs.len()).sum();
+        let mut min_leg = f64::MAX;
+        let mut max_leg = f64::MIN;
+        for f in &filaments {
+            for l in &f.legs {
+                min_leg = min_leg.min(l.length);
+                max_leg = max_leg.max(l.length);
+            }
+        }
+        // raw vs simplified vertex counts + footprint, to see whether the path
+        // is a clean woodpile (few long legs) or a dense/wiggly infill.
+        let mut raw_pts = 0usize;
+        let (mut xlo, mut xhi, mut ylo, mut yhi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for tp in tps {
+            match tp.feature {
+                SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
+                _ => {}
+            }
+            raw_pts += tp.points.len();
+            for p in &tp.points {
+                xlo = xlo.min(p[0]);
+                xhi = xhi.max(p[0]);
+                ylo = ylo.min(p[1]);
+                yhi = yhi.max(p[1]);
+            }
+        }
+        eprintln!(
+            "[brep] native fuse: {} filaments, {} legs (raw_pts={raw_pts}), \
+             leg_len[min={min_leg:.3} max={max_leg:.3}], footprint x[{xlo:.1}..{xhi:.1}] y[{ylo:.1}..{yhi:.1}]",
+            filaments.len(),
+            legs,
+        );
+        for (fi, f) in filaments.iter().enumerate() {
+            let z = f.legs.first().map(|l| l.surf.frame.origin.z).unwrap_or(0.0);
+            let dirs: Vec<&str> = f
+                .legs
+                .iter()
+                .map(|l| {
+                    let d = l.surf.axis().as_vec();
+                    if d.x.abs() > d.y.abs() { "X" } else { "Y" }
+                })
+                .collect();
+            eprintln!(
+                "[brep]   filament {fi}: {} legs, z={z:.3}, dirs={:?}",
+                f.legs.len(),
+                dirs
+            );
+        }
+    }
+    (!filaments.is_empty()).then_some(filaments)
 }
 
 // в”Ђв”Ђ Trim Diagnostics в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ

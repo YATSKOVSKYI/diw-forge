@@ -120,6 +120,11 @@ struct App {
     /// Message from the last completed export (shown in toolbar).
     brep_status: Option<String>,
 
+    /// "Combine": fuse all filament solids into ONE watertight B-Rep on export
+    /// (analytic Boolean union).  When off, each path is exported as its own
+    /// overlapping solid.
+    brep_combine: bool,
+
     // ── B-Rep per-path edge fillet ───────────────────────────────────────────
     /// Apply BRepFilletAPI_MakeFillet to each path solid after sweeping.
     brep_fillet_enabled: bool,
@@ -191,6 +196,7 @@ impl Default for App {
             brep_preview:    false,
             brep_export:          None,
             brep_status:          None,
+            brep_combine:         true,
             brep_fillet_enabled:        false,
             brep_fillet_radius:         0.2,
             brep_solid_fillet_enabled:  false,
@@ -426,6 +432,8 @@ impl App {
             radius:               (self.params.diameter as f64) / 2.0,
             simplify_eps:         0.0,
             fuse_mode:            brep::BrepFuseMode::PerPath,
+            // "Combine" → analytic Boolean union into one watertight solid.
+            fuse_layers:          self.brep_combine,
             fillet_radius:        if self.brep_fillet_enabled { self.brep_fillet_radius } else { 0.0 },
             solid_fillet_radius:  if self.brep_solid_fillet_enabled { self.brep_solid_fillet_radius } else { 0.0 },
             ..brep::BrepParams::default()
@@ -1264,6 +1272,13 @@ impl App {
             }
 
             ui.add_space(8.0);
+            ui.checkbox(&mut self.brep_combine, "Combine (fuse into one solid)")
+                .on_hover_text(
+                    "Analytic Boolean union: stitch all overlapping filament solids\n\
+                     into ONE watertight B-Rep on export.  Off = each path is its\n\
+                     own overlapping solid.",
+                );
+            ui.add_space(4.0);
             if let Some(ref exp) = self.brep_export {
                 let pct = exp.progress.load(Ordering::Relaxed) as f32 / 100.0;
                 ui.add(
@@ -1272,8 +1287,15 @@ impl App {
                         .text(format!("B-Rep export  {}%", (pct * 100.0) as u8))
                         .animate(true),
                 );
-            } else if Self::primary_button(ui, "Export B-Rep STEP", p).clicked() {
-                self.export_brep_step(ctx);
+            } else {
+                let label = if self.brep_combine {
+                    "Export combined B-Rep STEP"
+                } else {
+                    "Export B-Rep STEP"
+                };
+                if Self::primary_button(ui, label, p).clicked() {
+                    self.export_brep_step(ctx);
+                }
             }
 
             if let Some(ref status) = self.brep_status {
