@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { save, open } from "@tauri-apps/plugin-dialog";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
@@ -149,26 +150,27 @@ function eng(v: number, unit: string, digits = 4): string {
 }
 
 function MeshQualitySection({ mesh }: { mesh: MeshInfo }) {
+  const { t } = useTranslation();
   if (mesh.quality_avg == null || mesh.quality_min == null) return null;
 
   const avg = mesh.quality_avg;
   const min = mesh.quality_min;
 
   // Determine status rating and colors (similar to ANSYS)
-  let rating = "Poor";
+  let ratingKey = "fem_sim.quality_poor";
   let colorClass = "text-red-400 bg-red-400/10 border-red-500/20";
   let progressColor = "bg-red-500";
 
   if (avg >= 0.75) {
-    rating = "Excellent";
+    ratingKey = "fem_sim.quality_excellent";
     colorClass = "text-emerald-400 bg-emerald-400/10 border-emerald-500/20";
     progressColor = "bg-emerald-500";
   } else if (avg >= 0.50) {
-    rating = "Good";
+    ratingKey = "fem_sim.quality_good";
     colorClass = "text-green-400 bg-green-400/10 border-green-500/20";
     progressColor = "bg-green-500";
   } else if (avg >= 0.30) {
-    rating = "Fair";
+    ratingKey = "fem_sim.quality_fair";
     colorClass = "text-amber-400 bg-amber-400/10 border-amber-500/20";
     progressColor = "bg-amber-500";
   }
@@ -179,17 +181,17 @@ function MeshQualitySection({ mesh }: { mesh: MeshInfo }) {
     <div className="rounded-lg border border-border/30 bg-muted/5 p-3 space-y-3">
       <div className="flex items-center justify-between">
         <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 flex items-center gap-1.5">
-          <Boxes className="w-3.5 h-3.5 text-primary" /> Mesh Quality Report
+          <Boxes className="w-3.5 h-3.5 text-primary" /> {t("fem_sim.mesh_quality_report")}
         </div>
         <span className={cn("text-[9px] px-1.5 py-0.5 rounded-full font-semibold border", colorClass)}>
-          {rating}
+          {t(ratingKey)}
         </span>
       </div>
 
       <div className="space-y-2">
         <div className="space-y-1">
           <div className="flex justify-between text-[10px] font-mono">
-            <span className="text-muted-foreground">Average Element Quality</span>
+            <span className="text-muted-foreground">{t("fem_sim.avg_element_quality")}</span>
             <span className="text-foreground/90 font-semibold">{(avg * 100).toFixed(1)}% ({avg.toFixed(3)})</span>
           </div>
           <div className="h-1.5 w-full bg-secondary/30 rounded-full overflow-hidden">
@@ -199,7 +201,7 @@ function MeshQualitySection({ mesh }: { mesh: MeshInfo }) {
 
         <div className="space-y-1">
           <div className="flex justify-between text-[10px] font-mono">
-            <span className="text-muted-foreground">Worst Element Quality (Min)</span>
+            <span className="text-muted-foreground">{t("fem_sim.worst_element_quality")}</span>
             <span className={cn("font-semibold", min < 0.25 ? "text-amber-400" : "text-foreground/90")}>
               {(min * 100).toFixed(1)}% ({min.toFixed(3)})
             </span>
@@ -216,17 +218,17 @@ function MeshQualitySection({ mesh }: { mesh: MeshInfo }) {
       {showWarning && (
         <div className="rounded-md border border-amber-500/20 bg-amber-500/5 p-2 space-y-1.5">
           <div className="flex items-center gap-1.5 text-amber-400 font-semibold text-[10px]">
-            <CircleAlert className="w-3.5 h-3.5 shrink-0" /> Actionable Recommendations
+            <CircleAlert className="w-3.5 h-3.5 shrink-0" /> {t("fem_sim.actionable_recommendations")}
           </div>
           <ul className="list-disc pl-3.5 text-[9px] text-muted-foreground/90 space-y-1 leading-relaxed">
             <li>
-              <strong>Finer Resolution</strong>: Reduce <i>Mesh resolution</i> to at most 1/3 or 1/4 of the filament diameter (e.g. <b>{(mesh.element_size * 0.75).toFixed(2)} mm</b> or lower) to resolve rounded segment caps.
+              <strong>{t("fem_sim.rec_finer")}</strong>: {t("fem_sim.rec_finer_hint", { value: (mesh.element_size * 0.75).toFixed(2) })}
             </li>
             <li>
-              <strong>Avoid Thin Angles</strong>: Conformal marching tetrahedra are sensitive to near-boundary voxels. Finer meshes lead to better geometric mapping and higher minimum angles.
+              <strong>{t("fem_sim.rec_thin_angles")}</strong>: {t("fem_sim.rec_thin_angles_hint")}
             </li>
             <li>
-              <strong>Check Geometry</strong>: If layers are just barely touching, it creates highly distorted boundary tetrahedra. Ensure a solid layer overlap.
+              <strong>{t("fem_sim.rec_geometry")}</strong>: {t("fem_sim.rec_geometry_hint")}
             </li>
           </ul>
         </div>
@@ -238,6 +240,7 @@ function MeshQualitySection({ mesh }: { mesh: MeshInfo }) {
 // ── Main ────────────────────────────────────────────────────────────────────────
 
 export function FemSimulation() {
+  const { t } = useTranslation();
   const parsed = useApp((s) => s.parsed);
   const scaffold = useApp((s) => s.scaffold);
   const material = useApp((s) => s.material);
@@ -677,7 +680,7 @@ export function FemSimulation() {
       if (!path || typeof path !== "string") return;
 
       setBusy("mesh");
-      setFemProgress({ active: true, stage: "Importing STEP CAD model...", fraction: 0 });
+      setFemProgress({ active: true, stage: t("fem_sim.importing_step"), fraction: 0 });
       
       const faces = await femImportStepFile(path);
       setFemStepPath(path);
@@ -704,7 +707,7 @@ export function FemSimulation() {
     if (!parsed) return;
     setBusy("mesh");
     setError(null);
-    setFemProgress({ active: true, stage: "Meshing scaffold", fraction: 0 });
+    setFemProgress({ active: true, stage: t("fem_sim.meshing_scaffold"), fraction: 0 });
     try {
       const geo = await femGenerateMesh(parsed, input, geometry);
       if (useApp.getState().femCancelTriggered) return;
@@ -724,16 +727,16 @@ export function FemSimulation() {
   async function onRun() {
     if (femMode === "brep") {
       if (!femStepPath) {
-        setError("Please load a STEP file first.");
+        setError(t("fem_sim.please_load_step"));
         return;
       }
       if (femSourceFaces.length === 0 || femSinkFaces.length === 0) {
-        setError("Please select at least one Source face and one Sink face in the viewport.");
+        setError(t("fem_sim.please_select_faces"));
         return;
       }
       setBusy("solve");
       setError(null);
-      setFemProgress({ active: true, stage: "Solving B-Rep conduction...", fraction: 0 });
+      setFemProgress({ active: true, stage: t("fem_sim.solving_brep"), fraction: 0 });
       try {
         const res = await femRunBrepSimulation(
           femStepPath,
@@ -803,7 +806,7 @@ export function FemSimulation() {
     if (!parsed) return;
     setBusy("solve");
     setError(null);
-    setFemProgress({ active: true, stage: "Starting…", fraction: 0 });
+    setFemProgress({ active: true, stage: t("fem_sim.starting"), fraction: 0 });
     try {
       const res = await femRunSimulation(parsed, input, geometry);
       if (useApp.getState().femCancelTriggered) return;
@@ -898,17 +901,17 @@ export function FemSimulation() {
 
   return (
     <>
-      <Section title="DC conduction simulation">
+      <Section title={t("fem_sim.dc_conduction")}>
         <Segmented<'scaffold' | 'brep'>
-          label="Simulation Domain"
+          label={t("fem_sim.simulation_domain")}
           value={femMode}
           onChange={(v) => {
             setFemMode(v);
             sceneRef.get()?.setFemMode(v);
           }}
           options={[
-            { value: "scaffold", label: "G-code Scaffold" },
-            { value: "brep", label: "CAD B-Rep STEP" },
+            { value: "scaffold", label: t("fem_sim.gcode_scaffold") },
+            { value: "brep", label: t("fem_sim.cad_brep_step") },
           ]}
         />
 
@@ -916,15 +919,14 @@ export function FemSimulation() {
           <>
             {noGeometry && (
               <div className="rounded-lg border border-dashed border-border/60 bg-muted/5 p-3 text-center text-[10px] text-muted-foreground mt-2">
-                Load or generate a scaffold first — the FEM domain is built from the
-                printed filament geometry.
+                {t("fem_sim.load_scaffold_first")}
               </div>
             )}
 
             <div className="mt-2">
               <Switch
-                label="Enable FEM simulation"
-                hint="Steady-state div(σ·∇V)=0 with ideal electrode contacts"
+                label={t("fem_sim.enable_fem")}
+                hint={t("fem_sim.enable_fem_hint")}
                 checked={input.enabled}
                 onChange={(v) => patch({ enabled: v })}
               />
@@ -933,38 +935,38 @@ export function FemSimulation() {
             {input.enabled && (
               <div className="space-y-3 pt-1">
                 <Segmented<"voltage" | "current">
-                  label="Drive (input excitation)"
+                  label={t("fem_sim.drive")}
                   value={input.input_mode}
                   onChange={(v) => patch({ input_mode: v })}
                   options={[
-                    { value: "voltage", label: "Voltage (V)" },
-                    { value: "current", label: "Current (A)" },
+                    { value: "voltage", label: t("fem_sim.voltage_v") },
+                    { value: "current", label: t("fem_sim.current_a") },
                   ]}
                 />
                 {input.input_mode === "voltage" ? (
                   <NumField
-                    label="Input voltage ΔV (V_in)"
+                    label={t("fem_sim.input_voltage")}
                     unit="V"
                     value={input.voltage}
                     onChange={(v) => patch({ voltage: v })}
                   />
                 ) : (
                   <NumField
-                    label="Input current I"
+                    label={t("fem_sim.input_current")}
                     unit="A"
                     value={input.input_current}
                     onChange={(v) => patch({ input_current: v })}
                   />
                 )}
                 <NumField
-                  label="Scaffold conductivity σ (material)"
+                  label={t("fem_sim.scaffold_conductivity")}
                   unit="S/mm"
                   value={input.sigma_scaffold}
                   onChange={(v) => patch({ sigma_scaffold: v })}
                 />
                 {input.electrode_mode === "solid_silver" && (
                   <NumField
-                    label="Silver conductivity σ_Ag"
+                    label={t("fem_sim.silver_conductivity")}
                     unit="S/mm"
                     value={input.sigma_silver}
                     onChange={(v) => patch({ sigma_silver: v })}
@@ -972,17 +974,17 @@ export function FemSimulation() {
                 )}
 
                 <Segmented<"dirichlet_contact" | "solid_silver">
-                  label="Electrode mode"
+                  label={t("fem_sim.electrode_mode")}
                   value={input.electrode_mode}
                   onChange={(v) => patch({ electrode_mode: v })}
                   options={[
-                    { value: "dirichlet_contact", label: "Dirichlet contact" },
-                    { value: "solid_silver", label: "Solid silver" },
+                    { value: "dirichlet_contact", label: t("fem_sim.dirichlet_contact") },
+                    { value: "solid_silver", label: t("fem_sim.solid_silver") },
                   ]}
                 />
 
                 <Segmented<CurrentAxis>
-                  label="Current axis"
+                  label={t("fem_sim.current_axis")}
                   value={input.current_axis}
                   onChange={(v) => patch({ current_axis: v })}
                   options={[
@@ -994,13 +996,13 @@ export function FemSimulation() {
 
                 {(() => {
                   const a = input.current_axis;
-                  const minLabel = a === "x" ? "Left (−X)" : a === "y" ? "Front (−Y)" : "Bottom (−Z)";
-                  const maxLabel = a === "x" ? "Right (+X)" : a === "y" ? "Back (+Y)" : "Top (+Z)";
-                  const driveWord = input.input_mode === "current" ? "current" : "voltage";
+                  const minLabel = a === "x" ? t("fem_sim.left_x") : a === "y" ? t("fem_sim.front_y") : t("fem_sim.bottom_z");
+                  const maxLabel = a === "x" ? t("fem_sim.right_x") : a === "y" ? t("fem_sim.back_y") : t("fem_sim.top_z");
+                  const driveWord = input.input_mode === "current" ? t("fem_sim.current_a") : t("fem_sim.voltage_v");
                   return (
                     <div className="space-y-1.5">
                       <Segmented<"min" | "max">
-                        label="Source electrode (drive)"
+                        label={t("fem_sim.source_electrode")}
                         value={input.source_at_max ? "max" : "min"}
                         onChange={(v) => patch({ source_at_max: v === "max" })}
                         options={[
@@ -1009,9 +1011,12 @@ export function FemSimulation() {
                         ]}
                       />
                       <p className="text-[9px] text-muted-foreground/70 leading-normal">
-                        {`${input.source_at_max ? maxLabel : minLabel} electrode applies the ${driveWord}; ${
-                          input.source_at_max ? minLabel : maxLabel
-                        } is ground (0 V). Current flows between them along ${a.toUpperCase()}.`}
+                        {t("fem_sim.electrode_drive_hint", {
+                          source: input.source_at_max ? maxLabel : minLabel,
+                          drive: driveWord,
+                          sink: input.source_at_max ? minLabel : maxLabel,
+                          axis: a.toUpperCase(),
+                        })}
                       </p>
                     </div>
                   );
@@ -1019,7 +1024,7 @@ export function FemSimulation() {
 
                 {/* Effective length */}
                 <Segmented<EffectiveLengthMode["mode"]>
-                  label="Effective length L_eff"
+                  label={t("fem_sim.effective_length")}
                   value={input.effective_length.mode}
                   onChange={(m) =>
                     patch({
@@ -1030,14 +1035,14 @@ export function FemSimulation() {
                     })
                   }
                   options={[
-                    { value: "full", label: "Full" },
-                    { value: "auto_trimmed", label: "Trimmed" },
-                    { value: "user_defined", label: "Custom" },
+                    { value: "full", label: t("fem_sim.full") },
+                    { value: "auto_trimmed", label: t("fem_sim.trimmed") },
+                    { value: "user_defined", label: t("fem_sim.custom") },
                   ]}
                 />
                 {input.effective_length.mode === "user_defined" && (
                   <NumField
-                    label="L_eff value"
+                    label={t("fem_sim.leff_value")}
                     unit="mm"
                     value={input.effective_length.value}
                     onChange={(v) => patch({ effective_length: { mode: "user_defined", value: v } })}
@@ -1046,7 +1051,7 @@ export function FemSimulation() {
 
                 {/* Cross-section */}
                 <Segmented<CrossSectionMode["mode"]>
-                  label="Cross-section A_eff"
+                  label={t("fem_sim.cross_section")}
                   value={input.cross_section.mode}
                   onChange={(m) =>
                     patch({
@@ -1057,14 +1062,14 @@ export function FemSimulation() {
                     })
                   }
                   options={[
-                    { value: "bounding_box", label: "Bbox" },
-                    { value: "conductive", label: "Conductive" },
-                    { value: "user_defined", label: "Custom" },
+                    { value: "bounding_box", label: t("fem_sim.bbox") },
+                    { value: "conductive", label: t("fem_sim.conductive") },
+                    { value: "user_defined", label: t("fem_sim.custom") },
                   ]}
                 />
                 {input.cross_section.mode === "user_defined" && (
                   <NumField
-                    label="A_eff value"
+                    label={t("fem_sim.aeff_value")}
                     unit="mm²"
                     value={input.cross_section.value}
                     onChange={(v) => patch({ cross_section: { mode: "user_defined", value: v } })}
@@ -1076,7 +1081,7 @@ export function FemSimulation() {
         ) : (
           <div className="space-y-3 pt-2">
             <div className="space-y-1.5">
-              <span className="text-[11px] text-muted-foreground leading-none">CAD Geometry Model</span>
+              <span className="text-[11px] text-muted-foreground leading-none">{t("fem_sim.cad_geometry_model")}</span>
               <Button
                 variant="outline"
                 size="md"
@@ -1085,7 +1090,7 @@ export function FemSimulation() {
                 disabled={busy !== null}
               >
                 <FolderOpen className="w-3.5 h-3.5" />
-                {femStepPath ? "Change STEP file..." : "Import STEP file..."}
+                {femStepPath ? t("fem_sim.change_step") : t("fem_sim.import_step")}
               </Button>
               {femStepPath && (
                 <div className="text-[10px] text-muted-foreground/85 font-mono break-all p-2 rounded bg-muted/5 border border-border/30">
@@ -1095,29 +1100,29 @@ export function FemSimulation() {
             </div>
 
             <NumField
-              label="Scaffold conductivity σ"
+              label={t("fem_sim.scaffold_conductivity_brep")}
               unit="S/mm"
               value={femSigma}
               onChange={setFemSigma}
             />
 
             <Segmented<"voxel" | "tetrahedral">
-              label="Mesh type"
+              label={t("fem_sim.mesh_type")}
               value={femMeshType}
               onChange={setFemMeshType}
               options={[
-                { value: "voxel", label: "Voxel (hex)" },
-                { value: "tetrahedral", label: "Tetrahedral" },
+                { value: "voxel", label: t("fem_sim.voxel_hex") },
+                { value: "tetrahedral", label: t("fem_sim.tetrahedral") },
               ]}
             />
             <p className="text-[9px] text-muted-foreground/70 leading-normal">
               {femMeshType === "tetrahedral"
-                ? "Conformal tetrahedral mesh (marching-tets) following the CAD boundary surfaces. Accurate but heavier to build."
-                : "Structured voxel/hex mesh — fast to build, blocky surface."}
+                ? t("fem_sim.tet_desc")
+                : t("fem_sim.voxel_desc")}
             </p>
 
             <NumField
-              label={femMeshType === "voxel" ? "Target voxel size" : "Mesh resolution (element size)"}
+              label={femMeshType === "voxel" ? t("fem_sim.target_voxel_size") : t("fem_sim.mesh_resolution")}
               unit="mm"
               value={femTargetElementSize}
               step={0.05}
@@ -1126,31 +1131,31 @@ export function FemSimulation() {
 
             <div className="space-y-2 rounded-lg border border-border/30 bg-muted/5 p-3">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80 flex items-center gap-1.5">
-                <Zap className="w-3.5 h-3.5 text-primary" /> Boundary Conditions
+                <Zap className="w-3.5 h-3.5 text-primary" /> {t("fem_sim.boundary_conditions")}
               </div>
               
               <div className="flex justify-between items-center text-[11px]">
                 <span className="text-muted-foreground flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-[#ff3366]" />
-                  Source Electrodes (V+)
+                  {t("fem_sim.source_electrodes")}
                 </span>
                 <span className="font-mono font-semibold text-red-400">
-                  {femSourceFaces.length} faces selected
+                  {t("fem_sim.faces_selected", { count: femSourceFaces.length })}
                 </span>
               </div>
 
               <div className="flex justify-between items-center text-[11px]">
                 <span className="text-muted-foreground flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-[#33aaff]" />
-                  Sink Electrodes (GND)
+                  {t("fem_sim.sink_electrodes")}
                 </span>
                 <span className="font-mono font-semibold text-sky-400">
-                  {femSinkFaces.length} faces selected
+                  {t("fem_sim.faces_selected", { count: femSinkFaces.length })}
                 </span>
               </div>
 
               <p className="text-[9px] text-muted-foreground/70 leading-normal pt-1 border-t border-border/30">
-                Click on individual faces of the CAD model in the 3D viewport to label them as Source electrodes or Sink electrodes.
+                {t("fem_sim.face_selection_hint")}
               </p>
             </div>
 
@@ -1163,12 +1168,12 @@ export function FemSimulation() {
                 onClick={onRun}
               >
                 {busy === "solve" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                Run B-Rep simulation
+                {t("fem_sim.run_brep_simulation")}
               </Button>
             </div>
             <div className="grid grid-cols-3 gap-2">
               <Button variant="ghost" size="sm" disabled={busy !== null} onClick={onReset}>
-                <RotateCcw className="w-3 h-3" /> Reset
+                <RotateCcw className="w-3 h-3" /> {t("fem_sim.reset")}
               </Button>
               <Button variant="ghost" size="sm" disabled={!result} onClick={() => onExport("csv")}>
                 <Download className="w-3 h-3" /> CSV
@@ -1182,14 +1187,14 @@ export function FemSimulation() {
               <div className="space-y-2.5">
                 <div className="rounded-lg border border-border/30 bg-muted/5 p-2 space-y-1">
                   <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60">
-                    Mesh preview
+                    {t("fem_sim.mesh_preview")}
                   </div>
-                  <ResultRow k="Nodes" v={mesh.node_count.toLocaleString()} />
-                  <ResultRow k="Elements" v={mesh.element_count.toLocaleString()} />
-                  <ResultRow k="Boundary faces" v={mesh.boundary_face_count.toLocaleString()} />
-                  <ResultRow k="Element size" v={`${mesh.element_size.toFixed(3)} mm`} />
+                  <ResultRow k={t("fem_sim.nodes")} v={mesh.node_count.toLocaleString()} />
+                  <ResultRow k={t("fem_sim.elements")} v={mesh.element_count.toLocaleString()} />
+                  <ResultRow k={t("fem_sim.boundary_faces")} v={mesh.boundary_face_count.toLocaleString()} />
+                  <ResultRow k={t("fem_sim.element_size")} v={`${mesh.element_size.toFixed(3)} mm`} />
                   <ResultRow
-                    k="Grid"
+                    k={t("fem_sim.grid")}
                     v={`${mesh.grid_dims[0]}×${mesh.grid_dims[1]}×${mesh.grid_dims[2]}`}
                   />
                 </div>
@@ -1208,23 +1213,23 @@ export function FemSimulation() {
       </Section>
 
       {femMode === "scaffold" && input.enabled && (
-        <Section title="Mesh & solver">
+        <Section title={t("fem_sim.mesh_solver")}>
           <Segmented<"voxel" | "tetrahedral">
-            label="Mesh type"
+            label={t("fem_sim.mesh_type")}
             value={input.mesh.mesh_type}
             onChange={(v) => patch({ mesh: { ...input.mesh, mesh_type: v } })}
             options={[
-              { value: "voxel", label: "Voxel (hex)" },
-              { value: "tetrahedral", label: "Tetrahedral" },
+              { value: "voxel", label: t("fem_sim.voxel_hex") },
+              { value: "tetrahedral", label: t("fem_sim.tetrahedral") },
             ]}
           />
           <p className="text-[9px] text-muted-foreground/70 leading-normal">
             {input.mesh.mesh_type === "tetrahedral"
-              ? "Conformal tetrahedral mesh (marching-tets) following the filament surfaces — like professional FEM. Accurate but heavier to build."
-              : "Structured voxel/hex mesh — fast to build, blocky surface."}
+              ? t("fem_sim.tet_scaffold_desc")
+              : t("fem_sim.voxel_desc")}
           </p>
           <NumField
-            label="Mesh resolution (element size)"
+            label={t("fem_sim.mesh_resolution")}
             unit="mm"
             value={input.mesh.target_element_size}
             step={0.01}
@@ -1232,35 +1237,34 @@ export function FemSimulation() {
           />
           {input.mesh.mesh_type === "voxel" && (
             <Switch
-              label="Weld filament contacts"
-              hint="OFF = true filament radius (honest cross-section / σ_eff). Turn ON only if layers come out disconnected — it thickens filaments and inflates σ_eff."
+              label={t("fem_sim.weld_contacts")}
+              hint={t("fem_sim.weld_contacts_hint")}
               checked={input.mesh.weld_contacts}
               onChange={(v) => patch({ mesh: { ...input.mesh, weld_contacts: v } })}
             />
           )}
           <p className="text-[9px] text-muted-foreground/70 leading-normal">
-            For real conduction between layers, use a fine element size (≈ ⅓ of
-            the filament diameter or less) so the inter-layer overlap is resolved.
+            {t("fem_sim.mesh_resolution_hint")}
           </p>
           <Switch
-            label="Prefer GPU (Tesla V100)"
-            hint="GPU compute path is a build-time feature; until enabled the solver runs multi-threaded on all CPU cores (see solver name in Results)."
+            label={t("fem_sim.prefer_gpu")}
+            hint={t("fem_sim.prefer_gpu_hint")}
             checked={input.solver.prefer_gpu}
             onChange={(v) => patch({ solver: { ...input.solver, prefer_gpu: v } })}
           />
           <NumField
-            label="Solver tolerance"
+            label={t("fem_sim.solver_tolerance")}
             value={input.solver.tolerance}
             onChange={(v) => patch({ solver: { ...input.solver, tolerance: v } })}
           />
           <NumField
-            label="Max iterations"
+            label={t("fem_sim.max_iterations")}
             value={input.solver.max_iterations}
             step={100}
             onChange={(v) => patch({ solver: { ...input.solver, max_iterations: Math.round(v) } })}
           />
           <Slider
-            label="CPU thread limit"
+            label={t("fem_sim.cpu_thread_limit")}
             value={input.solver.max_threads ?? (window.navigator.hardwareConcurrency || 4)}
             min={1}
             max={window.navigator.hardwareConcurrency || 16}
@@ -1269,7 +1273,7 @@ export function FemSimulation() {
             onChange={(v) => patch({ solver: { ...input.solver, max_threads: v } })}
           />
           <Slider
-            label="CPU RAM limit"
+            label={t("fem_sim.cpu_ram_limit")}
             value={input.solver.max_ram_mb ?? 16384}
             min={1024}
             max={65536}
@@ -1288,7 +1292,7 @@ export function FemSimulation() {
               onClick={onGenerateMesh}
             >
               {busy === "mesh" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Boxes className="w-3.5 h-3.5" />}
-              Generate mesh
+              {t("fem_sim.generate_mesh")}
             </Button>
             <Button
               variant="primary"
@@ -1298,12 +1302,12 @@ export function FemSimulation() {
               onClick={onRun}
             >
               {busy === "solve" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-              Run simulation
+              {t("fem_sim.run_simulation")}
             </Button>
           </div>
           <div className="grid grid-cols-3 gap-2">
             <Button variant="ghost" size="sm" disabled={busy !== null} onClick={onReset}>
-              <RotateCcw className="w-3 h-3" /> Reset
+              <RotateCcw className="w-3 h-3" /> {t("fem_sim.reset")}
             </Button>
             <Button variant="ghost" size="sm" disabled={!result} onClick={() => onExport("csv")}>
               <Download className="w-3 h-3" /> CSV
@@ -1317,14 +1321,14 @@ export function FemSimulation() {
             <div className="space-y-2.5">
               <div className="rounded-lg border border-border/30 bg-muted/5 p-2 space-y-1">
                 <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60">
-                  Mesh preview
+                  {t("fem_sim.mesh_preview")}
                 </div>
-                <ResultRow k="Nodes" v={mesh.node_count.toLocaleString()} />
-                <ResultRow k="Elements" v={mesh.element_count.toLocaleString()} />
-                <ResultRow k="Boundary faces" v={mesh.boundary_face_count.toLocaleString()} />
-                <ResultRow k="Element size" v={`${mesh.element_size.toFixed(3)} mm`} />
+                <ResultRow k={t("fem_sim.nodes")} v={mesh.node_count.toLocaleString()} />
+                <ResultRow k={t("fem_sim.elements")} v={mesh.element_count.toLocaleString()} />
+                <ResultRow k={t("fem_sim.boundary_faces")} v={mesh.boundary_face_count.toLocaleString()} />
+                <ResultRow k={t("fem_sim.element_size")} v={`${mesh.element_size.toFixed(3)} mm`} />
                 <ResultRow
-                  k="Grid"
+                  k={t("fem_sim.grid")}
                   v={`${mesh.grid_dims[0]}×${mesh.grid_dims[1]}×${mesh.grid_dims[2]}`}
                 />
               </div>
@@ -1342,19 +1346,19 @@ export function FemSimulation() {
       )}
 
       {result && (
-        <Section title="Results">
+        <Section title={t("fem_sim.results")}>
           {/* Headline electrical figures */}
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-lg border border-primary/20 bg-primary/5 p-2">
               <div className="text-[9px] uppercase tracking-wider text-primary/80 flex items-center gap-1">
-                <Zap className="w-3 h-3" /> Resistance R
+                <Zap className="w-3 h-3" /> {t("fem_sim.resistance")}
               </div>
               <div className="text-[13px] font-mono font-semibold text-foreground mt-0.5">
                 {eng(result.resistance, "Ω")}
               </div>
             </div>
             <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-2">
-              <div className="text-[9px] uppercase tracking-wider text-emerald-400/80">σ_eff</div>
+              <div className="text-[9px] uppercase tracking-wider text-emerald-400/80">{t("fem_sim.sigma_eff")}</div>
               <div className="text-[13px] font-mono font-semibold text-foreground mt-0.5">
                 {eng(result.effective_conductivity, "S/mm")}
               </div>
@@ -1362,17 +1366,17 @@ export function FemSimulation() {
           </div>
 
           <div className="rounded-lg border border-border/30 bg-muted/5 p-2 space-y-1">
-            <ResultRow k="Total current I" v={eng(result.total_current, "A")} />
-            <ResultRow k="Voltage ΔV" v={eng(result.delta_v, "V")} />
-            <ResultRow k="Effective length L_eff" v={`${result.effective_length.toFixed(3)} mm`} />
-            <ResultRow k="Cross-section A_eff" v={`${result.effective_area.toFixed(4)} mm²`} />
-            <ResultRow k="σ_scaffold" v={eng(result.sigma_scaffold, "S/mm")} />
+            <ResultRow k={t("fem_sim.total_current")} v={eng(result.total_current, "A")} />
+            <ResultRow k={t("fem_sim.voltage_dv")} v={eng(result.delta_v, "V")} />
+            <ResultRow k={t("fem_sim.effective_length_result")} v={`${result.effective_length.toFixed(3)} mm`} />
+            <ResultRow k={t("fem_sim.cross_section_result")} v={`${result.effective_area.toFixed(4)} mm²`} />
+            <ResultRow k={t("fem_sim.sigma_scaffold_result")} v={eng(result.sigma_scaffold, "S/mm")} />
             <ResultRow
-              k="|J| range"
+              k={t("fem_sim.j_range")}
               v={`${eng(result.current_density_range[0], "")}…${eng(result.current_density_range[1], "A/mm²")}`}
             />
             <ResultRow
-              k="V range"
+              k={t("fem_sim.v_range")}
               v={`${result.potential_range[0].toFixed(3)}…${result.potential_range[1].toFixed(3)} V`}
             />
           </div>
@@ -1380,28 +1384,28 @@ export function FemSimulation() {
           {/* Mesh + solver diagnostics */}
           <div className="rounded-lg border border-border/30 bg-muted/5 p-2 space-y-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60 flex items-center gap-1">
-              <Cpu className="w-3 h-3" /> Solver
+              <Cpu className="w-3 h-3" /> {t("fem_sim.solver")}
             </div>
-            <ResultRow k="Nodes" v={result.mesh.node_count.toLocaleString()} />
-            <ResultRow k="Elements" v={result.mesh.element_count.toLocaleString()} />
-            <ResultRow k="Solver" v={result.convergence.solver} />
-            <ResultRow k="Iterations" v={String(result.convergence.iterations)} />
-            <ResultRow k="Residual" v={result.convergence.residual.toExponential(2)} />
-            <ResultRow k="Solve time" v={`${result.convergence.solve_ms.toFixed(1)} ms`} />
+            <ResultRow k={t("fem_sim.nodes")} v={result.mesh.node_count.toLocaleString()} />
+            <ResultRow k={t("fem_sim.elements")} v={result.mesh.element_count.toLocaleString()} />
+            <ResultRow k={t("fem_sim.solver")} v={result.convergence.solver} />
+            <ResultRow k={t("fem_sim.iterations")} v={String(result.convergence.iterations)} />
+            <ResultRow k={t("fem_sim.residual")} v={result.convergence.residual.toExponential(2)} />
+            <ResultRow k={t("fem_sim.solve_time")} v={`${result.convergence.solve_ms.toFixed(1)} ms`} />
             {result.convergence.memory_ram_mb != null && (
-              <ResultRow k="CPU Memory" v={`${result.convergence.memory_ram_mb.toFixed(2)} MB`} />
+              <ResultRow k={t("fem_sim.cpu_memory")} v={`${result.convergence.memory_ram_mb.toFixed(2)} MB`} />
             )}
             {result.convergence.memory_vram_mb != null && result.convergence.memory_vram_mb > 0 && (
-              <ResultRow k="GPU VRAM" v={`${result.convergence.memory_vram_mb.toFixed(2)} MB`} />
+              <ResultRow k={t("fem_sim.gpu_vram")} v={`${result.convergence.memory_vram_mb.toFixed(2)} MB`} />
             )}
             <div className="flex items-center gap-1.5 pt-0.5">
               {result.convergence.converged ? (
                 <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-semibold">
-                  <CircleCheck className="w-3.5 h-3.5" /> Converged
+                  <CircleCheck className="w-3.5 h-3.5" /> {t("fem_sim.converged")}
                 </span>
               ) : (
                 <span className="flex items-center gap-1 text-[10px] text-amber-400 font-semibold">
-                  <CircleAlert className="w-3.5 h-3.5" /> Not converged (raise max iterations)
+                  <CircleAlert className="w-3.5 h-3.5" /> {t("fem_sim.not_converged")}
                 </span>
               )}
             </div>
@@ -1411,17 +1415,17 @@ export function FemSimulation() {
       )}
 
       {(viz && result) || meshGeom ? (
-        <Section title="Visualization">
+        <Section title={t("fem_sim.visualization")}>
           {/* FEM mesh wireframe */}
           <Switch
-            label="Show FEM mesh"
-            hint="Wireframe of the generated voxel/hex mesh"
+            label={t("fem_sim.show_fem_mesh")}
+            hint={t("fem_sim.show_fem_mesh_hint")}
             checked={vizOpts.showMesh}
             onChange={(v) => patchViz({ showMesh: v })}
           />
           {vizOpts.showMesh && (
             <Slider
-              label="Mesh opacity"
+              label={t("fem_sim.mesh_opacity")}
               value={vizOpts.meshOpacity}
               min={0.05}
               max={1}
@@ -1433,7 +1437,7 @@ export function FemSimulation() {
 
           {/* Display opacity (see inside) */}
           <Slider
-            label="Scaffold opacity"
+            label={t("fem_sim.scaffold_opacity")}
             value={display.scaffoldOpacity}
             min={0}
             max={1}
@@ -1442,7 +1446,7 @@ export function FemSimulation() {
             onChange={(v) => patchDisplay({ scaffoldOpacity: v })}
           />
           <Slider
-            label="Electrode opacity"
+            label={t("fem_sim.electrode_opacity")}
             value={display.electrodeOpacity}
             min={0}
             max={1}
@@ -1453,8 +1457,7 @@ export function FemSimulation() {
 
           {!result && (
             <p className="text-[10px] text-muted-foreground/70 leading-normal">
-              Mesh generated. Run the simulation to enable field, vectors,
-              streamlines and the cut plane.
+              {t("fem_sim.mesh_generated_hint")}
             </p>
           )}
 
@@ -1462,14 +1465,14 @@ export function FemSimulation() {
             <>
           {/* Potential rainbow */}
           <Switch
-            label="Potential field V (rainbow)"
-            hint="Scalar colormap on the scaffold surface"
+            label={t("fem_sim.potential_field")}
+            hint={t("fem_sim.potential_field_hint")}
             checked={vizOpts.showPotential}
             onChange={(v) => patchViz({ showPotential: v })}
           />
           {vizOpts.showPotential && (
             <Slider
-              label="Potential opacity"
+              label={t("fem_sim.potential_opacity")}
               value={vizOpts.potentialOpacity}
               min={0.1}
               max={1}
@@ -1481,15 +1484,15 @@ export function FemSimulation() {
 
           {/* J vectors */}
           <Switch
-            label="Current density J (vectors)"
-            hint="Arrow glyphs of J = σ·E"
+            label={t("fem_sim.current_density")}
+            hint={t("fem_sim.current_density_hint")}
             checked={vizOpts.showVectors}
             onChange={(v) => patchViz({ showVectors: v })}
           />
           {vizOpts.showVectors && (
             <div className="space-y-2.5 pl-1">
               <Slider
-                label="Vector density (1 / N)"
+                label={t("fem_sim.vector_density")}
                 value={vizOpts.vectorDensity}
                 min={1}
                 max={32}
@@ -1498,7 +1501,7 @@ export function FemSimulation() {
                 onChange={(v) => patchViz({ vectorDensity: v })}
               />
               <Slider
-                label="Vector scale"
+                label={t("fem_sim.vector_scale")}
                 value={vizOpts.vectorScale}
                 min={0.1}
                 max={8}
@@ -1507,18 +1510,18 @@ export function FemSimulation() {
                 onChange={(v) => patchViz({ vectorScale: v })}
               />
               <Switch
-                label="Normalize length"
+                label={t("fem_sim.normalize_length")}
                 checked={vizOpts.vectorNormalize}
                 onChange={(v) => patchViz({ vectorNormalize: v })}
               />
               <Segmented<"magnitude" | "fixed" | "direction">
-                label="Vector color"
+                label={t("fem_sim.vector_color")}
                 value={vizOpts.vectorColorMode}
                 onChange={(v) => patchViz({ vectorColorMode: v })}
                 options={[
-                  { value: "magnitude", label: "|J|" },
-                  { value: "direction", label: "Dir" },
-                  { value: "fixed", label: "Fixed" },
+                  { value: "magnitude", label: t("fem_sim.vector_magnitude") },
+                  { value: "direction", label: t("fem_sim.vector_direction") },
+                  { value: "fixed", label: t("fem_sim.vector_fixed") },
                 ]}
               />
             </div>
@@ -1526,24 +1529,24 @@ export function FemSimulation() {
 
           {/* Streamlines */}
           <Switch
-            label="Streamlines (current flow)"
-            hint="Integrated along the J field"
+            label={t("fem_sim.streamlines")}
+            hint={t("fem_sim.streamlines_hint")}
             checked={vizOpts.showStreamlines}
             onChange={(v) => patchViz({ showStreamlines: v })}
           />
           {vizOpts.showStreamlines && (
             <div className="space-y-2.5 pl-1">
               <Segmented<"source_face" | "volume">
-                label="Seeding"
+                label={t("fem_sim.seeding")}
                 value={vizOpts.streamlineSeedMode}
                 onChange={(v) => patchViz({ streamlineSeedMode: v })}
                 options={[
-                  { value: "source_face", label: "From source" },
-                  { value: "volume", label: "Volume" },
+                  { value: "source_face", label: t("fem_sim.from_source") },
+                  { value: "volume", label: t("fem_sim.volume_seed") },
                 ]}
               />
               <Slider
-                label="Seed density (lines)"
+                label={t("fem_sim.seed_density")}
                 value={vizOpts.streamlineSeeds}
                 min={4}
                 max={2000}
@@ -1553,7 +1556,7 @@ export function FemSimulation() {
               />
               {vizOpts.streamlineSeedMode === "source_face" && (
                 <Slider
-                  label="Seeds per cell (× per filament)"
+                  label={t("fem_sim.seeds_per_cell")}
                   value={vizOpts.streamlineSubdiv}
                   min={1}
                   max={5}
@@ -1563,7 +1566,7 @@ export function FemSimulation() {
                 />
               )}
               <Slider
-                label="Max length (steps)"
+                label={t("fem_sim.max_length")}
                 value={vizOpts.streamlineLength}
                 min={10}
                 max={1000}
@@ -1572,7 +1575,7 @@ export function FemSimulation() {
                 onChange={(v) => patchViz({ streamlineLength: v })}
               />
               <Slider
-                label="Step size (× elem)"
+                label={t("fem_sim.step_size")}
                 value={vizOpts.streamlineStep}
                 min={0.1}
                 max={2}
@@ -1581,7 +1584,7 @@ export function FemSimulation() {
                 onChange={(v) => patchViz({ streamlineStep: v })}
               />
               <Slider
-                label="Tube radius (× elem)"
+                label={t("fem_sim.tube_radius")}
                 value={vizOpts.streamlineRadius}
                 min={0.04}
                 max={0.6}
@@ -1591,29 +1594,29 @@ export function FemSimulation() {
               />
               {vizOpts.streamlineSeedMode === "volume" && (
                 <Segmented<"forward" | "backward" | "both">
-                  label="Direction"
+                  label={t("fem_sim.direction")}
                   value={vizOpts.streamlineDir}
                   onChange={(v) => patchViz({ streamlineDir: v })}
                   options={[
-                    { value: "forward", label: "Fwd" },
-                    { value: "backward", label: "Bwd" },
-                    { value: "both", label: "Both" },
+                    { value: "forward", label: t("fem_sim.dir_forward") },
+                    { value: "backward", label: t("fem_sim.dir_backward") },
+                    { value: "both", label: t("fem_sim.dir_both") },
                   ]}
                 />
               )}
               <Switch
-                label="Animate current flow"
-                hint="Travelling pulse along the streamlines"
+                label={t("fem_sim.animate_flow")}
+                hint={t("fem_sim.animate_flow_hint")}
                 checked={vizOpts.streamlineAnimate}
                 onChange={(v) => patchViz({ streamlineAnimate: v })}
               />
               <Segmented<"magnitude" | "fixed">
-                label="Streamline color"
+                label={t("fem_sim.streamline_color")}
                 value={vizOpts.streamlineColorMode === "potential" ? "magnitude" : vizOpts.streamlineColorMode}
                 onChange={(v) => patchViz({ streamlineColorMode: v })}
                 options={[
-                  { value: "magnitude", label: "|J|" },
-                  { value: "fixed", label: "Fixed" },
+                  { value: "magnitude", label: t("fem_sim.vector_magnitude") },
+                  { value: "fixed", label: t("fem_sim.vector_fixed") },
                 ]}
               />
             </div>
@@ -1621,15 +1624,15 @@ export function FemSimulation() {
 
           {/* Cut plane */}
           <Switch
-            label="Cut plane (internal inspection)"
-            hint="Sample V and J on an interior slice"
+            label={t("fem_sim.cut_plane")}
+            hint={t("fem_sim.cut_plane_hint")}
             checked={cut.enabled}
             onChange={(v) => patchCut({ enabled: v })}
           />
           {cut.enabled && (
             <div className="space-y-2.5 pl-1">
               <Segmented<CurrentAxis>
-                label="Plane axis"
+                label={t("fem_sim.plane_axis")}
                 value={cut.axis}
                 onChange={(v) => {
                   const ai = v === "x" ? 0 : v === "y" ? 1 : 2;
@@ -1650,7 +1653,7 @@ export function FemSimulation() {
                 const hi = lo + result.mesh.grid_dims[ai] * result.mesh.element_size;
                 return (
                   <Slider
-                    label="Plane position"
+                    label={t("fem_sim.plane_position")}
                     unit="mm"
                     value={cut.position}
                     min={lo}
@@ -1662,26 +1665,26 @@ export function FemSimulation() {
                 );
               })()}
               <Switch
-                label="Show both halves (no clip)"
-                hint="Keep the whole model; only sample the slice"
+                label={t("fem_sim.show_both_halves")}
+                hint={t("fem_sim.show_both_halves_hint")}
                 checked={cut.bothHalves}
                 onChange={(v) => patchCut({ bothHalves: v })}
               />
               {!cut.bothHalves && (
                 <Switch
-                  label="Invert side"
-                  hint="Flip which half is cut away"
+                  label={t("fem_sim.invert_side")}
+                  hint={t("fem_sim.invert_side_hint")}
                   checked={cut.invert}
                   onChange={(v) => patchCut({ invert: v })}
                 />
               )}
               <Switch
-                label="Show scalar V on slice"
+                label={t("fem_sim.show_scalar_v")}
                 checked={cut.showScalar}
                 onChange={(v) => patchCut({ showScalar: v })}
               />
               <Switch
-                label="Show J vectors on slice"
+                label={t("fem_sim.show_j_vectors")}
                 checked={cut.showVectors}
                 onChange={(v) => patchCut({ showVectors: v })}
               />
@@ -1691,7 +1694,7 @@ export function FemSimulation() {
           {/* Color legend */}
           <div className="rounded-lg border border-border/30 bg-muted/5 p-2 space-y-1">
             <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60">
-              |J| range (A/mm²)
+              {t("fem_sim.j_range_label")}
             </div>
             <div
               className="h-2 rounded-full"

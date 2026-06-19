@@ -534,7 +534,7 @@ impl App {
             ui.label(RichText::new("●").color(p.accent).size(14.0));
             ui.add_space(2.0);
             ui.label(
-                RichText::new("G-code Studio")
+                RichText::new("DIW Forge")
                     .strong()
                     .size(14.0)
                     .color(p.fg_primary),
@@ -1891,11 +1891,11 @@ fn main() -> eframe::Result<()> {
     env_logger::init();
 
     eframe::run_native(
-        "G-code Viewer",
+        "DIW Forge",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size(Vec2::new(1280.0, 800.0))
-                .with_title("G-code Viewer"),
+                .with_title("DIW Forge"),
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         },

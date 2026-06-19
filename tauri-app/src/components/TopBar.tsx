@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import { Hexagon, Maximize2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -5,6 +6,7 @@ import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 
 export function TopBar() {
+  const { t } = useTranslation();
   const fileName = useApp((s) => s.fileName);
   const tab = useApp((s) => s.tab);
 
@@ -20,7 +22,7 @@ export function TopBar() {
       <div className="flex items-center gap-2 pointer-events-none">
         <Hexagon className="w-4 h-4 text-primary" strokeWidth={2.25} fill="currentColor" />
         <span className="font-semibold text-[13px] tracking-tight">
-          DIW Forge
+          {t("topbar.brand")}
         </span>
       </div>
 
@@ -52,10 +54,10 @@ export function TopBar() {
               "rounded-md border border-border/60 bg-card/60",
               "transition-colors"
             )}
-            title="Fit view to model"
+            title={t("topbar.fit_tip")}
           >
             <Maximize2 className="w-3.5 h-3.5" />
-            Fit
+            {t("topbar.fit")}
           </button>
         </div>
       )}
@@ -64,11 +66,12 @@ export function TopBar() {
 }
 
 function ViewPresets() {
+  const { t } = useTranslation();
   const presets = [
-    { label: "ISO",   key: "iso"   as const },
-    { label: "Top",   key: "top"   as const },
-    { label: "Front", key: "front" as const },
-    { label: "Right", key: "right" as const },
+    { label: t("topbar.view_iso"),   key: "iso"   as const },
+    { label: t("topbar.view_top"),   key: "top"   as const },
+    { label: t("topbar.view_front"), key: "front" as const },
+    { label: t("topbar.view_right"), key: "right" as const },
   ];
 
   return (

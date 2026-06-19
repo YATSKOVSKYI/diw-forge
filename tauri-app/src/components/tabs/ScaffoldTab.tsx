@@ -12,6 +12,7 @@ import {
   type GcodeExportResult, type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next";
 
 type SolveVar = "spacing" | "diameter" | "layers" | "length" | "width";
 
@@ -67,6 +68,7 @@ const DiamondIcon = ({ className }: { className?: string }) => (
 );
 
 export function ScaffoldTab() {
+  const { t } = useTranslation();
   const tauriReady  = isTauri();
   const params      = useApp((s) => s.scaffold);
   const setScaffold = useApp((s) => s.setScaffold);
@@ -521,7 +523,7 @@ export function ScaffoldTab() {
   return (
     <>
       {/* ── Topology ────────────────────────────────────────────────────────── */}
-      <Section title="Topology" className={cn("transition-all duration-200", dropdownOpen && "relative z-50")}>
+      <Section title={t("scaffold.topology")} className={cn("transition-all duration-200", dropdownOpen && "relative z-50")}>
         <div className="relative" ref={dropdownRef}>
           <button
             type="button"
@@ -537,7 +539,7 @@ export function ScaffoldTab() {
                 )}
               </span>
               <span className="text-foreground font-medium text-[11px]">
-                {params.pattern === "orthogonal" ? "Orthogonal Grid" : "Diamond Grid"}
+                {params.pattern === "orthogonal" ? t("scaffold.orthogonal_grid") : t("scaffold.diamond_grid")}
               </span>
             </div>
             <ChevronDown
@@ -568,9 +570,9 @@ export function ScaffoldTab() {
                     <OrthogonalIcon className="w-4 h-4" />
                   </span>
                   <div>
-                    <div className="text-[11px] font-semibold">Orthogonal Grid</div>
+                    <div className="text-[11px] font-semibold">{t("scaffold.orthogonal_grid")}</div>
                     <div className="text-[9px] text-muted-foreground leading-normal mt-0.5">
-                      Standard perpendicular grid crossing at 90°
+                      {t("scaffold.orthogonal_desc")}
                     </div>
                   </div>
                 </div>
@@ -597,9 +599,9 @@ export function ScaffoldTab() {
                     <DiamondIcon className="w-4 h-4" />
                   </span>
                   <div>
-                    <div className="text-[11px] font-semibold">Diamond Grid</div>
+                    <div className="text-[11px] font-semibold">{t("scaffold.diamond_grid")}</div>
                     <div className="text-[9px] text-muted-foreground leading-normal mt-0.5">
-                      Inclined meanders crossing at 90° (Paper Model)
+                      {t("scaffold.diamond_desc")}
                     </div>
                   </div>
                 </div>
@@ -613,13 +615,13 @@ export function ScaffoldTab() {
         {params.pattern === "diamond" && (
           <div className="mt-4 pt-3.5 border-t border-border/30 flex flex-col gap-3.5">
             <Slider
-              label="Layer 1 angle" unit="°"
+              label={t("scaffold.layer1_angle")} unit={t("common.deg")}
               value={params.diamond_angle_1}
               min={-180} max={180} step={5} digits={0}
               onChange={(v) => commitScaffold({ diamond_angle_1: v })}
             />
             <Slider
-              label="Layer 2 angle" unit="°"
+              label={t("scaffold.layer2_angle")} unit={t("common.deg")}
               value={params.diamond_angle_2}
               min={-180} max={180} step={5} digits={0}
               onChange={(v) => commitScaffold({ diamond_angle_2: v })}
@@ -629,9 +631,9 @@ export function ScaffoldTab() {
       </Section>
 
       {/* ── Structure ───────────────────────────────────────────────────────── */}
-      <Section title="Structure">
+      <Section title={t("scaffold.structure")}>
         <Slider
-          label={<SciLabel sym={SYM.L} desc="Length" />} unit="mm"
+          label={<SciLabel sym={SYM.L} desc={t("scaffold.length")} />} unit={t("common.mm")}
           value={params.structure_length}
           min={0.5} max={200} step={0.5} digits={1}
           locked={lockedParams.length}
@@ -639,7 +641,7 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ structure_length: v })}
         />
         <Slider
-          label={<SciLabel sym={SYM.W} desc="Width" />} unit="mm"
+          label={<SciLabel sym={SYM.W} desc={t("scaffold.width")} />} unit={t("common.mm")}
           value={params.structure_width}
           min={0.5} max={200} step={0.5} digits={1}
           locked={lockedParams.width}
@@ -647,7 +649,7 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ structure_width: v })}
         />
         <Slider
-          label="Edge offset" unit="mm"
+          label={t("scaffold.edge_offset")} unit={t("common.mm")}
           value={params.edge_offset}
           min={0} max={20} step={0.1} digits={1}
           onChange={(v) => commitScaffold({ edge_offset: v })}
@@ -655,9 +657,9 @@ export function ScaffoldTab() {
       </Section>
 
       {/* ── Filament ────────────────────────────────────────────────────────── */}
-      <Section title="Filament">
+      <Section title={t("scaffold.filament")}>
         <Slider
-          label={<SciLabel sym={SYM.d} desc="Diameter" />} unit="mm"
+          label={<SciLabel sym={SYM.d} desc={t("scaffold.diameter")} />} unit={t("common.mm")}
           value={params.filament_diameter}
           min={0.05} max={5} step={0.01} digits={Math.max(2, precision)}
           locked={lockedParams.diameter}
@@ -665,7 +667,7 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ filament_diameter: v })}
         />
         <Slider
-          label={<SciLabel sym={SYM.hp} desc="Filament spacing" />} unit="mm"
+          label={<SciLabel sym={SYM.hp} desc={t("scaffold.filament_spacing")} />} unit={t("common.mm")}
           value={params.filament_spacing}
           min={0.05} max={20} step={precision === 4 ? 0.0001 : precision === 3 ? 0.001 : precision === 2 ? 0.01 : 0.1} digits={precision}
           locked={lockedParams.spacing}
@@ -673,14 +675,14 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ filament_spacing: v, u_shape_width: v })}
         />
         <Switch
-          label="Line path radius"
-          hint={`Safe CAD sweep range ${minLinePathRadius.toFixed(2)}-${maxLinePathRadius.toFixed(2)} mm from current diameter and spacing`}
+          label={t("scaffold.line_path_radius")}
+          hint={t("scaffold.line_path_radius_hint", { min: minLinePathRadius.toFixed(2), max: maxLinePathRadius.toFixed(2) })}
           checked={params.line_path_radius > 0 && linePathAvailable}
           onChange={(v) => commitScaffold({ line_path_radius: v ? Math.min(Math.max(params.line_path_radius, minLinePathRadius), Math.max(maxLinePathRadius, minLinePathRadius)) : 0 })}
         />
         {params.line_path_radius > 0 && linePathAvailable && (
           <Slider
-            label={<SciLabel sym={SYM.Rp} desc="Path radius" />} unit="mm"
+            label={<SciLabel sym={SYM.Rp} desc={t("scaffold.path_radius")} />} unit={t("common.mm")}
             value={clamp(params.line_path_radius, minLinePathRadius, maxLinePathRadius)}
             min={minLinePathRadius} max={maxLinePathRadius} step={PATH_RADIUS_STEP} digits={Math.max(2, precision)}
             onChange={(v) => commitScaffold({ line_path_radius: v })}
@@ -690,22 +692,22 @@ export function ScaffoldTab() {
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-3 text-[12px] flex items-start gap-2 mt-2">
             <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
             <span>
-              Path radius (<strong>{params.line_path_radius.toFixed(2)} mm</strong>) must be between <strong>{minLinePathRadius.toFixed(2)}</strong> and <strong>{maxLinePathRadius.toFixed(2)} mm</strong>. Increase spacing or adjust the radius.
+              {t("scaffold.path_radius_warning", { current: params.line_path_radius.toFixed(2), min: minLinePathRadius.toFixed(2), max: maxLinePathRadius.toFixed(2) })}
             </span>
           </div>
         )}
       </Section>
 
       {/* ── Leg length ──────────────────────────────────────────────────────── */}
-      <Section title="Leg length">
+      <Section title={t("scaffold.leg_length")}>
         <Switch
-          label="Fit to structure"
-          hint="Legs span the perpendicular extent per layer"
+          label={t("scaffold.fit_to_structure")}
+          hint={t("scaffold.fit_to_structure_hint")}
           checked={params.fit_to_structure}
           onChange={(v) => commitScaffold({ fit_to_structure: v })}
         />
         <Slider
-          label="Manual length" unit="mm"
+          label={t("scaffold.manual_length")} unit={t("common.mm")}
           value={params.u_shape_length}
           min={0.1} max={200} step={0.1} digits={1}
           disabled={params.fit_to_structure}
@@ -714,9 +716,9 @@ export function ScaffoldTab() {
       </Section>
 
       {/* ── Layers ──────────────────────────────────────────────────────────── */}
-      <Section title="Layers">
+      <Section title={t("scaffold.layers_title")}>
         <Slider
-          label={<SciLabel sym={SYM.N} desc="Layer count" />}
+          label={<SciLabel sym={SYM.N} desc={t("scaffold.layer_count")} />}
           value={params.layer_count}
           min={1} max={100} step={1} digits={0}
           locked={lockedParams.layers}
@@ -724,7 +726,7 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ layer_count: Math.max(1, Math.round(v)) })}
         />
         <Slider
-          label={<SciLabel sym={SYM.hl} desc="Layer height" />} unit="mm"
+          label={<SciLabel sym={SYM.hl} desc={t("scaffold.layer_height")} />} unit={t("common.mm")}
           value={params.layer_spacing}
           min={0.01} max={5} step={0.01} digits={Math.max(2, precision)}
           onChange={(v) => commitScaffold({ layer_spacing: v })}
@@ -732,23 +734,23 @@ export function ScaffoldTab() {
 
         <div className="pt-1 space-y-2">
           <Switch
-            label="Alternate orientation (90°)"
+            label={t("scaffold.alternate_orientation")}
             checked={params.alternate_layer_rotation}
             onChange={(v) => commitScaffold({ alternate_layer_rotation: v })}
           />
           <Switch
-            label="Alternate direction (180°)"
+            label={t("scaffold.alternate_direction")}
             checked={params.alternate_path_direction}
             onChange={(v) => commitScaffold({ alternate_path_direction: v })}
           />
           <Switch
-            label="Extend end-caps to edge"
+            label={t("scaffold.extend_end_caps")}
             checked={params.extend_leg_ends}
             onChange={(v) => commitScaffold({ extend_leg_ends: v })}
           />
           <Switch
-            label="Clean layer start"
-            hint="Each new layer starts at the XY point closest to where the previous one ended — minimises inter-layer travel. Use Suggest to guarantee a perfect clean tile."
+            label={t("scaffold.clean_layer_start")}
+            hint={t("scaffold.clean_layer_start_hint")}
             checked={params.clean_layer_start}
             onChange={(v) => commitScaffold({ clean_layer_start: v })}
           />
@@ -756,8 +758,7 @@ export function ScaffoldTab() {
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-2.5 text-[11px] flex items-start gap-2">
               <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
               <span>
-                Layers don't tile cleanly — the start point may shift slightly each layer.
-                Press <strong>Suggest</strong> to auto-set a clean-tiling pitch.
+                {t("scaffold.clean_tile_warning")}
               </span>
             </div>
           )}
@@ -766,29 +767,28 @@ export function ScaffoldTab() {
 
       {/* ── Live preview ────────────────────────────────────────────────────── */}
       {layout && (
-        <Section title="Live preview">
+        <Section title={t("scaffold.live_preview")}>
           <PreviewLine
             ok={layout.y_oriented.clean_tile}
-            text={`Y-layer · ${layout.y_oriented.u_count} filaments · leg ${layout.y_oriented.u_length.toFixed(2)} mm`}
+            text={t("scaffold.y_layer", { count: layout.y_oriented.u_count, length: layout.y_oriented.u_length.toFixed(2) })}
           />
           {params.alternate_layer_rotation && (
             <PreviewLine
               ok={layout.x_oriented.clean_tile}
-              text={`X-layer · ${layout.x_oriented.u_count} filaments · leg ${layout.x_oriented.u_length.toFixed(2)} mm`}
+              text={t("scaffold.x_layer", { count: layout.x_oriented.u_count, length: layout.x_oriented.u_length.toFixed(2) })}
             />
           )}
           <p className="text-[11px] text-muted-foreground pt-0.5">
-            Bounds: {params.structure_length.toFixed(1)} × {params.structure_width.toFixed(1)} ×{" "}
-            {layout.total_height.toFixed(1)} mm
+            {t("scaffold.bounds", { l: params.structure_length.toFixed(1), w: params.structure_width.toFixed(1), h: layout.total_height.toFixed(1) })}
           </p>
           {layout.fully_clean ? (
             <p className="text-[11px] text-success flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3" /> Tiles cleanly
+              <CheckCircle2 className="w-3 h-3" /> {t("scaffold.tiles_cleanly")}
             </p>
           ) : (
             <p className="text-[11px] text-warning flex items-center gap-1">
               <AlertCircle className="w-3 h-3" />
-              Suggested pitch for clean tile: {layout.suggested_pitch.toFixed(precision)} mm
+              {t("scaffold.suggested_pitch", { value: layout.suggested_pitch.toFixed(precision) })}
             </p>
           )}
         </Section>
@@ -796,7 +796,7 @@ export function ScaffoldTab() {
 
       {/* ── Mass & Geometry Properties ────────────────────────────────────────── */}
       {layout && (
-        <Section title="Mass & Geometry Properties">
+        <Section title={t("scaffold.mass_geometry")}>
           {/* Filter Mode Selector */}
           <div className="grid grid-cols-2 gap-1 mb-2 bg-secondary/30 p-0.5 rounded-lg border border-border/40">
             <button
@@ -809,7 +809,7 @@ export function ScaffoldTab() {
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              All Extrusions
+              {t("scaffold.all_extrusions")}
             </button>
             <button
               type="button"
@@ -821,7 +821,7 @@ export function ScaffoldTab() {
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              Infill Only
+              {t("scaffold.infill_only")}
             </button>
           </div>
 
@@ -829,47 +829,47 @@ export function ScaffoldTab() {
           <div className="grid grid-cols-2 gap-2 bg-card/30 p-2.5 rounded-xl border border-border/40">
             <div className="space-y-0.5">
               <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                <Ruler className="w-3.5 h-3.5 text-primary/80" /> Path Length
+                <Ruler className="w-3.5 h-3.5 text-primary/80" /> {t("scaffold.path_length")}
               </p>
               <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                {totalLengthM.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">m</span>
+                {totalLengthM.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.m")}</span>
               </p>
             </div>
 
             <div className="space-y-0.5">
               <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                <Activity className="w-3.5 h-3.5 text-primary/80" /> Surface Area
+                <Activity className="w-3.5 h-3.5 text-primary/80" /> {t("scaffold.surface_area")}
               </p>
               <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                {surfaceAreaCm2.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">cm²</span>
+                {surfaceAreaCm2.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm2")}</span>
               </p>
             </div>
 
             <div className="space-y-0.5">
               <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                <Scale className="w-3.5 h-3.5 text-primary/80" /> Volume
+                <Scale className="w-3.5 h-3.5 text-primary/80" /> {t("scaffold.volume")}
               </p>
               <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                {volumeCm3.toFixed(3)} <span className="text-[10px] font-normal text-muted-foreground">cm³</span>
+                {volumeCm3.toFixed(3)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm3")}</span>
               </p>
             </div>
 
             <div className="space-y-0.5">
               <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                <Scale className="w-3.5 h-3.5 text-primary/80" /> Est. Weight
+                <Scale className="w-3.5 h-3.5 text-primary/80" /> {t("scaffold.est_weight")}
               </p>
               <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                {massGrams.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">g</span>
+                {massGrams.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.g")}</span>
               </p>
             </div>
           </div>
 
           {/* Density Configurator */}
           <div className="space-y-1.5 mt-2">
-            <p className="text-[11px] text-muted-foreground">Material Density (g/cm³)</p>
+            <p className="text-[11px] text-muted-foreground">{t("scaffold.density_label")}</p>
             <div className="grid grid-cols-4 gap-1">
               {(["clay", "pla", "water", "custom"] as const).map((type) => {
-                const labels = { clay: "Clay", pla: "PLA", water: "Water", custom: "Custom" };
+                const labels = { clay: t("scaffold.density_clay"), pla: t("scaffold.density_pla"), water: t("scaffold.density_water"), custom: t("scaffold.density_custom") };
                 return (
                   <button
                     key={type}
@@ -899,7 +899,7 @@ export function ScaffoldTab() {
                   onChange={(e) => setCustomDensity(parseFloat(e.target.value) || 1.0)}
                   className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
                 />
-                <span className="text-[11px] text-muted-foreground shrink-0">g/cm³</span>
+                <span className="text-[11px] text-muted-foreground shrink-0">{t("common.g_cm3")}</span>
               </div>
             )}
           </div>
@@ -907,7 +907,7 @@ export function ScaffoldTab() {
           {/* Volumetric Target Design Tool */}
           <div className="mt-3 pt-3 border-t border-border/40 space-y-2.5">
             <p className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-primary animate-pulse" /> Volumetric Target Design
+              <Sparkles className="w-3.5 h-3.5 text-primary animate-pulse" /> {t("scaffold.volumetric_target")}
             </p>
 
             {/* Describe locked/unlocked state */}
@@ -917,18 +917,18 @@ export function ScaffoldTab() {
               const allLocked = unlockedKeys.length === 0;
 
               const PARAM_LABELS: Record<string, string> = {
-                spacing:  "Spacing",
-                diameter: "Diameter",
-                layers:   "Layers",
-                length:   "Length",
-                width:    "Width",
+                spacing:  t("scaffold.solve_var_spacing"),
+                diameter: t("scaffold.solve_var_diameter"),
+                layers:   t("scaffold.solve_var_layers"),
+                length:   t("scaffold.solve_var_length"),
+                width:    t("scaffold.solve_var_width"),
               };
 
               if (allLocked) {
                 return (
                   <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-2.5 text-[11px] flex items-start gap-2">
                     <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                    <span>All parameters are locked. Unlock at least one parameter using the 🔓 icon on the slider to allow solving.</span>
+                    <span>{t("scaffold.all_locked_warning")}</span>
                   </div>
                 );
               }
@@ -936,12 +936,12 @@ export function ScaffoldTab() {
               return (
                 <>
                   <p className="text-[11px] text-muted-foreground leading-snug">
-                    Select which <strong>unlocked</strong> parameter the solver should adjust to hit your target volume. Locked (🔒) parameters stay fixed.
+                    {t("scaffold.solver_instruction")}
                   </p>
 
                   {/* Solve variable selector — only unlocked params */}
                   <div className="space-y-1">
-                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Solve for</p>
+                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider">{t("scaffold.solve_for")}</p>
                     <div className="flex flex-wrap gap-1">
                       {unlockedKeys.map((key) => (
                         <button
@@ -968,10 +968,10 @@ export function ScaffoldTab() {
                         type="text"
                         value={targetVolumeInput}
                         onChange={(e) => setTargetVolumeInput(e.target.value)}
-                        placeholder="e.g. 3.0"
+                        placeholder={t("scaffold.target_placeholder")}
                         className="w-full h-8 px-2 pr-10 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
                       />
-                      <span className="absolute right-2.5 top-2 text-[9px] text-muted-foreground uppercase font-semibold">cm³</span>
+                      <span className="absolute right-2.5 top-2 text-[9px] text-muted-foreground uppercase font-semibold">{t("common.cm3")}</span>
                     </div>
                     <Button
                       size="sm"
@@ -979,7 +979,7 @@ export function ScaffoldTab() {
                       onClick={() => {
                         const val = parseFloat(targetVolumeInput);
                         if (isNaN(val) || val <= 0) {
-                          setSolveError("⚠ Invalid volume input. Please enter a positive number.");
+                          setSolveError(t("scaffold.invalid_volume"));
                           setSolveResult(null);
                           return;
                         }
@@ -987,7 +987,7 @@ export function ScaffoldTab() {
                         solveForTargetVolume(val);
                       }}
                     >
-                      Solve
+                      {t("scaffold.solve")}
                     </Button>
                   </div>
 
@@ -1003,7 +1003,7 @@ export function ScaffoldTab() {
                       {solveResult.variable === "spacing" ? (
                         <>
                           <p className="text-[11px] text-muted-foreground leading-snug">
-                            Select a solved pitch to apply to Spacing:
+                            {t("scaffold.select_pitch")}
                           </p>
                           <div className="grid grid-cols-2 gap-2">
                             {/* Clean-tiling spacing option card */}
@@ -1023,7 +1023,7 @@ export function ScaffoldTab() {
                               >
                                 <div className="w-full">
                                   <div className="flex items-center justify-between mb-1">
-                                    <span className="font-semibold text-foreground">Clean-Tiling</span>
+                                    <span className="font-semibold text-foreground">{t("scaffold.clean_tiling")}</span>
                                     {Math.abs(params.filament_spacing - solveResult.clean.value) < 1e-4 && (
                                       <span className="w-1.5 h-1.5 rounded-full bg-primary" />
                                     )}
@@ -1036,7 +1036,7 @@ export function ScaffoldTab() {
                                   </p>
                                 </div>
                                 <span className="text-[9px] text-success font-medium mt-1.5 flex items-center gap-0.5">
-                                  <Check className="w-3 h-3" /> Tiles cleanly
+                                  <Check className="w-3 h-3" /> {t("scaffold.tiles_cleanly")}
                                 </span>
                               </button>
                             )}
@@ -1058,7 +1058,7 @@ export function ScaffoldTab() {
                               >
                                 <div className="w-full">
                                   <div className="flex items-center justify-between mb-1">
-                                    <span className="font-semibold text-foreground">Continuous</span>
+                                    <span className="font-semibold text-foreground">{t("scaffold.continuous")}</span>
                                     {Math.abs(params.filament_spacing - solveResult.continuous.value) < 1e-4 && (
                                       <span className="w-1.5 h-1.5 rounded-full bg-primary" />
                                     )}

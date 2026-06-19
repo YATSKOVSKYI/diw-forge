@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -21,6 +22,7 @@ import { cn } from "@/lib/utils";
 type MeshFormat = "stl" | "obj" | "step";
 
 export function ExportTab() {
+  const { t } = useTranslation();
   const parsed      = useApp((s) => s.parsed);
   const tube        = useApp((s) => s.tube);
   const scaffold    = useApp((s) => s.scaffold);
@@ -193,7 +195,7 @@ export function ExportTab() {
   return (
     <>
       {/* ── Mesh export ─────────────────────────────────────────────────── */}
-      <Section title="Mesh export">
+      <Section title={t("export.mesh_export")}>
         <div className="grid grid-cols-3 gap-1.5">
           {(["stl", "obj", "step"] as MeshFormat[]).map((fmt) => (
             <Button
@@ -213,28 +215,28 @@ export function ExportTab() {
           ))}
         </div>
         <p className="text-[11px] text-muted-foreground -mt-1">
-          Triangulated mesh from the current viewport — uses tube diameter and layer filter.
+          {t("export.mesh_hint")}
         </p>
       </Section>
 
       {/* ── CAD B-Rep STEP ──────────────────────────────────────────────── */}
-      <Section title="CAD B-Rep · STEP">
+      <Section title={t("export.cad_brep_step")}>
         <div className="flex flex-col gap-3 mb-3 p-3 rounded-lg border border-border/40 bg-muted/10">
           <Switch
-            label="Combine filaments (union)"
-            hint="Fuse crossing scaffold filaments into one watertight solid — no SpaceClaim Combine needed. Electrodes stay separate. Off = independent overlapping solids."
+            label={t("export.combine_union")}
+            hint={t("export.combine_hint")}
             checked={fuseLayers}
             onChange={setFuseLayers}
           />
           <Switch
-            label="Add silver electrodes"
-            hint="Attach silver plate contact boundaries"
+            label={t("export.add_electrodes")}
+            hint={t("export.add_electrodes_hint")}
             checked={scaffold.electrodes_enabled}
             onChange={(v) => setScaffold({ electrodes_enabled: v })}
           />
           <Switch
-            label="Trim terminals"
-            hint="Trimmed B-Rep STEP export is under development (disabled)"
+            label={t("export.trim_terminals")}
+            hint={t("export.trim_terminals_hint_disabled")}
             checked={false}
             disabled={true}
             onChange={() => {}}
@@ -253,7 +255,7 @@ export function ExportTab() {
           }
           onClick={exportBrepStep}
         >
-          {busy === "brep" ? "Building solid…" : "Export B-Rep STEP"}
+          {busy === "brep" ? t("export.building_solid") : t("export.export_brep_step")}
         </Button>
 
         {busy === "brep" && brepProg && (
@@ -272,17 +274,16 @@ export function ExportTab() {
         )}
 
         <p className="text-[11px] text-muted-foreground mt-2">
-          Exact analytic surfaces (cylinders · toruses · planes) via{" "}
-          <span className="font-medium text-foreground/70">cadcore</span>.
-          Opens in FreeCAD, SolidWorks, Rhino, SpaceClaim.
+          {t("export.brep_description")}
+          {" "}
           {fuseLayers
-            ? " Combine on: filaments fused into one watertight solid (electrodes separate)."
-            : " Combine off: independent overlapping solids (union later in your CAD tool)."}
+            ? t("export.brep_combine_on")
+            : t("export.brep_combine_off")}
         </p>
       </Section>
 
       {/* ── G-code export ───────────────────────────────────────────────── */}
-      <Section title="G-code export">
+      <Section title={t("export.gcode_export")}>
         <Button
           size="lg"
           variant="outline"
@@ -295,11 +296,10 @@ export function ExportTab() {
           }
           onClick={exportGcode}
         >
-          {busy === "gcode" ? "Writing G-code…" : "Export G-code"}
+          {busy === "gcode" ? t("export.writing_gcode") : t("export.export_gcode")}
         </Button>
         <p className="text-[11px] text-muted-foreground">
-          Re-exports the current path as printable G-code.
-          Extrusion amounts are approximate (0.4 mm nozzle · 1.75 mm filament).
+          {t("export.gcode_hint")}
         </p>
       </Section>
 

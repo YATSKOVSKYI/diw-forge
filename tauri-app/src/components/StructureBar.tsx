@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -34,6 +35,7 @@ async function generateActive() {
 }
 
 export function StructureBar() {
+  const { t } = useTranslation();
   const structures = useApp((s) => s.structures);
   const activeId   = useApp((s) => s.activeId);
   const addStructure       = useApp((s) => s.addStructure);
@@ -109,10 +111,10 @@ export function StructureBar() {
         type="button"
         onClick={() => setTab("file")}
         className="flex flex-col justify-center pr-2.5 mr-0.5 border-r border-border/50 min-w-[124px] text-left hover:bg-card/20 rounded-lg my-2 pl-1 transition-colors"
-        title="Open project file controls"
+        title={t("structure.open_project_tip")}
       >
         <span className="text-[10px] uppercase tracking-wider text-muted-foreground/70 font-medium">
-          Project
+          {t("structure.project")}
         </span>
         <span className="text-[12px] font-semibold text-foreground/90 truncate max-w-[120px]" title={projectName}>
           {projectName}{projectDirty ? " *" : ""}
@@ -121,7 +123,7 @@ export function StructureBar() {
           "text-[10px] mt-0.5 font-medium",
           projectDirty ? "text-warning" : "text-success",
         )}>
-          {projectDirty ? "Unsaved" : "Saved"}
+          {projectDirty ? t("structure.unsaved") : t("structure.saved")}
         </span>
       </button>
 
@@ -175,7 +177,7 @@ export function StructureBar() {
                     ? "ring-2 ring-primary/50"
                     : "",
                 )}
-                title={`${s.name} — click to view`}
+                title={t("structure.click_to_view", { name: s.name })}
               >
                 {/* Shared-layout active highlight — instantly "flies" to the
                     clicked card (GPU-composited transform), giving immediate
@@ -240,7 +242,7 @@ export function StructureBar() {
                   </p>
                   {!s.parsed && (
                     <span className="text-[8.5px] text-muted-foreground/60 uppercase tracking-wide">
-                      not generated
+                      {t("structure.not_generated")}
                     </span>
                   )}
                 </div>
@@ -248,7 +250,7 @@ export function StructureBar() {
                 {/* Menu trigger button */}
                 <button
                   type="button"
-                  title="Actions"
+                  title={t("structure.actions")}
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -285,10 +287,10 @@ export function StructureBar() {
             "text-muted-foreground hover:text-primary hover:border-primary/50 hover:bg-primary/5",
             "transition-colors",
           )}
-          title="Add structure"
+          title={t("structure.add_tip")}
         >
           <Plus className="w-4 h-4" />
-          <span className="text-[9px] font-medium">Add</span>
+          <span className="text-[9px] font-medium">{t("structure.add")}</span>
         </button>
       </div>
 
@@ -336,7 +338,7 @@ export function StructureBar() {
                   className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium text-foreground hover:bg-accent/50 text-left transition-colors"
                 >
                   <Edit2 className="w-3 h-3 text-muted-foreground" />
-                  <span>Rename</span>
+                  <span>{t("structure.rename")}</span>
                 </button>
                 <button
                   type="button"
@@ -351,7 +353,7 @@ export function StructureBar() {
                   className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-medium text-foreground hover:bg-accent/50 text-left transition-colors"
                 >
                   <Copy className="w-3 h-3 text-muted-foreground" />
-                  <span>Duplicate</span>
+                  <span>{t("structure.duplicate")}</span>
                 </button>
                 <div className="h-[1px] bg-border/40 my-0.5" />
                 <button
@@ -367,7 +369,7 @@ export function StructureBar() {
                   className="flex items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-destructive hover:bg-destructive/10 text-left transition-colors"
                 >
                   <Trash2 className="w-3 h-3 text-destructive" />
-                  <span>Delete</span>
+                  <span>{t("structure.delete")}</span>
                 </button>
               </motion.div>
             </>
@@ -404,10 +406,10 @@ export function StructureBar() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <h3 className="text-[16px] font-semibold tracking-tight text-foreground">
-                      Delete Structure
+                      {t("structure.delete_title")}
                     </h3>
                     <p className="text-[13px] text-muted-foreground mt-1.5 leading-relaxed">
-                      Are you sure you want to delete <strong className="text-foreground">"{structures.find(s => s.id === deleteConfirmId)?.name}"</strong>? This will permanently remove it from the project.
+                      {t("structure.delete_confirm", { name: structures.find(s => s.id === deleteConfirmId)?.name })}
                     </p>
                   </div>
                 </div>
@@ -418,7 +420,7 @@ export function StructureBar() {
                     onClick={() => setDeleteConfirmId(null)}
                     className="px-4 py-2 text-[12px] font-semibold rounded-xl border border-border/80 bg-card/40 hover:bg-accent/60 transition-colors text-muted-foreground hover:text-foreground"
                   >
-                    Cancel
+                    {t("structure.cancel")}
                   </button>
                   <button
                     type="button"
@@ -430,7 +432,7 @@ export function StructureBar() {
                     }}
                     className="px-4 py-2 text-[12px] font-semibold rounded-xl bg-destructive hover:bg-destructive/90 active:scale-98 transition-all text-destructive-foreground shadow-sm shadow-destructive/25"
                   >
-                    Delete
+                    {t("structure.delete")}
                   </button>
                 </div>
               </motion.div>

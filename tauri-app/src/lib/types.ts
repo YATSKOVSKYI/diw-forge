@@ -188,10 +188,10 @@ export function getDefaultDimensionConfigs(): Record<string, DimensionConfig> {
     dim_H: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">H</tspan>", targetLayer: 1, side: "left", targetIndex: 1 },
     dim_hl: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">h</tspan><tspan baseline-shift=\"sub\" font-size=\"0.66em\" font-style=\"italic\">l</tspan>", targetLayer: 1, side: "right", targetIndex: 1 },
     dim_d: { gap: 25, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "⌀<tspan font-style=\"italic\">d</tspan>", targetLayer: 2, side: "right", targetIndex: 1 },
-    ptr_core: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -30, ptrY: -35, labelText: "Core Scaffold", targetLayer: 1, side: "right", targetIndex: 1 },
-    ptr_border: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 20, ptrY: -35, labelText: "Sacrificial Border", targetLayer: 1, side: "right", targetIndex: 1 },
-    ptr_trimmed: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -45, labelText: "Trimmed Scaffold", targetLayer: 1, side: "right", targetIndex: 1 },
-    ptr_electrode: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 25, ptrY: -30, labelText: "Silver Electrode", targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_core: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -30, ptrY: -35, labelText: i18n.t("dimensions.core_scaffold"), targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_border: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 20, ptrY: -35, labelText: i18n.t("dimensions.sacrificial_border"), targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_trimmed: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -45, labelText: i18n.t("dimensions.trimmed_scaffold"), targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_electrode: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 25, ptrY: -30, labelText: i18n.t("dimensions.silver_electrode"), targetLayer: 1, side: "right", targetIndex: 1 },
   };
 }
 
@@ -293,6 +293,8 @@ export function sectionVisibilityMask(
   return SECTION_TYPE_BY_INDEX.map((section) => visible[section] ?? true);
 }
 
+import i18n from "../i18n/config";
+
 export const SECTION_LABEL: Record<SectionType, string> = {
   perimeter:       "Perimeter",
   inner_perimeter: "Inner Wall",
@@ -306,6 +308,10 @@ export const SECTION_LABEL: Record<SectionType, string> = {
   travel:          "Travel",
   unknown:         "Other",
 };
+
+export function getSectionLabel(section: SectionType): string {
+  return i18n.t(`sections.${section}`);
+}
 
 export const SECTION_COLOR: Record<SectionType, string> = {
   perimeter:       "#27d94d",

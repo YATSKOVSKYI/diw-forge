@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { useTranslation } from "react-i18next";
 import {
   FolderOpen, MousePointerClick, Move, ZoomIn, Scale, Ruler, Activity,
   Save, ChevronDown, ChevronUp, FilePlus2, CheckCircle2, AlertCircle,
@@ -20,6 +21,7 @@ function tagFor(p: PShapeScaffoldParams): string {
 }
 
 export function FileTab() {
+  const { t } = useTranslation();
   const parsed   = useApp((s) => s.parsed);
   const fileName = useApp((s) => s.fileName);
   const setLoaded = useApp((s) => s.setLoaded);
@@ -69,7 +71,7 @@ export function FileTab() {
         : await saveProjectAsToDisk(snapshot, projectName);
       if (res.path) {
         markProjectSaved(res.path, pathStem(res.path));
-        setProjectStatus({ ok: true, msg: mode === "saveAs" || !projectPath ? "Saved project" : "Saved" });
+        setProjectStatus({ ok: true, msg: mode === "saveAs" || !projectPath ? t("file.saved_project") : t("file.saved_short") });
       } else if (res.error) {
         setProjectStatus({ ok: false, msg: res.error });
       }
@@ -86,7 +88,7 @@ export function FileTab() {
         loadProject(res.project);
         if (res.path) markProjectSaved(res.path, pathStem(res.path));
         setTimeout(generateActiveIfMissing, 0);
-        setProjectStatus({ ok: true, msg: "Opened project" });
+        setProjectStatus({ ok: true, msg: t("file.opened_project") });
       } else if (res.error) {
         setProjectStatus({ ok: false, msg: res.error });
       }
@@ -154,7 +156,7 @@ export function FileTab() {
             onClick={() => setShowProject((v) => !v)}
             className="flex items-center justify-between w-full text-left"
           >
-            <span>Project file</span>
+            <span>{t("file.project_file")}</span>
             {showProject
               ? <ChevronUp className="w-3 h-3 text-muted-foreground" />
               : <ChevronDown className="w-3 h-3 text-muted-foreground" />}
@@ -165,12 +167,12 @@ export function FileTab() {
           <div className="space-y-2">
             <div className="rounded-lg border border-border/40 bg-card/30 px-2.5 py-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-muted-foreground">Current</span>
+                <span className="text-[11px] text-muted-foreground">{t("file.current")}</span>
                 <span className={cn(
                   "text-[10px] font-medium",
                   projectDirty ? "text-warning" : "text-success",
                 )}>
-                  {projectDirty ? "Unsaved" : "Saved"}
+                  {projectDirty ? t("file.unsaved") : t("file.saved")}
                 </span>
               </div>
               <input
@@ -180,7 +182,7 @@ export function FileTab() {
                 className="mt-1 w-full h-7 px-2 rounded-md border border-border/40 bg-background/60 text-[12px] text-foreground focus:outline-none focus:border-primary/50"
               />
               <p className="mt-1 text-[10px] text-muted-foreground truncate" title={projectPath ?? undefined}>
-                {projectPath ?? "No file path yet. Use Save As."}
+                {projectPath ?? t("file.no_path")}
               </p>
             </div>
 
@@ -192,7 +194,7 @@ export function FileTab() {
                 className="h-8 rounded-md border border-border/60 bg-card/50 text-[11px] font-medium text-foreground/85 hover:bg-accent/50 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
-                Open
+                {t("file.open")}
               </button>
               <button
                 type="button"
@@ -201,7 +203,7 @@ export function FileTab() {
                 className="h-8 rounded-md border border-primary/50 bg-primary/10 text-[11px] font-medium text-foreground hover:bg-primary/20 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
-                Save
+                {t("file.save")}
               </button>
               <button
                 type="button"
@@ -210,7 +212,7 @@ export function FileTab() {
                 className="h-8 rounded-md border border-border/60 bg-card/50 text-[11px] font-medium text-foreground/85 hover:bg-accent/50 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
-                Save As
+                {t("file.save_as")}
               </button>
             </div>
 
@@ -221,11 +223,11 @@ export function FileTab() {
                 onChange={(e) => setAutosaveEnabled(e.target.checked)}
                 className="accent-primary w-3.5 h-3.5"
               />
-              Autosave to current project file
+              {t("file.autosave")}
             </label>
             {autosaveEnabled && (
               <label className="flex items-center gap-2 text-[11px] text-muted-foreground pl-5.5">
-                Every
+                {t("file.autosave_every")}
                 <input
                   type="number"
                   min={1}
@@ -238,7 +240,7 @@ export function FileTab() {
                   }}
                   className="w-14 h-7 px-2 text-right text-[12px] font-mono rounded-md border border-border/50 bg-card/50 focus:outline-none focus:ring-1 focus:ring-primary/40"
                 />
-                min (only when there are changes)
+                {t("file.autosave_min_suffix")}
               </label>
             )}
 
@@ -255,7 +257,7 @@ export function FileTab() {
         )}
       </Section>
 
-      <Section title="Open">
+      <Section title={t("file.section_open")}>
         <Button
           variant="primary"
           size="lg"
@@ -263,24 +265,24 @@ export function FileTab() {
           icon={<FolderOpen className="w-4 h-4" />}
           onClick={pickAndOpen}
         >
-          Open G-code…
+          {t("file.open_gcode")}
         </Button>
         <p className="text-[11px] text-muted-foreground -mt-1">
-          Drag & drop also works.
+          {t("file.drag_drop_hint")}
         </p>
       </Section>
 
       {parsed && (
         <>
-          <Section title="Statistics">
-            <StatRow label="Layers"    value={String(parsed.layer_count)} />
-            <StatRow label="Segments"  value={fmtCount(parsed.segments.length)} />
-            <StatRow label="Bounds X"  value={`${parsed.bounds_min[0].toFixed(1)} → ${parsed.bounds_max[0].toFixed(1)} mm`} />
-            <StatRow label="Bounds Y"  value={`${parsed.bounds_min[1].toFixed(1)} → ${parsed.bounds_max[1].toFixed(1)} mm`} />
-            <StatRow label="Bounds Z"  value={`${parsed.bounds_min[2].toFixed(1)} → ${parsed.bounds_max[2].toFixed(1)} mm`} />
+          <Section title={t("file.statistics")}>
+            <StatRow label={t("file.stat_layers")}    value={String(parsed.layer_count)} />
+            <StatRow label={t("file.stat_segments")}  value={fmtCount(parsed.segments.length)} />
+            <StatRow label={t("file.stat_bounds_x")}  value={`${parsed.bounds_min[0].toFixed(1)} → ${parsed.bounds_max[0].toFixed(1)} ${t("common.mm")}`} />
+            <StatRow label={t("file.stat_bounds_y")}  value={`${parsed.bounds_min[1].toFixed(1)} → ${parsed.bounds_max[1].toFixed(1)} ${t("common.mm")}`} />
+            <StatRow label={t("file.stat_bounds_z")}  value={`${parsed.bounds_min[2].toFixed(1)} → ${parsed.bounds_max[2].toFixed(1)} ${t("common.mm")}`} />
           </Section>
 
-          <Section title="Mass & Geometry Properties">
+          <Section title={t("file.mass_geometry")}>
             {/* Filter Mode Selector */}
             <div className="grid grid-cols-2 gap-1 mb-2 bg-secondary/30 p-0.5 rounded-lg border border-border/40">
               <button
@@ -293,7 +295,7 @@ export function FileTab() {
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                All Extrusions
+                {t("file.all_extrusions")}
               </button>
               <button
                 type="button"
@@ -305,7 +307,7 @@ export function FileTab() {
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                Infill Only
+                {t("file.infill_only")}
               </button>
             </div>
 
@@ -313,47 +315,47 @@ export function FileTab() {
             <div className="grid grid-cols-2 gap-2 bg-card/30 p-2.5 rounded-xl border border-border/40">
               <div className="space-y-0.5">
                 <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                  <Ruler className="w-3.5 h-3.5 text-primary/80" /> Path Length
+                  <Ruler className="w-3.5 h-3.5 text-primary/80" /> {t("file.path_length")}
                 </p>
                 <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                  {totalLengthM.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">m</span>
+                  {totalLengthM.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.m")}</span>
                 </p>
               </div>
 
               <div className="space-y-0.5">
                 <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                  <Activity className="w-3.5 h-3.5 text-primary/80" /> Surface Area
+                  <Activity className="w-3.5 h-3.5 text-primary/80" /> {t("file.surface_area")}
                 </p>
                 <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                  {surfaceAreaCm2.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">cm²</span>
+                  {surfaceAreaCm2.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm2")}</span>
                 </p>
               </div>
 
               <div className="space-y-0.5">
                 <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                  <Scale className="w-3.5 h-3.5 text-primary/80" /> Volume
+                  <Scale className="w-3.5 h-3.5 text-primary/80" /> {t("file.volume")}
                 </p>
                 <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                  {volumeCm3.toFixed(3)} <span className="text-[10px] font-normal text-muted-foreground">cm³</span>
+                  {volumeCm3.toFixed(3)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm3")}</span>
                 </p>
               </div>
 
               <div className="space-y-0.5">
                 <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                  <Scale className="w-3.5 h-3.5 text-primary/80" /> Est. Weight
+                  <Scale className="w-3.5 h-3.5 text-primary/80" /> {t("file.est_weight")}
                 </p>
                 <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                  {massGrams.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">g</span>
+                  {massGrams.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.g")}</span>
                 </p>
               </div>
             </div>
 
             {/* Density Configurator */}
             <div className="space-y-1.5 mt-2">
-              <p className="text-[11px] text-muted-foreground">Material Density (g/cm³)</p>
+              <p className="text-[11px] text-muted-foreground">{t("file.density_label")}</p>
               <div className="grid grid-cols-4 gap-1">
                 {(["clay", "pla", "water", "custom"] as const).map((type) => {
-                  const labels = { clay: "Clay", pla: "PLA", water: "Water", custom: "Custom" };
+                  const labels = { clay: t("file.density_clay"), pla: t("file.density_pla"), water: t("file.density_water"), custom: t("file.density_custom") };
                   return (
                     <button
                       key={type}
@@ -383,7 +385,7 @@ export function FileTab() {
                     onChange={(e) => setCustomDensity(parseFloat(e.target.value) || 1.0)}
                     className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
                   />
-                  <span className="text-[11px] text-muted-foreground shrink-0">g/cm³</span>
+                  <span className="text-[11px] text-muted-foreground shrink-0">{t("common.g_cm3")}</span>
                 </div>
               )}
             </div>
@@ -391,15 +393,15 @@ export function FileTab() {
         </>
       )}
 
-      <Section title="Mouse">
-        <HintRow Icon={MousePointerClick} label="Orbit"  hint="Left drag" />
-        <HintRow Icon={Move}               label="Pan"    hint="Middle drag" />
-        <HintRow Icon={ZoomIn}             label="Zoom"   hint="Scroll" />
+      <Section title={t("file.mouse")}>
+        <HintRow Icon={MousePointerClick} label={t("file.orbit")}  hint={t("file.orbit_hint")} />
+        <HintRow Icon={Move}               label={t("file.pan")}    hint={t("file.pan_hint")} />
+        <HintRow Icon={ZoomIn}             label={t("file.zoom")}   hint={t("file.zoom_hint")} />
       </Section>
 
       {fileName && (
         <p className="text-[11px] text-muted-foreground px-1">
-          Loaded: <span className="text-foreground/80 font-mono">{fileName}</span>
+          {t("file.loaded")} <span className="text-foreground/80 font-mono">{fileName}</span>
         </p>
       )}
     </>

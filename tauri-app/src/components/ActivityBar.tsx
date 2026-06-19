@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import {
   FileText, Palette, Settings, Layers3, Upload,
@@ -9,36 +10,37 @@ import { useApp } from "@/store";
 
 interface TabDef {
   key:   Tab;
-  label: string;
   Icon:  typeof FileText;
-  tip:   string;
 }
 
 const TABS: TabDef[] = [
-  { key: "file",      label: "File",      Icon: FileText,    tip: "Open file · stats" },
-  { key: "project",   label: "Project",   Icon: Table2,      tip: "All structures · parameter tables · copy" },
-  { key: "material",  label: "Material",  Icon: Palette,     tip: "Material editor · presets" },
-  { key: "layers",    label: "Layers",    Icon: Layers3,     tip: "Range · section filters" },
-  { key: "export",    label: "Export",    Icon: Upload,      tip: "STL · OBJ · STEP · B-Rep" },
-  { key: "scaffold",  label: "Build",     Icon: Wrench,      tip: "Scaffold generator" },
-  { key: "figures",   label: "Figures",   Icon: Images,      tip: "Publication figures · dimensioned views · vector SVG export" },
-  { key: "substrate", label: "Substrate", Icon: GlassWater,  tip: "Glass print plate" },
-  { key: "simulate",  label: "DIW",       Icon: PlayCircle,  tip: "DIW print simulation" },
-  { key: "fem",       label: "FEM",       Icon: Cpu,         tip: "FEM simulation preparation" },
+  { key: "file",      Icon: FileText   },
+  { key: "project",   Icon: Table2     },
+  { key: "material",  Icon: Palette    },
+  { key: "layers",    Icon: Layers3    },
+  { key: "export",    Icon: Upload     },
+  { key: "scaffold",  Icon: Wrench     },
+  { key: "figures",   Icon: Images     },
+  { key: "substrate", Icon: GlassWater },
+  { key: "simulate",  Icon: PlayCircle },
+  { key: "fem",       Icon: Cpu        },
 ];
 
 export function ActivityBar() {
+  const { t } = useTranslation();
   const active      = useApp((s) => s.tab);
   const setTab      = useApp((s) => s.setTab);
 
   return (
     <div className="w-[60px] h-full flex flex-col items-stretch py-1.5 gap-0.5 glass-panel">
-      {TABS.map((t) => (
+      {TABS.map((tab) => (
         <ActivityItem
-          key={t.key}
-          tab={t}
-          active={active === t.key}
-          onClick={() => setTab(t.key)}
+          key={tab.key}
+          tab={tab}
+          label={t(`tabs.${tab.key}`)}
+          tip={t(`tabs_tip.${tab.key}`)}
+          active={active === tab.key}
+          onClick={() => setTab(tab.key)}
         />
       ))}
 
@@ -48,7 +50,7 @@ export function ActivityBar() {
       <button
         type="button"
         onClick={() => setTab("settings")}
-        title="Global Settings"
+        title={t("tabs_tip.settings")}
         className={cn(
           "relative h-11 mx-1 flex flex-col items-center justify-center gap-0.5",
           active === "settings"
@@ -66,17 +68,17 @@ export function ActivityBar() {
         )}
         <Settings className="w-[17px] h-[17px]" />
         <span className="text-[8px] font-medium tracking-wide">
-          Settings
+          {t("tabs.settings")}
         </span>
       </button>
     </div>
   );
 }
 
-interface ItemProps { tab: TabDef; active: boolean; onClick: () => void; }
+interface ItemProps { tab: TabDef; label: string; tip: string; active: boolean; onClick: () => void; }
 
-function ActivityItem({ tab, active, onClick }: ItemProps) {
-  const { Icon, label, tip } = tab;
+function ActivityItem({ tab, label, tip, active, onClick }: ItemProps) {
+  const { Icon } = tab;
   return (
     <button
       type="button"
