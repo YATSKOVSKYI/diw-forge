@@ -57,7 +57,7 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
           <Ruler className="w-4 h-4 shrink-0 text-sky-400" />
           <span className="text-[11px] font-medium text-foreground">{t("fem.trim_planes")}</span>
           <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-sky-500/10 text-sky-400">
-            {info.planes_active} active
+            {t("fem.planes_active", { count: info.planes_active })}
           </span>
         </div>
         {open ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -269,7 +269,7 @@ function ToolpathTable({ details }: { details: ToolpathClipDetail[] }) {
           <BarChart3 className="w-4 h-4 shrink-0 text-violet-400" />
           <span className="text-[11px] font-medium text-foreground">{t("fem.per_layer_detail")}</span>
           <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-violet-500/10 text-violet-400">
-            {details.length} layers
+            {t("statusbar.layers", { count: details.length })}
           </span>
         </div>
         {open ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -338,7 +338,7 @@ function ToolpathTable({ details }: { details: ToolpathClipDetail[] }) {
         <div className="flex items-start gap-2 rounded-lg border border-violet-500/20 bg-violet-500/5 p-2">
           <Info className="w-3.5 h-3.5 text-violet-400 shrink-0 mt-0.5" />
           <p className="text-[9px] text-muted-foreground leading-normal">
-            <span className="font-semibold text-violet-400">X-directed layers</span> have their terminal X-leg (at y=filament_radius) removed. Their contribution to the terminal face comes from the <span className="font-semibold">U-turn junction</span> that crosses the trim plane y→0.40 — this junction IS included in the flat caps count (Caps↓) for those layers.
+            <span className="font-semibold text-violet-400">{t("fem.x_directed_insight_label")}</span>{t("fem.x_directed_insight")}
           </p>
         </div>
       )}
@@ -919,7 +919,7 @@ export function FemTab() {
                         </p>
                         {(diagnostics.longitudinal_disappeared[0]?.offset_to_keep ?? 0) > 0 && (
                           <p className="text-amber-300/80">
-                            To KEEP these terminal rows, reduce trim offset to &lt; {diagnostics.longitudinal_disappeared[0]?.offset_to_keep.toFixed(3)} mm — but they still can't produce flat caps (they're parallel to the plane).
+                            {t("fem.keep_terminal_rows", { offset: diagnostics.longitudinal_disappeared[0]?.offset_to_keep.toFixed(3) })}
                           </p>
                         )}
                       </div>
@@ -1011,7 +1011,7 @@ export function FemTab() {
               <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 p-2">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                 <p className="text-[10px] text-amber-400 leading-normal">
-                  No clip planes were generated — trim may be disabled or no trim side is selected.
+                  {t("fem.no_clip_planes_warning")}
                 </p>
               </div>
             )}
