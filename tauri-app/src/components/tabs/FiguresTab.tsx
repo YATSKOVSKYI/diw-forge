@@ -940,9 +940,9 @@ export function FiguresTab() {
     const body = annotate(type as "top" | "front" | "iso", proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, activeSt, axisConfigs[type as "top" | "front" | "iso"].offsetX, axisConfigs[type as "top" | "front" | "iso"].offsetY);
 
     const titles: Record<Exclude<FigType, "combined" | "layer_by_layer" | "assembly">, string> = {
-      top: `${name} - top view`,
-      front: `${name} - front view`,
-      iso: `${name} - isometric`,
+      top: t("figures.top_view_title", { name }),
+      front: t("figures.front_view_title", { name }),
+      iso: t("figures.iso_view_title", { name }),
     };
     const activeTitle = customTitle || titles[type as Exclude<FigType, "combined" | "layer_by_layer" | "assembly">];
     const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
@@ -958,7 +958,7 @@ export function FiguresTab() {
         svgContent = svgContent.split(blobUrl).join(dataUrl);
       }
       const p = await saveSvgFile(svgContent, `${name}_${type}`);
-      if (p) setStatus({ ok: true, msg: "Saved vector SVG" });
+      if (p) setStatus({ ok: true, msg: t("figures.saved_svg") });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
     }
@@ -974,7 +974,7 @@ export function FiguresTab() {
       }
       const png = await rasterizeSvg(svgContent, fig.width, fig.height);
       const p = await savePngFile(png, `${name}_${type}`);
-      if (p) setStatus({ ok: true, msg: "Saved figure PNG (transparent)" });
+      if (p) setStatus({ ok: true, msg: t("figures.saved_png") });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
     }
@@ -982,7 +982,7 @@ export function FiguresTab() {
 
   return (
     <>
-      <Section title="Figure type">
+      <Section title={t("figures.figure_type")}>
         <div className="grid grid-cols-1 gap-1.5">
           {TYPES.map((ft) => {
             const isDisabled = ft.key === "assembly" && !params.electrodes_enabled;
@@ -1012,7 +1012,7 @@ export function FiguresTab() {
         </div>
       </Section>
 
-      <Section title="Resolution">
+      <Section title={t("figures.resolution")}>
         <div className="grid grid-cols-3 gap-1.5">
           {RES.map((r, i) => (
             <button
@@ -1031,12 +1031,12 @@ export function FiguresTab() {
           ))}
         </div>
         <p className="text-[11px] text-muted-foreground">
-          {RES[resIdx].w}x{RES[resIdx].h}px raster, fixed-size editable SVG text
+          {t("figures.resolution_hint", { w: RES[resIdx].w, h: RES[resIdx].h })}
         </p>
       </Section>
 
       {getDimensionsForType(type).length > 0 && (
-        <Section title="Dimensions & Annotations">
+        <Section title={t("figures.dimensions_annotations")}>
           {/* Horizontal Tab Bar */}
           <div className="flex flex-wrap gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10 mb-3.5">
             <button
@@ -1049,7 +1049,7 @@ export function FiguresTab() {
                   : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
               )}
             >
-              All
+              {t("figures.all")}
             </button>
             {getDimensionsForType(type).map((d) => {
               const active = selectedDimIds.length === 1 && selectedDimIds[0] === d.id;
@@ -1078,17 +1078,17 @@ export function FiguresTab() {
                 {type === "assembly" ? (
                   <>
                     <Slider
-                      label="Pointer line thickness"
+                      label={t("figures.pointer_line_thickness")}
                       value={pointerLineW} min={0.2} max={2.0} step={0.05} digits={2}
                       onChange={setPointerLineW}
                     />
                     <Slider
-                      label="Target dot radius"
+                      label={t("figures.target_dot_radius")}
                       value={pointerDotR} min={0.5} max={4.0} step={0.1} digits={1}
                       onChange={setPointerDotR}
                     />
                     <Slider
-                      label="Text size, pt"
+                      label={t("figures.text_size")}
                       value={fontPt} min={8} max={18} step={0.5} digits={1}
                       onChange={setFontPt}
                     />
@@ -1096,17 +1096,17 @@ export function FiguresTab() {
                 ) : (
                   <>
                     <Slider
-                      label="Dimension thickness"
+                      label={t("figures.dimension_thickness")}
                       value={lineW} min={0.5} max={3.5} step={0.1} digits={1}
                       onChange={setLineW}
                     />
                     <Slider
-                      label="Text size, pt"
+                      label={t("figures.text_size")}
                       value={fontPt} min={8} max={18} step={0.5} digits={1}
                       onChange={setFontPt}
                     />
                     <Slider
-                      label="Arrowhead size"
+                      label={t("figures.arrowhead_size")}
                       value={arrowSize} min={0.5} max={2.5} step={0.1} digits={1}
                       onChange={setArrowSize}
                     />
@@ -1114,7 +1114,7 @@ export function FiguresTab() {
                 )}
                 {(type === "front" || type === "combined") && (
                   <Slider
-                    label="Diameter annotation layer"
+                    label={t("figures.diameter_annotation_layer")}
                     value={Math.min(diameterLayer, params.layer_count)}
                     min={1}
                     max={params.layer_count}
@@ -1143,7 +1143,7 @@ export function FiguresTab() {
                       setSelectedDimIds(ids);
                     }}
                   >
-                    Select All Dimensions
+                    {t("figures.select_all_dimensions")}
                   </Button>
                 </div>
               </>
@@ -1157,7 +1157,7 @@ export function FiguresTab() {
                   <div className="space-y-3 p-3 rounded-lg border border-border/60 bg-card/40">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
-                        Scientific Label Editor
+                        {t("figures.scientific_label_editor")}
                       </span>
                     </div>
 
@@ -1165,12 +1165,12 @@ export function FiguresTab() {
                     {!selectedDimIds[0].startsWith("ptr_") && (
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-medium text-muted-foreground block">
-                          Prefix Symbol / Label
+                          {t("figures.prefix_symbol")}
                         </label>
                         <div className="flex gap-1.5">
                           <input
                             type="text"
-                            placeholder="None (e.g. ⌀, ±, ≈)"
+                            placeholder={t("figures.prefix_placeholder")}
                             value={editorLabel.prefix}
                             onChange={(e) => updateEditorLabel({ prefix: e.target.value })}
                             className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground"
@@ -1181,7 +1181,7 @@ export function FiguresTab() {
                             disabled={!editorLabel.prefix}
                             className="h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] text-muted-foreground hover:bg-accent/40 disabled:opacity-40"
                           >
-                            Clear
+                            {t("figures.clear")}
                           </button>
                         </div>
                         {/* Quick Symbols Grid */}
@@ -1208,12 +1208,12 @@ export function FiguresTab() {
                     {/* Base Symbol Input */}
                     <div className="space-y-1">
                       <label className="text-[10px] font-medium text-muted-foreground block">
-                        {selectedDimIds[0].startsWith("ptr_") ? "Label Text" : "Base Symbol"}
+                        {selectedDimIds[0].startsWith("ptr_") ? t("figures.label_text") : t("figures.base_symbol")}
                       </label>
                       <div className="flex gap-1.5">
                         <input
                           type="text"
-                          placeholder={selectedDimIds[0].startsWith("ptr_") ? "Label text" : "e.g. L, W, h, d"}
+                          placeholder={selectedDimIds[0].startsWith("ptr_") ? t("figures.label_placeholder") : t("figures.base_placeholder")}
                           value={editorLabel.base}
                           onChange={(e) => updateEditorLabel({ base: e.target.value })}
                           className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
@@ -1228,7 +1228,7 @@ export function FiguresTab() {
                                 ? "bg-primary text-primary-foreground border-primary"
                                 : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
                             )}
-                            title="Italicize base symbol"
+                            title={t("figures.italicize_base")}
                           >
                             I
                           </button>
@@ -1242,12 +1242,12 @@ export function FiguresTab() {
                         {/* Subscript Input */}
                         <div className="space-y-1">
                           <label className="text-[10px] font-medium text-muted-foreground block">
-                            Subscript
+                            {t("figures.subscript")}
                           </label>
                           <div className="flex gap-1.5">
                             <input
                               type="text"
-                              placeholder="e.g. p, l"
+                              placeholder={t("figures.subscript_placeholder")}
                               value={editorLabel.sub}
                               onChange={(e) => updateEditorLabel({ sub: e.target.value })}
                               className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
@@ -1261,7 +1261,7 @@ export function FiguresTab() {
                                   ? "bg-primary text-primary-foreground border-primary"
                                   : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
                               )}
-                              title="Italicize subscript"
+                              title={t("figures.italicize_subscript")}
                             >
                               I
                             </button>
@@ -1271,12 +1271,12 @@ export function FiguresTab() {
                         {/* Superscript Input */}
                         <div className="space-y-1">
                           <label className="text-[10px] font-medium text-muted-foreground block">
-                            Superscript
+                            {t("figures.superscript")}
                           </label>
                           <div className="flex gap-1.5">
                             <input
                               type="text"
-                              placeholder="e.g. 2, *"
+                              placeholder={t("figures.superscript_placeholder")}
                               value={editorLabel.sup}
                               onChange={(e) => updateEditorLabel({ sup: e.target.value })}
                               className="flex-1 h-8 px-2.5 rounded-md border border-border/80 bg-background text-[11px] focus:outline-none focus:border-primary text-foreground font-serif"
@@ -1290,7 +1290,7 @@ export function FiguresTab() {
                                   ? "bg-primary text-primary-foreground border-primary"
                                   : "border-border/80 bg-background hover:bg-accent/40 text-muted-foreground"
                               )}
-                              title="Italicize superscript"
+                              title={t("figures.italicize_superscript")}
                             >
                               I
                             </button>
@@ -1302,7 +1302,7 @@ export function FiguresTab() {
                     {/* Preview Box */}
                     <div className="space-y-1 pt-1">
                       <span className="text-[10px] font-medium text-muted-foreground block">
-                        Preview
+                        {t("figures.preview")}
                       </span>
                       <div className="h-10 rounded-md bg-muted/30 border border-border/40 flex items-center justify-center select-none overflow-hidden text-foreground">
                         <svg className="w-full h-full" viewBox="0 0 120 30">
@@ -1323,14 +1323,14 @@ export function FiguresTab() {
 
                 {/* Overrides Sliders */}
                 <Slider
-                  label="Line thickness"
+                  label={t("figures.line_thickness")}
                   value={customDimensions[selectedDimIds[0]]?.lineW ?? (selectedDimIds[0].startsWith("ptr_") ? pointerLineW : lineW)}
                   min={0.2} max={5.0} step={0.1} digits={1}
                   onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { lineW: v } })}
                 />
 
                 <Slider
-                  label="Text size, pt"
+                  label={t("figures.text_size")}
                   value={customDimensions[selectedDimIds[0]]?.fontPt ?? fontPt}
                   min={6} max={24} step={0.5} digits={1}
                   onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { fontPt: v } })}
@@ -1339,8 +1339,8 @@ export function FiguresTab() {
                 <Slider
                   label={
                     selectedDimIds[0].startsWith("ptr_")
-                      ? "Target dot radius multiplier"
-                      : "Arrowhead size"
+                      ? t("figures.target_dot_radius_mult")
+                      : t("figures.arrowhead_size")
                   }
                   value={customDimensions[selectedDimIds[0]]?.arrowSize ?? (selectedDimIds[0].startsWith("ptr_") ? pointerDotR : arrowSize)}
                   min={0.2} max={3.0} step={0.05} digits={2}
@@ -1350,7 +1350,7 @@ export function FiguresTab() {
                 {selectedDimIds[0].startsWith("dim_") && (
                   <>
                     <Slider
-                      label="Extension line length (offset)"
+                      label={t("figures.extension_line_length")}
                       value={
                         customDimensions[selectedDimIds[0]]?.gap ??
                         getDefaultDimensionConfigs()[selectedDimIds[0]]?.gap ?? 0
@@ -1361,7 +1361,7 @@ export function FiguresTab() {
 
                     <div className="space-y-1">
                       <label className="text-[10px] font-medium text-muted-foreground block">
-                        Arrowhead Placement
+                        {t("figures.arrowhead_placement")}
                       </label>
                       <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
                         {(["auto", "inside", "outside"] as const).map((mode) => {
@@ -1378,7 +1378,7 @@ export function FiguresTab() {
                                   : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
                               )}
                             >
-                              {mode}
+                              {t(`figures.arrow_${mode}`)}
                             </button>
                           );
                         })}
@@ -1387,7 +1387,7 @@ export function FiguresTab() {
 
                     <div className="space-y-1">
                       <label className="text-[10px] font-medium text-muted-foreground block">
-                        Placement Side
+                        {t("figures.placement_side")}
                       </label>
                       <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
                         {(selectedDimIds[0] === "dim_L" ? (["bottom", "top"] as const) : (["left", "right"] as const)).map((sideOption) => {
@@ -1415,7 +1415,7 @@ export function FiguresTab() {
 
                 {selectedDimIds[0] === "dim_hp" && (
                   <Slider
-                    label="Target Filament Interval"
+                    label={t("figures.target_filament_interval")}
                     value={customDimensions["dim_hp"]?.targetIndex ?? 1}
                     min={1}
                     max={Math.max(1, Math.floor((params.structure_width - params.filament_diameter) / params.filament_spacing))}
@@ -1427,7 +1427,7 @@ export function FiguresTab() {
 
                 {selectedDimIds[0] === "dim_hl" && (
                   <Slider
-                    label="Target Layer Interval"
+                    label={t("figures.target_layer_interval")}
                     value={customDimensions["dim_hl"]?.targetIndex ?? 1}
                     min={1}
                     max={Math.max(1, params.layer_count - 1)}
@@ -1439,7 +1439,7 @@ export function FiguresTab() {
 
                 {selectedDimIds[0] === "dim_d" && (
                   <Slider
-                    label="Diameter layer"
+                    label={t("figures.diameter_layer")}
                     value={customDimensions["dim_d"]?.targetLayer ?? 2}
                     min={1} max={params.layer_count} step={1} digits={0}
                     onChange={(v) => setCustomDimensions({ dim_d: { targetLayer: v } })}
@@ -1449,7 +1449,7 @@ export function FiguresTab() {
                 {selectedDimIds[0].startsWith("ptr_") && (
                   <>
                     <Slider
-                      label="Pointer Offset X"
+                      label={t("figures.pointer_offset_x")}
                       value={
                         customDimensions[selectedDimIds[0]]?.ptrX ??
                         getDefaultDimensionConfigs()[selectedDimIds[0]]?.ptrX ?? 0
@@ -1458,7 +1458,7 @@ export function FiguresTab() {
                       onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { ptrX: v } })}
                     />
                     <Slider
-                      label="Pointer Offset Y"
+                      label={t("figures.pointer_offset_y")}
                       value={
                         customDimensions[selectedDimIds[0]]?.ptrY ??
                         getDefaultDimensionConfigs()[selectedDimIds[0]]?.ptrY ?? 0
@@ -1493,7 +1493,7 @@ export function FiguresTab() {
                       });
                     }}
                   >
-                    Reset to Global
+                    {t("figures.reset_to_global")}
                   </Button>
                   <Button
                     variant="outline"
@@ -1501,7 +1501,7 @@ export function FiguresTab() {
                     className="flex-1 text-[11px] font-semibold"
                     onClick={() => setSelectedDimIds([])}
                   >
-                    Done Editing
+                    {t("figures.done_editing")}
                   </Button>
                 </div>
               </>
@@ -1511,7 +1511,7 @@ export function FiguresTab() {
             {selectedDimIds.length > 1 && (
               <>
                 <Slider
-                  label="Line thickness"
+                  label={t("figures.line_thickness")}
                   value={customDimensions[selectedDimIds[0]]?.lineW ?? lineW}
                   min={0.2} max={5.0} step={0.1} digits={1}
                   onChange={(v) => {
@@ -1524,7 +1524,7 @@ export function FiguresTab() {
                 />
 
                 <Slider
-                  label="Text size, pt"
+                  label={t("figures.text_size")}
                   value={customDimensions[selectedDimIds[0]]?.fontPt ?? fontPt}
                   min={6} max={24} step={0.5} digits={1}
                   onChange={(v) => {
@@ -1537,7 +1537,7 @@ export function FiguresTab() {
                 />
 
                 <Slider
-                  label="Arrowhead size"
+                  label={t("figures.arrowhead_size")}
                   value={customDimensions[selectedDimIds[0]]?.arrowSize ?? arrowSize}
                   min={0.2} max={3.0} step={0.05} digits={2}
                   onChange={(v) => {
@@ -1553,7 +1553,7 @@ export function FiguresTab() {
                   const firstDimIdVal = selectedDimIds.find((id) => id.startsWith("dim_"))!;
                   return (
                     <Slider
-                      label="Extension line length (offset)"
+                      label={t("figures.extension_line_length")}
                       value={
                         customDimensions[firstDimIdVal]?.gap ??
                         getDefaultDimensionConfigs()[firstDimIdVal]?.gap ?? 0
@@ -1592,7 +1592,7 @@ export function FiguresTab() {
                     setCustomDimensions(patch);
                   }}
                 >
-                  Match styling to first selected
+                  {t("figures.match_styling")}
                 </Button>
 
                 <Button
@@ -1615,14 +1615,14 @@ export function FiguresTab() {
                       };
                     });
                     setCustomDimensions(patch);
-                    
+
                     // Sync main defaults
                     setFontPt(fontPtVal);
                     setLineW(lineWVal);
                     setArrowSize(arrowSizeVal);
                   }}
                 >
-                  Apply styling to all dimensions
+                  {t("figures.apply_to_all")}
                 </Button>
 
                 <div className="flex gap-2 pt-1">
@@ -1639,7 +1639,7 @@ export function FiguresTab() {
                       setCustomDimensions(patch);
                     }}
                   >
-                    Reset Selected
+                    {t("figures.reset_selected")}
                   </Button>
                   <Button
                     variant="outline"
@@ -1647,7 +1647,7 @@ export function FiguresTab() {
                     className="flex-1 text-[11px] font-semibold"
                     onClick={() => setSelectedDimIds([])}
                   >
-                    Done Editing
+                    {t("figures.done_editing")}
                   </Button>
                 </div>
               </>
@@ -1657,11 +1657,11 @@ export function FiguresTab() {
       )}
 
       {(type === "layer_by_layer" || type === "assembly") && (
-        <Section title="Hatching & Cuts">
+        <Section title={t("figures.hatching_cuts")}>
           <div className="flex flex-col gap-2.5">
             <div>
               <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
-                Cut Face Color
+                {t("figures.cut_face_color")}
               </label>
               <div className="grid grid-cols-5 gap-1">
                 {(["pink", "material", "gray", "black", "white"] as const).map((c) => {
@@ -1693,7 +1693,7 @@ export function FiguresTab() {
 
             <div>
               <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
-                Stripe Color
+                {t("figures.stripe_color")}
               </label>
               <div className="grid grid-cols-4 gap-1">
                 {(["dark", "black", "white", "none"] as const).map((c) => {
@@ -1725,12 +1725,12 @@ export function FiguresTab() {
             {cutStripeColorMode !== "none" && (
               <>
                 <Slider
-                  label="Hatching line spacing"
+                  label={t("figures.hatching_line_spacing")}
                   value={hatchSpacing} min={6} max={32} step={1} digits={0}
                   onChange={setHatchSpacing}
                 />
                 <Slider
-                  label="Hatching line thickness"
+                  label={t("figures.hatching_line_thickness")}
                   value={hatchThickness} min={1.0} max={6.0} step={0.2} digits={1}
                   onChange={setHatchThickness}
                 />
@@ -1740,7 +1740,7 @@ export function FiguresTab() {
         </Section>
       )}
 
-      <Section title="Axis Triad Layout">
+      <Section title={t("figures.axis_triad_layout")}>
         {type === "combined" && (
           <div className="grid grid-cols-2 gap-1.5 mb-2.5">
             <button
@@ -1753,7 +1753,7 @@ export function FiguresTab() {
                   : "bg-card/40 border-border/60 text-muted-foreground hover:bg-accent/40",
               )}
             >
-              Panel A (Top view)
+              {t("figures.panel_a_top")}
             </button>
             <button
               type="button"
@@ -1765,14 +1765,14 @@ export function FiguresTab() {
                   : "bg-card/40 border-border/60 text-muted-foreground hover:bg-accent/40",
               )}
             >
-              Panel B (Front view)
+              {t("figures.panel_b_front")}
             </button>
           </div>
         )}
 
         <div className="mb-2">
           <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
-            Quick Corner Presets
+            {t("figures.quick_corner_presets")}
           </label>
           <div className="grid grid-cols-4 gap-1">
             {(["BL", "TL", "TR", "BR"] as const).map((p) => {
@@ -1797,22 +1797,22 @@ export function FiguresTab() {
         </div>
 
         <Slider
-          label="Axis thickness"
+          label={t("figures.axis_thickness")}
           value={axisW} min={0.5} max={3.5} step={0.1} digits={1}
           onChange={setAxisW}
         />
         <Slider
-          label="Axis arrowhead size"
+          label={t("figures.axis_arrowhead_size")}
           value={axisArrowSize} min={0.5} max={2.5} step={0.1} digits={1}
           onChange={setAxisArrowSize}
         />
         <Slider
-          label="Axis text size, pt"
+          label={t("figures.axis_text_size")}
           value={currentAxisConfig.fontPt} min={6} max={16} step={0.5} digits={1}
           onChange={(v) => updateAxisConfig({ fontPt: v })}
         />
         <Slider
-          label="Axis X position"
+          label={t("figures.axis_x_position")}
           value={currentAxisConfig.offsetX}
           min={20}
           max={
@@ -1827,22 +1827,22 @@ export function FiguresTab() {
           onChange={(v) => updateAxisConfig({ offsetX: v })}
         />
         <Slider
-          label="Axis Y position"
+          label={t("figures.axis_y_position")}
           value={currentAxisConfig.offsetY} min={20} max={490} step={1} digits={0}
           onChange={(v) => updateAxisConfig({ offsetY: v })}
         />
       </Section>
 
-      <Section title="Titles & Labels">
+      <Section title={t("figures.titles_labels")}>
         <div className="flex flex-col gap-2">
           <div>
             <label className="text-[11px] font-medium text-muted-foreground mb-1 block">
-              Custom Figure Title
+              {t("figures.custom_figure_title")}
             </label>
             <input
               type="text"
               value={customTitle}
-              placeholder={type === "combined" || type === "layer_by_layer" || type === "assembly" ? "No title" : "Default title"}
+              placeholder={type === "combined" || type === "layer_by_layer" || type === "assembly" ? t("figures.title_placeholder_combined") : t("figures.title_placeholder_single")}
               onChange={(e) => setCustomTitle(e.target.value)}
               className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[12px] focus:outline-none focus:border-primary placeholder:text-muted-foreground/50 text-foreground"
             />
@@ -1850,7 +1850,7 @@ export function FiguresTab() {
 
           {(customTitle || (type !== "combined" && type !== "layer_by_layer" && type !== "assembly")) && (
             <Slider
-              label="Title text size, pt"
+              label={t("figures.title_text_size")}
               value={titlePt} min={8} max={20} step={0.5} digits={1}
               onChange={setTitlePt}
             />
@@ -1859,17 +1859,17 @@ export function FiguresTab() {
           {(type === "combined" || type === "layer_by_layer" || type === "assembly") && (
             <>
               <Slider
-                label="Panel label (a, b, c) size, pt"
+                label={t("figures.panel_label_size")}
                 value={labelPt} min={10} max={22} step={0.5} digits={1}
                 onChange={setLabelPt}
               />
               <Slider
-                label="Panel labels X position"
+                label={t("figures.panel_labels_x")}
                 value={labelOffsetX} min={5} max={100} step={1} digits={0}
                 onChange={setLabelOffsetX}
               />
               <Slider
-                label="Panel labels Y position"
+                label={t("figures.panel_labels_y")}
                 value={labelOffsetY} min={10} max={120} step={1} digits={0}
                 onChange={setLabelOffsetY}
               />
@@ -1878,7 +1878,7 @@ export function FiguresTab() {
         </div>
       </Section>
 
-      <Section title="Export">
+      <Section title={t("figures.export")}>
         <button
           type="button"
           onClick={dlSvg}
@@ -1889,7 +1889,7 @@ export function FiguresTab() {
           )}
         >
           <Download className="w-3.5 h-3.5" />
-          Download SVG (editable vector)
+          {t("figures.download_svg")}
         </button>
         <button
           type="button"
@@ -1901,10 +1901,10 @@ export function FiguresTab() {
           )}
         >
           <FileImage className="w-3.5 h-3.5" />
-          Download PNG (transparent)
+          {t("figures.download_png")}
         </button>
         <p className="text-[11px] text-muted-foreground mt-1">
-          SVG keeps model, dimensions, labels and axes editable. PNG bakes the final composed figure.
+          {t("figures.export_hint")}
         </p>
         {status && (
           <p className={cn(

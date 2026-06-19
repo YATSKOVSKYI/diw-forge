@@ -10,7 +10,6 @@
   "tabs.simulate": "DIW",
   "tabs.fem": "FEM",
   "tabs.settings": "设置",
-
   "tabs_sub.file": "打开并检查 G-code",
   "tabs_sub.project": "结构 · 参数 · 复制表格",
   "tabs_sub.figures": "标注视图 · 矢量 SVG 导出",
@@ -22,7 +21,6 @@
   "tabs_sub.substrate": "玻璃打印平台",
   "tabs_sub.simulate": "DIW 打印仿真",
   "tabs_sub.fem": "用于仿真的 B-Rep 端盖扫掠",
-
   "tabs_tip.file": "打开文件 · 统计",
   "tabs_tip.project": "所有结构 · 参数表 · 复制",
   "tabs_tip.material": "材质编辑器 · 预设",
@@ -34,7 +32,6 @@
   "tabs_tip.simulate": "DIW 打印仿真",
   "tabs_tip.fem": "FEM 仿真准备",
   "tabs_tip.settings": "全局设置",
-
   "topbar.brand": "DIW Forge",
   "topbar.fit": "适配",
   "topbar.fit_tip": "适配视图到模型",
@@ -42,7 +39,6 @@
   "topbar.view_top": "俯视",
   "topbar.view_front": "前视",
   "topbar.view_right": "右视",
-
   "statusbar.no_file": "未加载文件 - 请打开 G-code 或生成支架",
   "statusbar.layers": "{{count}} 层",
   "statusbar.segments": "{{count}} 段",
@@ -53,24 +49,20 @@
   "statusbar.amd_gpu": "AMD GPU",
   "statusbar.intel_gpu": "Intel GPU",
   "statusbar.webgl_gpu": "WebGL GPU",
-
   "error.title": "出现错误",
   "error.description": "界面遇到意外错误。您的项目数据是安全的 — 请尝试恢复，或重新加载窗口。",
   "error.recover": "尝试恢复",
   "error.reload": "重新加载窗口",
-
   "progress.title": "FEM 仿真",
   "progress.starting": "正在启动…",
   "progress.paused_note": "视口已暂停以节省资源；对于精细网格，这可能需要一些时间。",
   "progress.stop": "停止",
-
   "simbar.pause": "暂停",
   "simbar.play": "播放",
   "simbar.reset_tip": "重置到起点",
   "simbar.speed": "速度",
   "simbar.current_mm": "{{value}} mm",
   "simbar.total_mm": "共 {{value}} mm",
-
   "structure.project": "项目",
   "structure.unsaved": "未保存",
   "structure.saved": "已保存",
@@ -86,7 +78,6 @@
   "structure.cancel": "取消",
   "structure.not_generated": "未生成",
   "structure.click_to_view": "{{name}} — 点击查看",
-
   "file.project_file": "项目文件",
   "file.current": "当前",
   "file.unsaved": "未保存",
@@ -130,7 +121,6 @@
   "file.zoom": "缩放",
   "file.zoom_hint": "滚轮",
   "file.loaded": "已加载：",
-
   "material.ceramics": "陶瓷",
   "material.general": "通用",
   "material.my_presets": "我的预设",
@@ -188,7 +178,6 @@
   "material.texture_tip_scratches": "细密平行划痕线",
   "material.texture_tip_brushed": "平行脊纹 — 车削痕迹",
   "material.texture_tip_fabric": "编织纺织品压痕",
-
   "settings.language": "语言",
   "settings.theme": "主题",
   "settings.light": "浅色",
@@ -246,7 +235,6 @@
   "settings.render_scale": "渲染缩放",
   "settings.fast": "快速",
   "settings.quality": "质量",
-
   "layers.layer_range": "图层范围",
   "layers.from": "从",
   "layers.to": "到",
@@ -256,7 +244,6 @@
   "layers.all": "全部",
   "layers.none": "无",
   "layers.invert": "反选",
-
   "export.mesh_export": "网格导出",
   "export.mesh_hint": "从当前视口生成三角化网格 — 使用管径和图层过滤器。",
   "export.cad_brep_step": "CAD B-Rep · STEP",
@@ -275,7 +262,6 @@
   "export.writing_gcode": "正在写入 G-code…",
   "export.export_gcode": "导出 G-code",
   "export.gcode_hint": "将当前路径重新导出为可打印的 G-code。挤出量为近似值（0.4 mm 喷嘴 · 1.75 mm 丝材）。",
-
   "scaffold.topology": "拓扑结构",
   "scaffold.orthogonal_grid": "正交网格",
   "scaffold.diamond_grid": "菱形网格",
@@ -360,7 +346,8 @@
   "scaffold.reset": "重置",
   "scaffold.export_gcode": "导出 G-code",
   "scaffold.export_gcode_tip": "生成 G-code 并保存到文件",
-
+  "scaffold.vol_label": "体积: {{value}} cm³",
+  "scaffold.err_label": "误差: {{value}} cm³",
   "simulate.title": "DIW",
   "simulate.start": "开始仿真",
   "simulate.start_hint": "逐段回放打印路径，带动画喷嘴。使用视口底部的播放栏。",
@@ -388,7 +375,6 @@
   "simulate.ctrl_reset": "↺ 重置",
   "simulate.ctrl_reset_desc": "返回起点",
   "simulate.color_legend": "颜色图例",
-
   "substrate.print_plate": "打印平台",
   "substrate.glass_print_plate": "玻璃打印平台",
   "substrate.glass_print_plate_hint": "支架放置其上的透明平板",
@@ -440,7 +426,6 @@
   "substrate.direction": "方向",
   "substrate.concave": "凹面",
   "substrate.convex": "凸面",
-
   "fem.simulation_preparation": "仿真准备",
   "fem.trim_terminals": "修剪端子",
   "fem.trim_terminals_hint": "在端子边界处修剪丝材",
@@ -538,7 +523,6 @@
   "fem.about_1": "此面板为电磁或热有限元方法（FEM）分析准备 CAD B-Rep。",
   "fem.about_2": "修剪外部牺牲段以确保支架两端具有完美的平面接触面。",
   "fem.about_3": "银接触板作为仿真电压和电流测量的电边界条件。",
-
   "fem_sim.dc_conduction": "直流传导仿真",
   "fem_sim.simulation_domain": "仿真域",
   "fem_sim.gcode_scaffold": "G-code 支架",
@@ -697,7 +681,6 @@
   "fem_sim.show_j_vectors": "在切片上显示 J 矢量",
   "fem_sim.j_range_label": "|J| 范围 (A/mm²)",
   "fem_sim.fixed_colour": "固定颜色",
-
   "figures.figure_type": "图表类型",
   "figures.type_top": "俯视 - L, W, h_p",
   "figures.type_front": "前视 - H, h_l, d",
@@ -803,7 +786,6 @@
   "figures.default_pointer_border": "牺牲边界",
   "figures.default_pointer_trimmed": "修剪后支架",
   "figures.default_pointer_electrode": "银电极",
-
   "project.overview": "概览",
   "project.structures": "结构",
   "project.stat_structures": "结构",
@@ -814,7 +796,6 @@
   "project.copied_excel": "已复制（适用于 Excel）",
   "project.copy_markdown": "复制全部（Markdown）",
   "project.copied_markdown": "已复制为 Markdown",
-
   "model.no_model": "加载 G-code 文件或生成支架以使用变换控件。",
   "model.transform": "变换",
   "model.reset": "重置",
@@ -830,8 +811,8 @@
   "model.xy_keep": "保持",
   "model.xy_corner_tip": "将包围盒最小角移至 (0, 0)",
   "model.xy_center_tip": "将包围盒居中到 (0, 0)",
+  "model.drop_z": "下降 Z",
   "model.xy_keep_tip": "不在 XY 方向平移",
-
   "dialog.save_changes_title": "保存更改",
   "dialog.save_changes_message": "您有未保存的更改。关闭前是否要保存？",
   "dialog.save_button": "保存",
@@ -839,7 +820,6 @@
   "dialog.cancel_button": "取消",
   "dialog.save_error_title": "保存错误",
   "dialog.save_error_message": "保存项目失败：{{error}}",
-
   "sections.perimeter": "外壁",
   "sections.inner_perimeter": "内壁",
   "sections.infill": "填充",
@@ -851,7 +831,6 @@
   "sections.raft": "底筏",
   "sections.travel": "空走",
   "sections.unknown": "其他",
-
   "dimensions.L": "L（长度）",
   "dimensions.W": "W（宽度）",
   "dimensions.hp": "h_p（孔距）",
@@ -862,7 +841,6 @@
   "dimensions.ptr_border": "牺牲边界",
   "dimensions.ptr_trimmed": "修剪后支架",
   "dimensions.ptr_electrode": "银电极",
-
   "common.mm": "mm",
   "common.g": "g",
   "common.cm2": "cm²",
@@ -882,9 +860,7 @@
   "common.mm2": "mm²",
   "common.building_brep": "正在构建 B-Rep 预览…",
   "common.building_mesh": "正在构建网格…",
-
   "figures.empty_hint": "生成或打开模型，然后在面板中选择图表类型。",
-
   "project.structures_count": "{{count}} 个结构",
   "project.params_and_geometry": "参数与推导几何",
   "project.copy_table": "复制表格",
@@ -895,5 +871,13 @@
   "project.copy_structure": "复制此结构",
   "project.symbols_note": "符号遵循源图 — L、W、H 总体尺寸；d 丝材直径；hₚ 面内间距；hₗ 层高。体积、表面积和质量由打印中心线路径推导。",
   "project.copied": "已复制",
-  "project.no_structures": "暂无结构 — 请在上方栏中添加。"
+  "project.no_structures": "暂无结构 — 请在上方栏中添加。",
+  "fem.trimming_diagnostics": "修剪诊断",
+  "figures.hatch_spacing": "剖面线间距",
+  "figures.hatch_thickness": "剖面线粗细",
+  "figures.axis_arrowhead": "轴箭头大小",
+  "figures.axis_x_pos": "轴 X 位置",
+  "figures.axis_y_pos": "轴 Y 位置",
+  "figures.panel_label_x": "面板标签 X 位置",
+  "figures.panel_label_y": "面板标签 Y 位置"
 }

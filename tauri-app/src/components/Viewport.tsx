@@ -787,7 +787,7 @@ export function Viewport() {
                 className="p-1.5 rounded-lg hover:bg-accent/40 text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1.5 text-[11px] font-medium"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset</span>
+                <span>{t("model.reset")}</span>
               </button>
 
 
@@ -802,7 +802,7 @@ export function Viewport() {
                   onChange={(e) => setTr({ place_on_bed: e.target.checked })}
                   className="rounded border-border/80 text-primary focus:ring-primary/20 bg-background/40 w-3.5 h-3.5"
                 />
-                <span>Drop Z</span>
+                <span>{t("model.drop_z")}</span>
               </label>
 
               <div className="w-[1px] h-5 bg-border/60" />
