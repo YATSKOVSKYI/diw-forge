@@ -899,19 +899,23 @@ export function FemTab() {
                       <div className="rounded-md bg-sky-500/5 border border-sky-500/15 p-2 text-[10px] text-sky-200/90 leading-relaxed space-y-1.5">
                         <span className="font-semibold text-sky-300 block">{t("fem.correct_behavior")}</span>
                         <p>
-                          These are <span className="font-semibold">{diagnostics.longitudinal_disappeared[0]?.segment_axis}-direction</span> terminal-row filaments parallel to the <span className="font-semibold">{diagnostics.longitudinal_disappeared[0]?.trim_plane_axis}-trim plane</span>.
-                          Their centrelines are exactly one radius outside the slab boundary (dist ≈ −radius = −{diagnostics.longitudinal_disappeared[0]?.filament_radius.toFixed(3)} mm), making them tangent to the plane from outside.
+                          {t("fem.longitudinal_desc", {
+                            axis: diagnostics.longitudinal_disappeared[0]?.segment_axis,
+                            planeAxis: diagnostics.longitudinal_disappeared[0]?.trim_plane_axis,
+                            radius: diagnostics.longitudinal_disappeared[0]?.filament_radius.toFixed(3),
+                          })}
                         </p>
                         <p className="text-sky-100/70">
-                          <span className="font-semibold text-sky-300">Why they can't produce a flat cap:</span>{" "}
-                          A cylinder whose axis is PARALLEL to the cut plane only touches that plane at a single tangent line (zero area). Only cylinders that CROSS the plane perpendicularly (the Y-direction legs) produce a circular cross-section and therefore a valid PLANE cap face.
+                          <span className="font-semibold text-sky-300">{t("fem.why_no_flat_cap_label")}</span>{" "}
+                          {t("fem.why_no_flat_cap")}
                         </p>
                         <p className="text-sky-100/70">
-                          <span className="font-semibold text-sky-300">Clip decision (for each segment):</span>{" "}
-                          centerline at {(diagnostics.longitudinal_disappeared[0]?.lo_minus_margin + diagnostics.longitudinal_disappeared[0]?.gap_from_threshold).toFixed(3)} mm
-                          &lt; threshold {diagnostics.longitudinal_disappeared[0]?.lo_minus_margin.toFixed(3)} mm
-                          (= plane − 99%·r) → REMOVED.
-                          Gap from threshold: {diagnostics.longitudinal_disappeared[0]?.gap_from_threshold.toFixed(4)} mm.
+                          <span className="font-semibold text-sky-300">{t("fem.clip_decision_label")}</span>{" "}
+                          {t("fem.clip_decision", {
+                            centerline: (diagnostics.longitudinal_disappeared[0]?.lo_minus_margin + diagnostics.longitudinal_disappeared[0]?.gap_from_threshold).toFixed(3),
+                            threshold: diagnostics.longitudinal_disappeared[0]?.lo_minus_margin.toFixed(3),
+                            gap: diagnostics.longitudinal_disappeared[0]?.gap_from_threshold.toFixed(4),
+                          })}
                         </p>
                         {(diagnostics.longitudinal_disappeared[0]?.offset_to_keep ?? 0) > 0 && (
                           <p className="text-amber-300/80">
@@ -1025,7 +1029,7 @@ export function FemTab() {
               <div className="flex items-center gap-1.5 text-emerald-400 text-[10px] font-semibold bg-emerald-500/5 p-2 rounded-lg border border-emerald-500/10">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  Trimming OK — {diagnostics.clip_stats.flat_caps_start + diagnostics.clip_stats.flat_caps_end} flat cap{(diagnostics.clip_stats.flat_caps_start + diagnostics.clip_stats.flat_caps_end) !== 1 ? "s" : ""} generated.
+                  {t("fem.trimming_ok", { count: diagnostics.clip_stats.flat_caps_start + diagnostics.clip_stats.flat_caps_end, plural: (diagnostics.clip_stats.flat_caps_start + diagnostics.clip_stats.flat_caps_end) !== 1 ? "s" : "" })}
                 </span>
               </div>
             )}
@@ -1038,19 +1042,19 @@ export function FemTab() {
           <div className="flex gap-2">
             <ShieldCheck className="w-4 h-4 text-primary shrink-0 mt-0.5" />
             <p>
-              This panel prepares the CAD B-Rep for electromagnetic or thermal Finite Element Method (FEM) analysis.
+              {t("fem.about_1")}
             </p>
           </div>
           <div className="flex gap-2">
             <Info className="w-4 h-4 text-muted-foreground/60 shrink-0 mt-0.5" />
             <p>
-              Sacrificial outer segments are trimmed to guarantee perfect flat contact surfaces at both ends of the scaffold.
+              {t("fem.about_2")}
             </p>
           </div>
           <div className="flex gap-2">
             <Info className="w-4 h-4 text-muted-foreground/60 shrink-0 mt-0.5" />
             <p>
-              Silver contact plates act as electrical boundary conditions for simulation voltage and current measurements.
+              {t("fem.about_3")}
             </p>
           </div>
         </div>

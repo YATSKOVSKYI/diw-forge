@@ -189,36 +189,16 @@ function serializeScientificLabel(config: ParsedLabel): string {
   return result;
 }
 
-function getDimensionsForType(type: FigType): { id: string; label: string }[] {
+function getDimensionIdsForType(type: FigType): string[] {
   switch (type) {
     case "top":
-      return [
-        { id: "dim_L", label: "L (Length)" },
-        { id: "dim_W", label: "W (Width)" },
-        { id: "dim_hp", label: "h_p (Pore spacing)" },
-      ];
+      return ["dim_L", "dim_W", "dim_hp"];
     case "front":
-      return [
-        { id: "dim_H", label: "H (Height)" },
-        { id: "dim_hl", label: "h_l (Layer height)" },
-        { id: "dim_d", label: "d (Diameter)" },
-      ];
+      return ["dim_H", "dim_hl", "dim_d"];
     case "combined":
-      return [
-        { id: "dim_L", label: "L (Length)" },
-        { id: "dim_W", label: "W (Width)" },
-        { id: "dim_hp", label: "h_p (Pore spacing)" },
-        { id: "dim_H", label: "H (Height)" },
-        { id: "dim_hl", label: "h_l (Layer height)" },
-        { id: "dim_d", label: "d (Diameter)" },
-      ];
+      return ["dim_L", "dim_W", "dim_hp", "dim_H", "dim_hl", "dim_d"];
     case "assembly":
-      return [
-        { id: "ptr_core", label: "Core" },
-        { id: "ptr_border", label: "Border" },
-        { id: "ptr_trimmed", label: "Trimmed" },
-        { id: "ptr_electrode", label: "Electrode" },
-      ];
+      return ["ptr_core", "ptr_border", "ptr_trimmed", "ptr_electrode"];
     default:
       return [];
   }
@@ -1035,7 +1015,7 @@ export function FiguresTab() {
         </p>
       </Section>
 
-      {getDimensionsForType(type).length > 0 && (
+      {getDimensionIdsForType(type).length > 0 && (
         <Section title={t("figures.dimensions_annotations")}>
           {/* Horizontal Tab Bar */}
           <div className="flex flex-wrap gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10 mb-3.5">
@@ -1051,13 +1031,14 @@ export function FiguresTab() {
             >
               {t("figures.all")}
             </button>
-            {getDimensionsForType(type).map((d) => {
-              const active = selectedDimIds.length === 1 && selectedDimIds[0] === d.id;
+            {getDimensionIdsForType(type).map((dimId) => {
+              const active = selectedDimIds.length === 1 && selectedDimIds[0] === dimId;
+              const label = t(`figures.${dimId}`);
               return (
                 <button
-                  key={d.id}
+                  key={dimId}
                   type="button"
-                  onClick={() => setSelectedDimIds([d.id])}
+                  onClick={() => setSelectedDimIds([dimId])}
                   className={cn(
                     "py-1 px-2.5 text-[11px] font-semibold rounded-md transition-all text-center focus:outline-none flex-1 whitespace-nowrap",
                     active
@@ -1065,7 +1046,7 @@ export function FiguresTab() {
                       : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
                   )}
                 >
-                  {d.label.split(" ")[0]}
+                  {label.split(" ")[0]}
                 </button>
               );
             })}
