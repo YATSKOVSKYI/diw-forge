@@ -110,7 +110,7 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
               )}
               {info.cut_x_max !== null && (
                 <div className="flex justify-between font-mono text-foreground/80">
-                  <span className="text-muted-foreground">Right</span>
+                  <span className="text-muted-foreground">{t("fem.right")}</span>
                   <span className="text-violet-300">x = {fmt(info.cut_x_max)}</span>
                 </div>
               )}
@@ -119,9 +119,9 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
 
           {/* Offset derivation */}
           <div className="rounded-md border border-border/30 bg-muted/5 p-2 space-y-1">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-1">Offset derivation</div>
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-1">{t("fem.offset_derivation")}</div>
             <div className="flex justify-between font-mono text-muted-foreground">
-              <span>Requested</span>
+              <span>{t("fem.requested")}</span>
               <span>{fmt(info.requested_offset)} mm</span>
             </div>
             {info.arc_radius > 0 && (
@@ -129,24 +129,24 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
                 "flex justify-between font-mono",
                 arcRaised ? "text-amber-400" : "text-muted-foreground"
               )}>
-                <span>Arc radius guard</span>
+                <span>{t("fem.arc_radius_guard")}</span>
                 <span>{fmt(info.arc_radius)} mm{arcRaised ? " ↑" : ""}</span>
               </div>
             )}
             <div className="flex justify-between font-mono text-foreground/90">
-              <span>Effective Y / X</span>
+              <span>{t("fem.effective_y_x")}</span>
               <span>{fmt(info.effective_offset_y)} / {fmt(info.effective_offset_x)} mm</span>
             </div>
             {arcRaised && (
               <p className="text-[9px] text-amber-400/80 leading-normal mt-0.5">
-                Offset was raised to arc_radius ({fmt(info.arc_radius)} mm) to keep the cut on the straight leg — arc was not clipped.
+                {t("fem.offset_raised_hint", { value: fmt(info.arc_radius) })}
               </p>
             )}
           </div>
 
           {info.planes_active === 0 && (
             <p className="text-[10px] text-destructive/80 leading-normal">
-              No clip planes generated — check that trim is enabled and a trim side is selected.
+              {t("fem.no_clip_planes")}
             </p>
           )}
         </div>
@@ -156,6 +156,7 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
 }
 
 function ClipStatsPanel({ stats }: { stats: ClipStats }) {
+  const { t } = useTranslation();
   const totalCaps = stats.flat_caps_start + stats.flat_caps_end;
   const nothingClipped = stats.paths_clipped === 0 && stats.paths_dropped === 0;
 
@@ -163,7 +164,7 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
     <div className="space-y-1.5">
       <div className="flex items-center gap-2 px-0.5">
         <BarChart3 className="w-4 h-4 shrink-0 text-emerald-400" />
-        <span className="text-[11px] font-medium text-foreground">Clip Statistics</span>
+        <span className="text-[11px] font-medium text-foreground">{t("fem.clip_statistics")}</span>
       </div>
 
       {/* Pill grid */}
@@ -172,7 +173,7 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
           "py-1.5 px-0.5 rounded-md",
           stats.paths_clipped > 0 ? "bg-emerald-500/10 text-emerald-400" : "bg-muted/20 text-muted-foreground"
         )}>
-          <div className="uppercase tracking-wide text-[8px] mb-0.5">Clipped</div>
+          <div className="uppercase tracking-wide text-[8px] mb-0.5">{t("fem.clipped")}</div>
           <div className="text-[13px]">{stats.paths_clipped}</div>
         </div>
         <div className={cn(
@@ -181,21 +182,21 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
             ? "bg-amber-500/10 text-amber-400"
             : "bg-muted/20 text-muted-foreground"
         )}>
-          <div className="uppercase tracking-wide text-[8px] mb-0.5">Intact</div>
+          <div className="uppercase tracking-wide text-[8px] mb-0.5">{t("fem.intact")}</div>
           <div className="text-[13px]">{stats.paths_unchanged}</div>
         </div>
         <div className={cn(
           "py-1.5 px-0.5 rounded-md",
           stats.paths_dropped > 0 ? "bg-orange-500/10 text-orange-400" : "bg-muted/20 text-muted-foreground"
         )}>
-          <div className="uppercase tracking-wide text-[8px] mb-0.5">Dropped</div>
+          <div className="uppercase tracking-wide text-[8px] mb-0.5">{t("fem.dropped")}</div>
           <div className="text-[13px]">{stats.paths_dropped}</div>
         </div>
         <div className={cn(
           "py-1.5 px-0.5 rounded-md",
           totalCaps > 0 ? "bg-sky-500/10 text-sky-400" : "bg-muted/20 text-muted-foreground"
         )}>
-          <div className="uppercase tracking-wide text-[8px] mb-0.5">Flat caps</div>
+          <div className="uppercase tracking-wide text-[8px] mb-0.5">{t("fem.flat_caps")}</div>
           <div className="text-[13px]">{totalCaps}</div>
         </div>
       </div>
@@ -204,19 +205,19 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
       {totalCaps > 0 && (
         <div className="space-y-1.5">
           <div className="text-[9px] text-muted-foreground font-mono flex gap-3 pl-1">
-            <span>start caps: {stats.flat_caps_start}</span>
-            <span>end caps: {stats.flat_caps_end}</span>
-            <span>sub-polys: {stats.sub_polys_total}</span>
+            <span>{t("fem.start_caps")} {stats.flat_caps_start}</span>
+            <span>{t("fem.end_caps")} {stats.flat_caps_end}</span>
+            <span>{t("fem.sub_polys")} {stats.sub_polys_total}</span>
           </div>
           {/* Explain why the 3D preview looks rounded even when trim is working */}
           <div className="flex items-start gap-2 rounded-lg border border-sky-500/20 bg-sky-500/5 p-2">
             <Info className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <p className="text-[10px] font-semibold text-sky-400">
-                {totalCaps} flat PLANE cap{totalCaps !== 1 ? "s" : ""} confirmed — kernel is working
+                {t("fem.flat_caps_confirmed", { count: totalCaps, plural: totalCaps !== 1 ? "s" : "" })}
               </p>
               <p className="text-[9px] text-muted-foreground leading-normal">
-                Flat planar торцы (PLANE faces) exist <span className="font-semibold text-foreground/70">only in the STEP export</span>. The 3D viewport preview always shows rounded hemisphere ends for both tube-mesh and B-Rep capsule modes — this is a preview limitation, not a trim failure. Export to STEP to get the true flat-faced geometry.
+                {t("fem.flat_caps_step_only")}
               </p>
             </div>
           </div>
@@ -228,9 +229,9 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
         <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 p-2">
           <XCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
-            <p className="text-[10px] font-semibold text-amber-400">No paths were clipped</p>
+            <p className="text-[10px] font-semibold text-amber-400">{t("fem.no_paths_clipped")}</p>
             <p className="text-[9px] text-muted-foreground leading-normal">
-              All {stats.paths_total} toolpaths are entirely within the trim slab — the cut planes don't intersect any geometry. Check the plane positions above and try a smaller offset.
+              {t("fem.no_paths_clipped_hint", { count: stats.paths_total })}
             </p>
           </div>
         </div>
@@ -241,9 +242,9 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
         <div className="flex items-start gap-2 rounded-lg border border-orange-500/20 bg-orange-500/5 p-2">
           <AlertTriangle className="w-3.5 h-3.5 text-orange-400 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
-            <p className="text-[10px] font-semibold text-orange-400">Offset too large — all paths dropped</p>
+            <p className="text-[10px] font-semibold text-orange-400">{t("fem.offset_too_large")}</p>
             <p className="text-[9px] text-muted-foreground leading-normal">
-              The slab between the two planes is empty. Reduce the trim offset.
+              {t("fem.offset_too_large_hint")}
             </p>
           </div>
         </div>
@@ -253,6 +254,7 @@ function ClipStatsPanel({ stats }: { stats: ClipStats }) {
 }
 
 function ToolpathTable({ details }: { details: ToolpathClipDetail[] }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   if (details.length === 0) return null;
 
@@ -265,7 +267,7 @@ function ToolpathTable({ details }: { details: ToolpathClipDetail[] }) {
       >
         <div className="flex items-center gap-2">
           <BarChart3 className="w-4 h-4 shrink-0 text-violet-400" />
-          <span className="text-[11px] font-medium text-foreground">Per-layer clip detail</span>
+          <span className="text-[11px] font-medium text-foreground">{t("fem.per_layer_detail")}</span>
           <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-violet-500/10 text-violet-400">
             {details.length} layers
           </span>
@@ -278,13 +280,13 @@ function ToolpathTable({ details }: { details: ToolpathClipDetail[] }) {
           <table className="w-full text-[9px] font-mono">
             <thead>
               <tr className="border-b border-border/30 bg-muted/20 text-muted-foreground/60 text-[8px] uppercase tracking-wider">
-                <th className="px-2 py-1 text-left">Layer</th>
-                <th className="px-2 py-1 text-left">Axis</th>
-                <th className="px-2 py-1 text-right">Sub-polys</th>
-                <th className="px-2 py-1 text-right">Caps↓</th>
-                <th className="px-2 py-1 text-right">Caps↑</th>
-                <th className="px-2 py-1 text-right">Parallel removed</th>
-                <th className="px-2 py-1 text-right">Removed mm</th>
+                <th className="px-2 py-1 text-left">{t("fem.layer_column")}</th>
+                <th className="px-2 py-1 text-left">{t("fem.axis_column")}</th>
+                <th className="px-2 py-1 text-right">{t("fem.sub_polys_column")}</th>
+                <th className="px-2 py-1 text-right">{t("fem.caps_lo_column")}</th>
+                <th className="px-2 py-1 text-right">{t("fem.caps_hi_column")}</th>
+                <th className="px-2 py-1 text-right">{t("fem.parallel_removed_column")}</th>
+                <th className="px-2 py-1 text-right">{t("fem.removed_mm_column")}</th>
               </tr>
             </thead>
             <tbody>
@@ -347,6 +349,7 @@ function ToolpathTable({ details }: { details: ToolpathClipDetail[] }) {
 // ── Main component ────────────────────────────────────────────────────────────
 
 export function FemTab() {
+  const { t } = useTranslation();
   const scaffold    = useApp((s) => s.scaffold);
   const setScaffold = useApp((s) => s.setScaffold);
 
@@ -538,10 +541,10 @@ export function FemTab() {
 
       {femMode === "scaffold" && (
         <>
-          <Section title="Simulation preparation">
+          <Section title={t("fem.simulation_preparation")}>
         <Switch
-          label="Trim terminals"
-          hint="Trim filaments at terminal boundaries"
+          label={t("fem.trim_terminals")}
+          hint={t("fem.trim_terminals_hint")}
           checked={scaffold.trim_enabled}
           onChange={(v) =>
             setScaffold({
@@ -554,13 +557,13 @@ export function FemTab() {
         {trimControlsAvailable && scaffold.trim_enabled && (
           <>
             <Slider
-              label="Trimming offset" unit="mm"
+              label={t("fem.trimming_offset")} unit={t("common.mm")}
               value={scaffold.trim_offset}
               min={0.0} max={5.0} step={stepVal} digits={Math.max(2, precision)}
               onChange={(v) => setScaffold({ trim_offset: v })}
             />
             <div className="space-y-1.5 pt-1">
-              <span className="text-[11px] text-muted-foreground leading-none">Trim filaments</span>
+              <span className="text-[11px] text-muted-foreground leading-none">{t("fem.trim_filaments_label")}</span>
               <div className="flex gap-2">
                 <Button
                   variant="primary"
@@ -578,7 +581,7 @@ export function FemTab() {
                     });
                   }}
                 >
-                  Trim filaments
+                  {t("fem.trim_filaments")}
                 </Button>
                 {scaffold.trim_applied && (
                   <Button
@@ -591,24 +594,24 @@ export function FemTab() {
                       });
                     }}
                   >
-                    Reset
+                    {t("fem.trim_reset")}
                   </Button>
                 )}
               </div>
               <p className="text-[9px] text-muted-foreground leading-normal mt-0.5">
-                Apply plane clipping to the printed filaments at the current offset.
+                {t("fem.trim_apply_hint")}
               </p>
             </div>
             <div className="space-y-2.5 pt-0.5">
-              <span className="text-[11px] text-muted-foreground leading-none">Trimming side</span>
+              <span className="text-[11px] text-muted-foreground leading-none">{t("fem.trimming_side")}</span>
               
               <div className="space-y-1">
                 <div className="flex justify-between items-center text-[9px] font-semibold tracking-wider text-muted-foreground/60 uppercase">
-                  <span>X-Axis (Left / Right)</span>
+                  <span>{t("fem.x_axis_label")}</span>
                 </div>
                 <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
                   {(["both_x", "front", "back"] as TrimSide[]).map((side) => {
-                    const label = side === "both_x" ? "Both X" : side === "front" ? "Left only" : "Right only";
+                    const label = side === "both_x" ? t("fem.both_x") : side === "front" ? t("fem.left_only") : t("fem.right_only");
                     const active = scaffold.trim_side === side;
                     return (
                       <button
@@ -631,11 +634,11 @@ export function FemTab() {
 
               <div className="space-y-1">
                 <div className="flex justify-between items-center text-[9px] font-semibold tracking-wider text-muted-foreground/60 uppercase">
-                  <span>Y-Axis (Front / Back)</span>
+                  <span>{t("fem.y_axis_label")}</span>
                 </div>
                 <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
                   {(["both", "left", "right"] as TrimSide[]).map((side) => {
-                    const label = side === "both" ? "Both Y" : side === "left" ? "Front only" : "Back only";
+                    const label = side === "both" ? t("fem.both_y") : side === "left" ? t("fem.front_only") : t("fem.back_only");
                     const active = scaffold.trim_side === side;
                     return (
                       <button
@@ -658,11 +661,11 @@ export function FemTab() {
 
               <div className="space-y-1">
                 <div className="flex justify-between items-center text-[9px] font-semibold tracking-wider text-muted-foreground/60 uppercase">
-                  <span>Multi-Axis</span>
+                  <span>{t("fem.multi_axis")}</span>
                 </div>
                 <div className="grid grid-cols-1 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
                   {(["all"] as TrimSide[]).map((side) => {
-                    const label = "All 4 sides";
+                    const label = t("fem.all_4_sides");
                     const active = scaffold.trim_side === side;
                     return (
                       <button
@@ -686,14 +689,14 @@ export function FemTab() {
           </>
         )}
         <Switch
-          label="Add silver electrodes"
-          hint="Attach silver plate contact boundaries"
+          label={t("fem.add_electrodes")}
+          hint={t("fem.add_electrodes_hint")}
           checked={scaffold.electrodes_enabled}
           onChange={(v) => setScaffold({ electrodes_enabled: v })}
         />
         {scaffold.electrodes_enabled && (
           <Slider
-            label="Electrode thickness" unit="mm"
+            label={t("fem.electrode_thickness")} unit={t("common.mm")}
             value={scaffold.electrode_thickness}
             min={0.05} max={5.0} step={stepVal} digits={Math.max(2, precision)}
             onChange={(v) => setScaffold({ electrode_thickness: v })}
@@ -701,15 +704,15 @@ export function FemTab() {
         )}
         {scaffold.electrodes_enabled && (
           <Switch
-            label="Custom electrode width"
-            hint="Override auto-calculated width (X-axis)"
+            label={t("fem.custom_electrode_width")}
+            hint={t("fem.custom_electrode_width_hint")}
             checked={scaffold.electrode_width > 0}
             onChange={(v) => setScaffold({ electrode_width: v ? Math.round(scaffold.structure_length) : 0 })}
           />
         )}
         {scaffold.electrodes_enabled && scaffold.electrode_width > 0 && (
           <Slider
-            label="Electrode width" unit="mm"
+            label={t("fem.electrode_width")} unit={t("common.mm")}
             value={scaffold.electrode_width}
             min={1.0} max={100.0} step={stepVal} digits={precision}
             onChange={(v) => setScaffold({ electrode_width: v })}
@@ -717,15 +720,15 @@ export function FemTab() {
         )}
         {scaffold.electrodes_enabled && (
           <Switch
-            label="Custom electrode height"
-            hint="Override auto-calculated height (Z-axis)"
+            label={t("fem.custom_electrode_height")}
+            hint={t("fem.custom_electrode_height_hint")}
             checked={scaffold.electrode_height > 0}
             onChange={(v) => setScaffold({ electrode_height: v ? Math.round(scaffold.layer_spacing * (scaffold.layer_count - 1) + scaffold.filament_diameter) : 0 })}
           />
         )}
         {scaffold.electrodes_enabled && scaffold.electrode_height > 0 && (
           <Slider
-            label="Electrode height" unit="mm"
+            label={t("fem.electrode_height")} unit={t("common.mm")}
             value={scaffold.electrode_height}
             min={1.0} max={100.0} step={stepVal} digits={precision}
             onChange={(v) => setScaffold({ electrode_height: v })}
@@ -733,7 +736,7 @@ export function FemTab() {
         )}
         {scaffold.electrodes_enabled && (
           <Slider
-            label="Corner fillet radius" unit="mm"
+            label={t("fem.corner_fillet_radius")} unit={t("common.mm")}
             value={scaffold.electrode_corner_radius ?? 0}
             min={0.0} max={5.0} step={stepVal} digits={Math.max(2, precision)}
             onChange={(v) => setScaffold({ electrode_corner_radius: v })}
@@ -741,13 +744,13 @@ export function FemTab() {
         )}
         {scaffold.electrodes_enabled && (scaffold.electrode_corner_radius ?? 0) > 0 && (
           <div className="space-y-1.5">
-            <span className="text-[11px] text-muted-foreground leading-none">Corner rounding mode</span>
+            <span className="text-[11px] text-muted-foreground leading-none">{t("fem.corner_rounding_mode")}</span>
             <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
               {(["corners", "full"] as const).map((mode) => {
-                const label = mode === "corners" ? "4 corners (front view)" : "All edges (soap)";
+                const label = mode === "corners" ? t("fem.corner_4_corners") : t("fem.corner_all_edges");
                 const hint  = mode === "corners"
-                  ? "Rounds top-left, top-right, bottom-left, bottom-right when viewed from front"
-                  : "Rounds all 12 edges + 8 corners — Minkowski sphere";
+                  ? t("fem.corner_4_hint")
+                  : t("fem.corner_all_hint");
                 const active = (scaffold.electrode_corner_mode ?? "corners") === mode;
                 return (
                   <button
@@ -769,14 +772,14 @@ export function FemTab() {
             </div>
             <p className="text-[9px] text-muted-foreground leading-normal">
               {(scaffold.electrode_corner_mode ?? "corners") === "corners"
-                ? "Rounds the 4 Y-axis edges — top-left, top-right, bottom-left, bottom-right. Front & back faces stay flat."
-                : "Rounds all 12 edges and 8 corners — Minkowski sum with a sphere."}
+                ? t("fem.corner_4_desc")
+                : t("fem.corner_all_desc")}
             </p>
           </div>
         )}
         <Switch
-          label="Fuse layers"
-          hint="Temporarily unavailable; analytic Boolean union will be implemented in CADCore"
+          label={t("fem.fuse_layers")}
+          hint={t("fem.fuse_layers_hint")}
           checked={false}
           onChange={() => setScaffold({ fuse_layers: false })}
           disabled={!fuseControlsAvailable}
@@ -785,7 +788,7 @@ export function FemTab() {
 
       {/* ── Trimming Diagnostics Panel ────────────────────────────────────────── */}
       <Section
-        title="Trimming Diagnostics"
+        title={t("fem.diagnostics_title")}
         action={
           trimActive && diagnostics && (
             <Button
@@ -797,12 +800,12 @@ export function FemTab() {
               {copied ? (
                 <>
                   <Check className="w-2.5 h-2.5 text-emerald-400" />
-                  <span className="text-emerald-400">Copied!</span>
+                  <span className="text-emerald-400">{t("fem.copied")}</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-2.5 h-2.5" />
-                  <span>Copy Dump</span>
+                  <span>{t("fem.copy_dump")}</span>
                 </>
               )}
             </Button>
@@ -812,21 +815,21 @@ export function FemTab() {
         {!trimActive ? (
           <div className="rounded-xl border border-dashed border-border/60 bg-muted/5 p-4 text-center">
             <Activity className="w-5 h-5 text-muted-foreground/40 mx-auto mb-2" />
-            <h4 className="text-[11px] font-medium text-foreground/80">Diagnostics idle</h4>
+            <h4 className="text-[11px] font-medium text-foreground/80">{t("fem.diagnostics_idle")}</h4>
             <p className="text-[10px] text-muted-foreground max-w-[200px] mx-auto mt-1 leading-normal">
-              Turn on "Trim terminals" and click "Trim filaments" to run boundary analysis.
+              {t("fem.diagnostics_idle_hint")}
             </p>
           </div>
         ) : loading ? (
           <div className="flex items-center justify-center py-6 gap-2 text-[11px] text-muted-foreground">
             <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary" />
-            <span>Analyzing kernel boundaries…</span>
+            <span>{t("fem.analyzing")}</span>
           </div>
         ) : error ? (
           <div className="rounded-xl border border-destructive/20 bg-destructive/5 p-3 text-left">
             <div className="flex gap-2 text-destructive">
               <AlertOctagon className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="text-[11px] font-semibold leading-tight">Diagnostic Error</div>
+              <div className="text-[11px] font-semibold leading-tight">{t("fem.diagnostic_error")}</div>
             </div>
             <p className="text-[10px] text-muted-foreground mt-1 font-mono break-all leading-normal">
               {error}
@@ -837,21 +840,21 @@ export function FemTab() {
             {/* Summary pills */}
             <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10 text-center text-[10px] font-semibold">
               <div className="py-1 px-1 bg-muted/20 rounded-md">
-                <span className="text-muted-foreground block text-[9px] uppercase tracking-wider">Total</span>
+                <span className="text-muted-foreground block text-[9px] uppercase tracking-wider">{t("fem.total")}</span>
                 <span className="text-foreground text-[12px]">{diagnostics.total_toolpaths}</span>
               </div>
               <div className={cn(
                 "py-1 px-1 rounded-md transition-colors",
                 diagnostics.failed_toolpaths === 0 ? "bg-emerald-500/10 text-emerald-400" : "bg-amber-500/10 text-amber-400"
               )}>
-                <span className="text-muted-foreground block text-[9px] uppercase tracking-wider">Passed</span>
+                <span className="text-muted-foreground block text-[9px] uppercase tracking-wider">{t("fem.passed")}</span>
                 <span className="text-[12px]">{diagnostics.successful_toolpaths}</span>
               </div>
               <div className={cn(
                 "py-1 px-1 rounded-md transition-colors",
                 diagnostics.failed_toolpaths > 0 ? "bg-destructive/15 text-red-400" : "bg-muted/20 text-muted-foreground"
               )}>
-                <span className="text-muted-foreground block text-[9px] uppercase tracking-wider">Failed</span>
+                <span className="text-muted-foreground block text-[9px] uppercase tracking-wider">{t("fem.failed")}</span>
                 <span className="text-[12px]">{diagnostics.failed_toolpaths}</span>
               </div>
             </div>
@@ -870,7 +873,7 @@ export function FemTab() {
                     diagnostics.longitudinal_disappeared.length > 0 ? "text-sky-400" : "text-muted-foreground/60"
                   )} />
                   <span className="text-[11px] font-medium text-foreground">
-                    Terminal-row filaments removed
+                    {t("fem.terminal_row_removed")}
                   </span>
                   <span className={cn(
                     "text-[9px] font-semibold px-1.5 py-0.5 rounded-full",
@@ -888,13 +891,13 @@ export function FemTab() {
                 <div className="space-y-1.5 pl-1.5 pt-0.5 max-h-[180px] overflow-y-auto pr-1">
                   {diagnostics.longitudinal_disappeared.length === 0 ? (
                     <p className="text-[10px] text-muted-foreground italic leading-normal p-1">
-                      No parallel-to-plane terminal filaments detected.
+                      {t("fem.no_parallel_detected")}
                     </p>
                   ) : (
                     <>
                       {/* Summary banner */}
                       <div className="rounded-md bg-sky-500/5 border border-sky-500/15 p-2 text-[10px] text-sky-200/90 leading-relaxed space-y-1.5">
-                        <span className="font-semibold text-sky-300 block">This is correct behavior — not an error.</span>
+                        <span className="font-semibold text-sky-300 block">{t("fem.correct_behavior")}</span>
                         <p>
                           These are <span className="font-semibold">{diagnostics.longitudinal_disappeared[0]?.segment_axis}-direction</span> terminal-row filaments parallel to the <span className="font-semibold">{diagnostics.longitudinal_disappeared[0]?.trim_plane_axis}-trim plane</span>.
                           Their centrelines are exactly one radius outside the slab boundary (dist ≈ −radius = −{diagnostics.longitudinal_disappeared[0]?.filament_radius.toFixed(3)} mm), making them tangent to the plane from outside.
@@ -951,7 +954,7 @@ export function FemTab() {
                     diagnostics.errors.length > 0 ? "text-red-500" : "text-muted-foreground/60"
                   )} />
                   <span className="text-[11px] font-medium text-foreground">
-                    Transverse Cut Errors
+                    {t("fem.transverse_cut_errors")}
                   </span>
                   <span className={cn(
                     "text-[9px] font-semibold px-1.5 py-0.5 rounded-full",
@@ -969,15 +972,15 @@ export function FemTab() {
                 <div className="space-y-1.5 pl-1.5 pt-0.5 max-h-[220px] overflow-y-auto pr-1">
                   {diagnostics.errors.length === 0 ? (
                     <p className="text-[10px] text-muted-foreground italic leading-normal p-1">
-                      All transverse cuts swept successfully.
+                      {t("fem.all_transverse_ok")}
                     </p>
                   ) : (
                     <>
                       <div className="rounded-md bg-destructive/5 border border-destructive/10 p-2 text-[10px] text-red-200/90 leading-relaxed">
-                        Transverse cutting near U-turn arcs can create extremely short segments that fail cadcore corner-fillet constraints (e.g. CornerRadiusTooLarge).
+                        {t("fem.transverse_error_hint")}
                         <br />
-                        <span className="font-semibold mt-1 block">Solution:</span>
-                        Try adjusting "Trimming offset" slightly or snapping scaffold parameters to a clean tile to shift the trim planes away from vertices.
+                        <span className="font-semibold mt-1 block">{t("fem.transverse_solution")}</span>
+                        {t("fem.transverse_solution_hint")}
                       </div>
                       {diagnostics.errors.map((err, idx) => (
                         <div key={idx} className="p-2 rounded-lg border border-destructive/10 bg-destructive/5 text-[10px] space-y-1">
@@ -1030,7 +1033,7 @@ export function FemTab() {
         ) : null}
       </Section>
 
-      <Section title="About FEM preparation">
+      <Section title={t("fem.about_title")}>
         <div className="space-y-2.5 text-[11px] leading-relaxed text-muted-foreground">
           <div className="flex gap-2">
             <ShieldCheck className="w-4 h-4 text-primary shrink-0 mt-0.5" />

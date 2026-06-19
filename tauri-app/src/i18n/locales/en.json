@@ -10,7 +10,6 @@
   "tabs.simulate": "DIW",
   "tabs.fem": "FEM",
   "tabs.settings": "Settings",
-
   "tabs_sub.file": "Open and inspect G-code",
   "tabs_sub.project": "Structures · parameters · copy tables",
   "tabs_sub.figures": "Dimensioned views · vector SVG export",
@@ -22,7 +21,6 @@
   "tabs_sub.substrate": "Glass print plate",
   "tabs_sub.simulate": "DIW print simulation",
   "tabs_sub.fem": "Simulation-ready B-Rep cap sweep",
-
   "tabs_tip.file": "Open file · stats",
   "tabs_tip.project": "All structures · parameter tables · copy",
   "tabs_tip.material": "Material editor · presets",
@@ -34,7 +32,6 @@
   "tabs_tip.simulate": "DIW print simulation",
   "tabs_tip.fem": "FEM simulation preparation",
   "tabs_tip.settings": "Global Settings",
-
   "topbar.brand": "DIW Forge",
   "topbar.fit": "Fit",
   "topbar.fit_tip": "Fit view to model",
@@ -42,7 +39,6 @@
   "topbar.view_top": "Top",
   "topbar.view_front": "Front",
   "topbar.view_right": "Right",
-
   "statusbar.no_file": "No file loaded - open a G-code or generate a scaffold",
   "statusbar.layers": "{{count}} layers",
   "statusbar.segments": "{{count}} segments",
@@ -53,24 +49,20 @@
   "statusbar.amd_gpu": "AMD GPU",
   "statusbar.intel_gpu": "Intel GPU",
   "statusbar.webgl_gpu": "WebGL GPU",
-
   "error.title": "Something went wrong",
   "error.description": "The interface hit an unexpected error. Your project data is safe — try recovering, or reload the window.",
   "error.recover": "Try to recover",
   "error.reload": "Reload window",
-
   "progress.title": "FEM simulation",
   "progress.starting": "Starting…",
   "progress.paused_note": "The viewport is paused to conserve resources; this can take a while for fine meshes.",
   "progress.stop": "Stop",
-
   "simbar.pause": "Pause",
   "simbar.play": "Play",
   "simbar.reset_tip": "Reset to start",
   "simbar.speed": "Speed",
   "simbar.current_mm": "{{value}} mm",
   "simbar.total_mm": "{{value}} mm total",
-
   "structure.project": "Project",
   "structure.unsaved": "Unsaved",
   "structure.saved": "Saved",
@@ -86,7 +78,6 @@
   "structure.cancel": "Cancel",
   "structure.not_generated": "not generated",
   "structure.click_to_view": "{{name}} — click to view",
-
   "file.project_file": "Project file",
   "file.current": "Current",
   "file.unsaved": "Unsaved",
@@ -130,7 +121,6 @@
   "file.zoom": "Zoom",
   "file.zoom_hint": "Scroll",
   "file.loaded": "Loaded:",
-
   "material.ceramics": "Ceramics",
   "material.general": "General",
   "material.my_presets": "My presets",
@@ -188,7 +178,6 @@
   "material.texture_tip_scratches": "Fine parallel scratch lines",
   "material.texture_tip_brushed": "Parallel ridges — lathe marks",
   "material.texture_tip_fabric": "Woven textile impression",
-
   "settings.language": "Language",
   "settings.theme": "Theme",
   "settings.light": "Light",
@@ -246,7 +235,6 @@
   "settings.render_scale": "Render scale",
   "settings.fast": "Fast",
   "settings.quality": "Quality",
-
   "layers.layer_range": "Layer range",
   "layers.from": "From",
   "layers.to": "To",
@@ -256,7 +244,6 @@
   "layers.all": "All",
   "layers.none": "None",
   "layers.invert": "Invert",
-
   "export.mesh_export": "Mesh export",
   "export.mesh_hint": "Triangulated mesh from the current viewport — uses tube diameter and layer filter.",
   "export.cad_brep_step": "CAD B-Rep · STEP",
@@ -275,7 +262,6 @@
   "export.writing_gcode": "Writing G-code…",
   "export.export_gcode": "Export G-code",
   "export.gcode_hint": "Re-exports the current path as printable G-code. Extrusion amounts are approximate (0.4 mm nozzle · 1.75 mm filament).",
-
   "scaffold.topology": "Topology",
   "scaffold.orthogonal_grid": "Orthogonal Grid",
   "scaffold.diamond_grid": "Diamond Grid",
@@ -360,7 +346,8 @@
   "scaffold.reset": "Reset",
   "scaffold.export_gcode": "Export G-code",
   "scaffold.export_gcode_tip": "Generate G-code and save to file",
-
+  "scaffold.vol_label": "Vol: {{value}} cm³",
+  "scaffold.err_label": "Err: {{value}} cm³",
   "simulate.title": "DIW",
   "simulate.start": "Start simulation",
   "simulate.start_hint": "Replays the print path segment by segment with an animated nozzle. Use the playback bar at the bottom of the viewport.",
@@ -388,7 +375,6 @@
   "simulate.ctrl_reset": "↺ Reset",
   "simulate.ctrl_reset_desc": "Return to start",
   "simulate.color_legend": "Color legend",
-
   "substrate.print_plate": "Print plate",
   "substrate.glass_print_plate": "Glass print plate",
   "substrate.glass_print_plate_hint": "Transparent plate on which the scaffold rests",
@@ -440,7 +426,6 @@
   "substrate.direction": "Direction",
   "substrate.concave": "Concave",
   "substrate.convex": "Convex",
-
   "fem.simulation_preparation": "Simulation preparation",
   "fem.trim_terminals": "Trim terminals",
   "fem.trim_terminals_hint": "Trim filaments at terminal boundaries",
@@ -538,7 +523,6 @@
   "fem.about_1": "This panel prepares the CAD B-Rep for electromagnetic or thermal Finite Element Method (FEM) analysis.",
   "fem.about_2": "Sacrificial outer segments are trimmed to guarantee perfect flat contact surfaces at both ends of the scaffold.",
   "fem.about_3": "Silver contact plates act as electrical boundary conditions for simulation voltage and current measurements.",
-
   "fem_sim.dc_conduction": "DC conduction simulation",
   "fem_sim.simulation_domain": "Simulation Domain",
   "fem_sim.gcode_scaffold": "G-code Scaffold",
@@ -697,7 +681,6 @@
   "fem_sim.show_j_vectors": "Show J vectors on slice",
   "fem_sim.j_range_label": "|J| range (A/mm²)",
   "fem_sim.fixed_colour": "Fixed colour",
-
   "figures.figure_type": "Figure type",
   "figures.type_top": "Top - L, W, h_p",
   "figures.type_front": "Front - H, h_l, d",
@@ -803,7 +786,6 @@
   "figures.default_pointer_border": "Sacrificial Border",
   "figures.default_pointer_trimmed": "Trimmed Scaffold",
   "figures.default_pointer_electrode": "Silver Electrode",
-
   "project.overview": "Overview",
   "project.structures": "Structures",
   "project.stat_structures": "Structures",
@@ -814,7 +796,6 @@
   "project.copied_excel": "Copied for Excel",
   "project.copy_markdown": "Copy all (Markdown)",
   "project.copied_markdown": "Copied as Markdown",
-
   "model.no_model": "Load a G-code file or generate a scaffold to use transform controls.",
   "model.transform": "Transform",
   "model.reset": "Reset",
@@ -830,8 +811,8 @@
   "model.xy_keep": "Keep",
   "model.xy_corner_tip": "Move bbox min corner to (0, 0)",
   "model.xy_center_tip": "Centre the bbox at (0, 0)",
+  "model.drop_z": "Drop Z",
   "model.xy_keep_tip": "Don't translate in XY",
-
   "dialog.save_changes_title": "Save Changes",
   "dialog.save_changes_message": "You have unsaved changes. Do you want to save them before closing?",
   "dialog.save_button": "Save",
@@ -839,7 +820,6 @@
   "dialog.cancel_button": "Cancel",
   "dialog.save_error_title": "Save Error",
   "dialog.save_error_message": "Failed to save project: {{error}}",
-
   "sections.perimeter": "Perimeter",
   "sections.inner_perimeter": "Inner Wall",
   "sections.infill": "Infill",
@@ -851,7 +831,6 @@
   "sections.raft": "Raft",
   "sections.travel": "Travel",
   "sections.unknown": "Other",
-
   "dimensions.L": "L (Length)",
   "dimensions.W": "W (Width)",
   "dimensions.hp": "h_p (Pore spacing)",
@@ -862,7 +841,6 @@
   "dimensions.ptr_border": "Sacrificial Border",
   "dimensions.ptr_trimmed": "Trimmed Scaffold",
   "dimensions.ptr_electrode": "Silver Electrode",
-
   "common.mm": "mm",
   "common.g": "g",
   "common.cm2": "cm²",
@@ -882,9 +860,7 @@
   "common.mm2": "mm²",
   "common.building_brep": "Building B-Rep preview…",
   "common.building_mesh": "Building mesh…",
-
   "figures.empty_hint": "Generate or open a model, then pick a figure type in the panel.",
-
   "project.structures_count": "{{count}} structures",
   "project.params_and_geometry": "parameters & derived geometry",
   "project.copy_table": "Copy table",
@@ -895,5 +871,13 @@
   "project.copy_structure": "Copy this structure",
   "project.symbols_note": "Symbols follow the source figure — L, W, H overall extents; d filament diameter; hₚ in-plane spacing; hₗ layer height. Volume, surface area and mass are derived from the printed centre-line path.",
   "project.copied": "Copied",
-  "project.no_structures": "No structures yet — add one in the bar above."
+  "project.no_structures": "No structures yet — add one in the bar above.",
+  "fem.trimming_diagnostics": "Trimming Diagnostics",
+  "figures.hatch_spacing": "Hatching line spacing",
+  "figures.hatch_thickness": "Hatching line thickness",
+  "figures.axis_arrowhead": "Axis arrowhead size",
+  "figures.axis_x_pos": "Axis X position",
+  "figures.axis_y_pos": "Axis Y position",
+  "figures.panel_label_x": "Panel labels X position",
+  "figures.panel_label_y": "Panel labels Y position"
 }

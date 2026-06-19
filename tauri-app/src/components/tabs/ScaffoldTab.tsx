@@ -1032,7 +1032,7 @@ export function ScaffoldTab() {
                                     {solveResult.clean.value.toFixed(precision)} mm
                                   </p>
                                   <p className="text-[10px] text-muted-foreground mt-0.5">
-                                    Vol: {solveResult.clean.volume.toFixed(3)} cm³
+                                    {t("scaffold.vol_label", { value: solveResult.clean.volume.toFixed(3) })}
                                   </p>
                                 </div>
                                 <span className="text-[9px] text-success font-medium mt-1.5 flex items-center gap-0.5">
@@ -1067,11 +1067,11 @@ export function ScaffoldTab() {
                                     {solveResult.continuous.value.toFixed(precision)} mm
                                   </p>
                                   <p className="text-[10px] text-muted-foreground mt-0.5">
-                                    Vol: {solveResult.continuous.volume.toFixed(3)} cm³
+                                    {t("scaffold.vol_label", { value: solveResult.continuous.volume.toFixed(3) })}
                                   </p>
                                 </div>
                                 <span className="text-[9px] text-muted-foreground font-medium mt-1.5 flex items-center gap-0.5">
-                                  Err: {Math.abs(solveResult.continuous.volume - solveResult.targetVolume).toFixed(4)} cm³
+                                  {t("scaffold.err_label", { value: Math.abs(solveResult.continuous.volume - solveResult.targetVolume).toFixed(4) })}
                                 </span>
                               </button>
                             )}
@@ -1082,16 +1082,16 @@ export function ScaffoldTab() {
                           <div className="bg-emerald-500/5 border border-emerald-500/20 text-emerald-500 rounded-xl p-3 text-[11px] space-y-1">
                             <div className="flex items-center gap-1.5 font-medium text-[12px]">
                               <CheckCircle2 className="w-4 h-4 shrink-0" />
-                              <span>Solved for {solveResult.variable} successfully!</span>
+                              <span>{t("scaffold.solved_success", { variable: solveResult.variable })}</span>
                             </div>
                             <p className="text-[11px] text-muted-foreground">
-                              Target Volume: <strong>{solveResult.targetVolume.toFixed(3)} cm³</strong>
+                              {t("scaffold.target_volume", { value: solveResult.targetVolume.toFixed(3) })}
                             </p>
                             <p className="text-foreground/90 font-mono text-[12px]">
-                              {solveResult.variable}: <strong>{solveResult.other.value.toFixed(solveResult.variable === "layers" ? 0 : precision)}</strong> {solveResult.variable === "layers" ? "" : "mm"}
+                              {solveResult.variable}: <strong>{solveResult.other.value.toFixed(solveResult.variable === "layers" ? 0 : precision)}</strong> {solveResult.variable === "layers" ? "" : t("common.mm")}
                             </p>
                             <p className="text-[11px] text-muted-foreground">
-                              Resulting Volume: <strong>{solveResult.other.volume.toFixed(3)} cm³</strong> (error: {Math.abs(solveResult.other.volume - solveResult.targetVolume).toFixed(4)} cm³)
+                              {t("scaffold.resulting_volume", { value: solveResult.other.volume.toFixed(3), error: Math.abs(solveResult.other.volume - solveResult.targetVolume).toFixed(4) })}
                             </p>
                           </div>
                         )
@@ -1106,15 +1106,15 @@ export function ScaffoldTab() {
       )}
 
       {/* ── Skirt ───────────────────────────────────────────────────────────── */}
-      <Section title="Skirt">
+      <Section title={t("scaffold.skirt")}>
         <Slider
-          label="Loops"
+          label={t("scaffold.skirt_loops")}
           value={params.skirt_loops}
           min={0} max={10} step={1} digits={0}
           onChange={(v) => commitScaffold({ skirt_loops: Math.max(0, Math.round(v)) })}
         />
         <Slider
-          label="Gap from part" unit="mm"
+          label={t("scaffold.skirt_gap")} unit={t("common.mm")}
           value={params.skirt_gap}
           min={0} max={20} step={0.1} digits={1}
           disabled={params.skirt_loops === 0}
@@ -1123,45 +1123,45 @@ export function ScaffoldTab() {
       </Section>
 
       {/* ── Print settings ──────────────────────────────────────────────────── */}
-      <Section title="Print settings">
+      <Section title={t("scaffold.print_settings")}>
         <Slider
-          label="Infill speed" unit="mm/min"
+          label={t("scaffold.infill_speed")} unit={t("common.mm_min")}
           value={params.print_speed}
           min={60} max={1200} step={10} digits={0}
           onChange={(v) => commitScaffold({ print_speed: v })}
         />
         <Slider
-          label="Skirt speed" unit="mm/min"
+          label={t("scaffold.skirt_speed")} unit={t("common.mm_min")}
           value={params.skirt_speed}
           min={60} max={1200} step={10} digits={0}
           onChange={(v) => commitScaffold({ skirt_speed: v })}
         />
         <Slider
-          label="Travel speed" unit="mm/min"
+          label={t("scaffold.travel_speed")} unit={t("common.mm_min")}
           value={params.travel_speed}
           min={60} max={3600} step={60} digits={0}
           onChange={(v) => commitScaffold({ travel_speed: v })}
         />
         <Slider
-          label="Z speed" unit="mm/min"
+          label={t("scaffold.z_speed")} unit={t("common.mm_min")}
           value={params.z_speed}
           min={60} max={3600} step={60} digits={0}
           onChange={(v) => commitScaffold({ z_speed: v })}
         />
         <Slider
-          label="First layer" unit="%"
+          label={t("scaffold.first_layer")} unit={t("common.percent")}
           value={Math.round(params.first_layer_speed * 100)}
           min={10} max={100} step={5} digits={0}
           onChange={(v) => commitScaffold({ first_layer_speed: v / 100 })}
         />
         <Slider
-          label="Extrusion mult."
+          label={t("scaffold.extrusion_mult")}
           value={params.extrusion_multiplier}
           min={0.1} max={5.0} step={0.05} digits={2}
           onChange={(v) => commitScaffold({ extrusion_multiplier: v })}
         />
         <Slider
-          label="Feed ø (syringe/fil)" unit="mm"
+          label={t("scaffold.feed_diameter")} unit={t("common.mm")}
           value={params.feed_diameter}
           min={0.5} max={20.0} step={0.1} digits={2}
           onChange={(v) => commitScaffold({ feed_diameter: v })}
@@ -1172,18 +1172,18 @@ export function ScaffoldTab() {
       <Section>
         <div className="grid grid-cols-3 gap-1.5">
           <Button variant="primary" size="md" icon={<Play className="w-3.5 h-3.5" />} onClick={generate} disabled={isRadiusInvalid}>
-            Generate
+            {t("scaffold.generate")}
           </Button>
           <Button
             variant="outline" size="md"
             icon={<Sparkles className="w-3.5 h-3.5" />}
             onClick={suggest}
-            title="Snap pitch to a value that tiles the structure exactly"
+            title={t("scaffold.suggest_tip")}
           >
-            Suggest
+            {t("scaffold.suggest")}
           </Button>
           <Button variant="ghost" size="md" icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={reset}>
-            Reset
+            {t("scaffold.reset")}
           </Button>
         </div>
         <Button
@@ -1192,9 +1192,9 @@ export function ScaffoldTab() {
           className="w-full mt-1.5"
           onClick={exportGcode}
           disabled={isRadiusInvalid}
-          title="Generate G-code and save to file"
+          title={t("scaffold.export_gcode_tip")}
         >
-          Export G-code
+          {t("scaffold.export_gcode")}
         </Button>
         {status && (
           <p className={cn(

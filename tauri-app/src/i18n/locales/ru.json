@@ -10,7 +10,6 @@
   "tabs.simulate": "DIW",
   "tabs.fem": "FEM",
   "tabs.settings": "Настройки",
-
   "tabs_sub.file": "Открытие и просмотр G-code",
   "tabs_sub.project": "Структуры · параметры · таблицы",
   "tabs_sub.figures": "Виды с размерами · векторный SVG-экспорт",
@@ -22,7 +21,6 @@
   "tabs_sub.substrate": "Стеклянная печатная пластина",
   "tabs_sub.simulate": "Симуляция DIW-печати",
   "tabs_sub.fem": "B-Rep с заглушками для симуляции",
-
   "tabs_tip.file": "Открыть файл · статистика",
   "tabs_tip.project": "Все структуры · таблицы параметров · копирование",
   "tabs_tip.material": "Редактор материала · пресеты",
@@ -34,7 +32,6 @@
   "tabs_tip.simulate": "Симуляция DIW-печати",
   "tabs_tip.fem": "Подготовка к FEM-симуляции",
   "tabs_tip.settings": "Глобальные настройки",
-
   "topbar.brand": "DIW Forge",
   "topbar.fit": "Вписать",
   "topbar.fit_tip": "Вписать вид в модель",
@@ -42,7 +39,6 @@
   "topbar.view_top": "Сверху",
   "topbar.view_front": "Спереди",
   "topbar.view_right": "Справа",
-
   "statusbar.no_file": "Файл не загружен — откройте G-code или сгенерируйте скаффолд",
   "statusbar.layers": "{{count}} слоёв",
   "statusbar.segments": "{{count}} сегментов",
@@ -53,24 +49,20 @@
   "statusbar.amd_gpu": "AMD GPU",
   "statusbar.intel_gpu": "Intel GPU",
   "statusbar.webgl_gpu": "WebGL GPU",
-
   "error.title": "Произошла ошибка",
   "error.description": "Интерфейс столкнулся с непредвиденной ошибкой. Данные проекта в безопасности — попробуйте восстановить или перезагрузите окно.",
   "error.recover": "Попробовать восстановить",
   "error.reload": "Перезагрузить окно",
-
   "progress.title": "FEM-симуляция",
   "progress.starting": "Запуск…",
   "progress.paused_note": "Вьюпорт приостановлен для экономии ресурсов; для мелких сеток это может занять время.",
   "progress.stop": "Остановить",
-
   "simbar.pause": "Пауза",
   "simbar.play": "Воспроизведение",
   "simbar.reset_tip": "Сбросить к началу",
   "simbar.speed": "Скорость",
   "simbar.current_mm": "{{value}} mm",
   "simbar.total_mm": "{{value}} mm всего",
-
   "structure.project": "Проект",
   "structure.unsaved": "Не сохранено",
   "structure.saved": "Сохранено",
@@ -86,7 +78,6 @@
   "structure.cancel": "Отмена",
   "structure.not_generated": "не сгенерировано",
   "structure.click_to_view": "{{name}} — нажмите для просмотра",
-
   "file.project_file": "Файл проекта",
   "file.current": "Текущий",
   "file.unsaved": "Не сохранено",
@@ -130,7 +121,6 @@
   "file.zoom": "Масштаб",
   "file.zoom_hint": "Прокрутка",
   "file.loaded": "Загружено:",
-
   "material.ceramics": "Керамика",
   "material.general": "Общие",
   "material.my_presets": "Мои пресеты",
@@ -188,7 +178,6 @@
   "material.texture_tip_scratches": "Тонкие параллельные царапины",
   "material.texture_tip_brushed": "Параллельные борозды — следы обработки на станке",
   "material.texture_tip_fabric": "Отпечаток тканой текстуры",
-
   "settings.language": "Язык",
   "settings.theme": "Тема",
   "settings.light": "Светлая",
@@ -246,7 +235,6 @@
   "settings.render_scale": "Масштаб рендера",
   "settings.fast": "Быстро",
   "settings.quality": "Качество",
-
   "layers.layer_range": "Диапазон слоёв",
   "layers.from": "От",
   "layers.to": "До",
@@ -256,7 +244,6 @@
   "layers.all": "Все",
   "layers.none": "Ничего",
   "layers.invert": "Инвертировать",
-
   "export.mesh_export": "Экспорт сетки",
   "export.mesh_hint": "Триангулированная сетка из текущего вьюпорта — используется диаметр трубки и фильтр слоёв.",
   "export.cad_brep_step": "CAD B-Rep · STEP",
@@ -275,7 +262,6 @@
   "export.writing_gcode": "Запись G-code…",
   "export.export_gcode": "Экспортировать G-code",
   "export.gcode_hint": "Реэкспорт текущего пути как печатного G-code. Объёмы экструзии приблизительны (сопло 0,4 mm · филамент 1,75 mm).",
-
   "scaffold.topology": "Топология",
   "scaffold.orthogonal_grid": "Ортогональная сетка",
   "scaffold.diamond_grid": "Ромбовидная сетка",
@@ -360,7 +346,8 @@
   "scaffold.reset": "Сбросить",
   "scaffold.export_gcode": "Экспортировать G-code",
   "scaffold.export_gcode_tip": "Сгенерировать G-code и сохранить в файл",
-
+  "scaffold.vol_label": "Объём: {{value}} см³",
+  "scaffold.err_label": "Ошибка: {{value}} см³",
   "simulate.title": "DIW",
   "simulate.start": "Запустить симуляцию",
   "simulate.start_hint": "Воспроизводит путь печати сегмент за сегментом с анимированным соплом. Используйте панель воспроизведения внизу вьюпорта.",
@@ -388,7 +375,6 @@
   "simulate.ctrl_reset": "↺ Сброс",
   "simulate.ctrl_reset_desc": "Вернуться к началу",
   "simulate.color_legend": "Легенда цветов",
-
   "substrate.print_plate": "Печатная пластина",
   "substrate.glass_print_plate": "Стеклянная печатная пластина",
   "substrate.glass_print_plate_hint": "Прозрачная пластина, на которой располагается скаффолд",
@@ -440,7 +426,6 @@
   "substrate.direction": "Направление",
   "substrate.concave": "Вогнутая",
   "substrate.convex": "Выпуклая",
-
   "fem.simulation_preparation": "Подготовка к симуляции",
   "fem.trim_terminals": "Обрезать терминалы",
   "fem.trim_terminals_hint": "Обрезка филаментов по границам терминалов",
@@ -538,7 +523,6 @@
   "fem.about_1": "Эта панель подготавливает CAD B-Rep для электромагнитного или теплового анализа методом конечных элементов (FEM).",
   "fem.about_2": "Жертвенные внешние сегменты обрезаются для гарантии идеально плоских контактных поверхностей на обоих концах скаффолда.",
   "fem.about_3": "Серебряные контактные пластины служат электрическими граничными условиями для измерения напряжения и тока в симуляции.",
-
   "fem_sim.dc_conduction": "Симуляция постоянного тока",
   "fem_sim.simulation_domain": "Расчётная область",
   "fem_sim.gcode_scaffold": "G-code скаффолд",
@@ -697,7 +681,6 @@
   "fem_sim.show_j_vectors": "Показать вектора J на срезе",
   "fem_sim.j_range_label": "Диапазон |J| (A/mm²)",
   "fem_sim.fixed_colour": "Фиксированный цвет",
-
   "figures.figure_type": "Тип чертежа",
   "figures.type_top": "Сверху — L, W, h_p",
   "figures.type_front": "Спереди — H, h_l, d",
@@ -803,7 +786,6 @@
   "figures.default_pointer_border": "Жертвенная кайма",
   "figures.default_pointer_trimmed": "Обрезанный скаффолд",
   "figures.default_pointer_electrode": "Серебряный электрод",
-
   "project.overview": "Обзор",
   "project.structures": "Структуры",
   "project.stat_structures": "Структуры",
@@ -814,7 +796,6 @@
   "project.copied_excel": "Скопировано для Excel",
   "project.copy_markdown": "Копировать всё (Markdown)",
   "project.copied_markdown": "Скопировано как Markdown",
-
   "model.no_model": "Загрузите G-code или сгенерируйте скаффолд для использования трансформаций.",
   "model.transform": "Трансформация",
   "model.reset": "Сбросить",
@@ -830,8 +811,8 @@
   "model.xy_keep": "Оставить",
   "model.xy_corner_tip": "Переместить мин. угол bbox в (0, 0)",
   "model.xy_center_tip": "Центрировать bbox в (0, 0)",
+  "model.drop_z": "Опустить Z",
   "model.xy_keep_tip": "Не перемещать по XY",
-
   "dialog.save_changes_title": "Сохранить изменения",
   "dialog.save_changes_message": "Есть несохранённые изменения. Сохранить перед закрытием?",
   "dialog.save_button": "Сохранить",
@@ -839,7 +820,6 @@
   "dialog.cancel_button": "Отмена",
   "dialog.save_error_title": "Ошибка сохранения",
   "dialog.save_error_message": "Не удалось сохранить проект: {{error}}",
-
   "sections.perimeter": "Периметр",
   "sections.inner_perimeter": "Внутренняя стенка",
   "sections.infill": "Заполнение",
@@ -851,7 +831,6 @@
   "sections.raft": "Рафт",
   "sections.travel": "Перемещение",
   "sections.unknown": "Прочее",
-
   "dimensions.L": "L (Длина)",
   "dimensions.W": "W (Ширина)",
   "dimensions.hp": "h_p (Шаг пор)",
@@ -862,7 +841,6 @@
   "dimensions.ptr_border": "Жертвенная кайма",
   "dimensions.ptr_trimmed": "Обрезанный скаффолд",
   "dimensions.ptr_electrode": "Серебряный электрод",
-
   "common.mm": "mm",
   "common.g": "g",
   "common.cm2": "cm²",
@@ -882,9 +860,7 @@
   "common.mm2": "mm²",
   "common.building_brep": "Построение B-Rep превью…",
   "common.building_mesh": "Построение сетки…",
-
   "figures.empty_hint": "Сгенерируйте или откройте модель, затем выберите тип чертежа на панели.",
-
   "project.structures_count": "{{count}} структур",
   "project.params_and_geometry": "параметры и расчётная геометрия",
   "project.copy_table": "Копировать таблицу",
@@ -895,5 +871,13 @@
   "project.copy_structure": "Копировать структуру",
   "project.symbols_note": "Обозначения следуют чертежу — L, W, H габариты; d диаметр филамента; hₚ шаг в плоскости; hₗ высота слоя. Объём, площадь и масса рассчитаны по центральной траектории печати.",
   "project.copied": "Скопировано",
-  "project.no_structures": "Структур пока нет — добавьте на панели выше."
+  "project.no_structures": "Структур пока нет — добавьте на панели выше.",
+  "fem.trimming_diagnostics": "Диагностика обрезки",
+  "figures.hatch_spacing": "Интервал штриховки",
+  "figures.hatch_thickness": "Толщина линии штриховки",
+  "figures.axis_arrowhead": "Размер стрелки оси",
+  "figures.axis_x_pos": "Позиция оси X",
+  "figures.axis_y_pos": "Позиция оси Y",
+  "figures.panel_label_x": "Позиция X меток панели",
+  "figures.panel_label_y": "Позиция Y меток панели"
 }

@@ -1477,6 +1477,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "diw-forge"
+version = "0.1.0"
+dependencies = [
+ "brep",
+ "fem-solver",
+ "gcode-parser",
+ "log",
+ "mesh-export",
+ "mesh-gen",
+ "scaffold-gen",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-fs",
+]
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2087,25 +2106,6 @@ name = "gcode-parser"
 version = "0.1.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "gcode-studio"
-version = "0.1.0"
-dependencies = [
- "brep",
- "fem-solver",
- "gcode-parser",
- "log",
- "mesh-export",
- "mesh-gen",
- "scaffold-gen",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-fs",
 ]
 
 [[package]]
