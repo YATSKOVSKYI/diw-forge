@@ -5,6 +5,7 @@
  * substrate geometry / optical settings live here.
  */
 import { useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ImagePlus } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
@@ -17,29 +18,30 @@ import type { MaterialTexture, SubstrateState } from "@/lib/types";
 
 type GlassPreset = Pick<SubstrateState, "color" | "transmission" | "roughness" | "ior">;
 
-const GLASS_PRESETS: { label: string; tip: string; p: GlassPreset }[] = [
-  { label: "Clear",   tip: "Optically clear borosilicate glass",
+const GLASS_PRESETS: { labelKey: string; tipKey: string; p: GlassPreset }[] = [
+  { labelKey: "substrate.preset_clear",   tipKey: "substrate.preset_tip_clear",
     p: { color: "#ddeeff", transmission: 0.96, roughness: 0.02, ior: 1.52 } },
-  { label: "Blue",    tip: "Tinted laboratory slide glass",
+  { labelKey: "substrate.preset_blue",    tipKey: "substrate.preset_tip_blue",
     p: { color: "#7ab8e0", transmission: 0.88, roughness: 0.04, ior: 1.52 } },
-  { label: "Frosted", tip: "Acid-etched / sandblasted glass",
+  { labelKey: "substrate.preset_frosted", tipKey: "substrate.preset_tip_frosted",
     p: { color: "#e0eaf2", transmission: 0.72, roughness: 0.55, ior: 1.52 } },
-  { label: "Crystal", tip: "High-IOR lead crystal",
+  { labelKey: "substrate.preset_crystal", tipKey: "substrate.preset_tip_crystal",
     p: { color: "#f0f0ff", transmission: 0.97, roughness: 0.01, ior: 2.10 } },
 ];
 
-const TEXTURES: { key: MaterialTexture; label: string; tip: string }[] = [
-  { key: "none",      label: "None",      tip: "No surface texture" },
-  { key: "rough",     label: "Rough",     tip: "Multi-octave sine noise" },
-  { key: "noise",     label: "Noise",     tip: "Fractal value noise" },
-  { key: "cells",     label: "Cells",     tip: "Voronoi cellular noise" },
-  { key: "ripple",    label: "Ripple",    tip: "Diagonal wave" },
-  { key: "scratches", label: "Scratches", tip: "Fine parallel scratch lines" },
-  { key: "brushed",   label: "Brushed",   tip: "Parallel ridges" },
-  { key: "fabric",    label: "Fabric",    tip: "Woven textile impression" },
+const TEXTURES: { key: MaterialTexture; labelKey: string; tipKey: string }[] = [
+  { key: "none",      labelKey: "substrate.texture_none",      tipKey: "substrate.texture_tip_none" },
+  { key: "rough",     labelKey: "substrate.texture_rough",     tipKey: "substrate.texture_tip_rough" },
+  { key: "noise",     labelKey: "substrate.texture_noise",     tipKey: "substrate.texture_tip_noise" },
+  { key: "cells",     labelKey: "substrate.texture_cells",     tipKey: "substrate.texture_tip_cells" },
+  { key: "ripple",    labelKey: "substrate.texture_ripple",    tipKey: "substrate.texture_tip_ripple" },
+  { key: "scratches", labelKey: "substrate.texture_scratches", tipKey: "substrate.texture_tip_scratches" },
+  { key: "brushed",   labelKey: "substrate.texture_brushed",   tipKey: "substrate.texture_tip_brushed" },
+  { key: "fabric",    labelKey: "substrate.texture_fabric",    tipKey: "substrate.texture_tip_fabric" },
 ];
 
 export function SubstrateTab() {
+  const { t } = useTranslation();
   const substrate    = useApp((s) => s.substrate);
   const setSubstrate = useApp((s) => s.setSubstrate);
 
@@ -65,10 +67,10 @@ export function SubstrateTab() {
   return (
     <>
       {/* ── Enable ─────────────────────────────────────────────────────── */}
-      <Section title="Print plate">
+      <Section title={t("substrate.print_plate")}>
         <Switch
-          label="Glass print plate"
-          hint="Transparent plate on which the scaffold rests"
+          label={t("substrate.glass_print_plate")}
+          hint={t("substrate.glass_print_plate_hint")}
           checked={substrate.enabled}
           onChange={(v) => setSubstrate({ enabled: v })}
         />
@@ -77,7 +79,7 @@ export function SubstrateTab() {
       {substrate.enabled && (
         <>
           {/* ── Glass preset ─────────────────────────────────────────────── */}
-          <Section title="Glass type">
+          <Section title={t("substrate.glass_type")}>
             <div className="grid grid-cols-4 gap-1.5">
               {GLASS_PRESETS.map((gp) => {
                 const active =
@@ -87,9 +89,9 @@ export function SubstrateTab() {
                   substrate.ior          === gp.p.ior;
                 return (
                   <button
-                    key={gp.label}
+                    key={gp.labelKey}
                     type="button"
-                    title={gp.tip}
+                    title={t(gp.tipKey)}
                     onClick={() => setSubstrate(gp.p)}
                     className={cn(
                       "h-9 rounded-lg text-[11px] font-medium transition-all border",
@@ -98,7 +100,7 @@ export function SubstrateTab() {
                         : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
                     )}
                   >
-                    {gp.label}
+                    {t(gp.labelKey)}
                   </button>
                 );
               })}
@@ -106,17 +108,17 @@ export function SubstrateTab() {
           </Section>
 
           {/* ── Dimensions ───────────────────────────────────────────────── */}
-          <Section title="Dimensions">
-            <Slider label="Width, mm"     value={substrate.width}         min={5}   max={200} step={1}   digits={0} onChange={(v) => setSubstrate({ width: v })} />
-            <Slider label="Depth, mm"     value={substrate.depth}         min={5}   max={200} step={1}   digits={0} onChange={(v) => setSubstrate({ depth: v })} />
-            <Slider label="Thickness, mm" value={substrate.thickness}     min={0.5} max={15}  step={0.1} digits={1} onChange={(v) => setSubstrate({ thickness: v })} />
-            <Slider label="Corner radius" value={substrate.corner_radius} min={0}   max={12}  step={0.1} digits={1} onChange={(v) => setSubstrate({ corner_radius: v })} />
+          <Section title={t("substrate.dimensions")}>
+            <Slider label={t("substrate.width_mm")}     value={substrate.width}         min={5}   max={200} step={1}   digits={0} onChange={(v) => setSubstrate({ width: v })} />
+            <Slider label={t("substrate.depth_mm")}     value={substrate.depth}         min={5}   max={200} step={1}   digits={0} onChange={(v) => setSubstrate({ depth: v })} />
+            <Slider label={t("substrate.thickness_mm")} value={substrate.thickness}     min={0.5} max={15}  step={0.1} digits={1} onChange={(v) => setSubstrate({ thickness: v })} />
+            <Slider label={t("substrate.corner_radius")} value={substrate.corner_radius} min={0}   max={12}  step={0.1} digits={1} onChange={(v) => setSubstrate({ corner_radius: v })} />
           </Section>
 
           {/* ── Position ─────────────────────────────────────────────────── */}
-          <Section title="Position">
-            <Slider label="Center X, mm" value={substrate.cx} min={-100} max={100} step={0.5} digits={1} onChange={(v) => setSubstrate({ cx: v })} />
-            <Slider label="Center Y, mm" value={substrate.cy} min={-100} max={100} step={0.5} digits={1} onChange={(v) => setSubstrate({ cy: v })} />
+          <Section title={t("substrate.position")}>
+            <Slider label={t("substrate.center_x")} value={substrate.cx} min={-100} max={100} step={0.5} digits={1} onChange={(v) => setSubstrate({ cx: v })} />
+            <Slider label={t("substrate.center_y")} value={substrate.cy} min={-100} max={100} step={0.5} digits={1} onChange={(v) => setSubstrate({ cy: v })} />
             <Button
               variant="outline"
               size="sm"
@@ -126,17 +128,17 @@ export function SubstrateTab() {
                 if (c) setSubstrate({ cx: c[0], cy: c[1] });
               }}
             >
-              Center under model
+              {t("substrate.center_under_model")}
             </Button>
           </Section>
 
           {/* ── Optical properties ───────────────────────────────────────── */}
-          <Section title="Optical">
-            <Slider label="Transmission" value={substrate.transmission} min={0}   max={1}   step={0.01} digits={2} onChange={(v) => setSubstrate({ transmission: v })} />
-            <Slider label="Roughness"    value={substrate.roughness}    min={0}   max={1}   step={0.01} digits={2} onChange={(v) => setSubstrate({ roughness: v })} />
-            <Slider label="IOR"          value={substrate.ior}          min={1.0} max={2.5} step={0.01} digits={2} onChange={(v) => setSubstrate({ ior: v })} />
+          <Section title={t("substrate.optical")}>
+            <Slider label={t("substrate.transmission")} value={substrate.transmission} min={0}   max={1}   step={0.01} digits={2} onChange={(v) => setSubstrate({ transmission: v })} />
+            <Slider label={t("substrate.roughness")}    value={substrate.roughness}    min={0}   max={1}   step={0.01} digits={2} onChange={(v) => setSubstrate({ roughness: v })} />
+            <Slider label={t("substrate.ior")}          value={substrate.ior}          min={1.0} max={2.5} step={0.01} digits={2} onChange={(v) => setSubstrate({ ior: v })} />
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[12px] text-muted-foreground">Tint color</span>
+              <span className="text-[12px] text-muted-foreground">{t("substrate.tint_color")}</span>
               <input
                 type="color"
                 value={substrate.color}
@@ -147,22 +149,22 @@ export function SubstrateTab() {
           </Section>
 
           {/* ── Surface texture ───────────────────────────────────────────── */}
-          <Section title="Surface texture">
+          <Section title={t("substrate.surface_texture")}>
             <div className="grid grid-cols-4 gap-1.5">
-              {TEXTURES.map((t) => (
+              {TEXTURES.map((tex) => (
                 <button
-                  key={t.key}
+                  key={tex.key}
                   type="button"
-                  title={t.tip}
-                  onClick={() => setSubstrate({ texture: t.key })}
+                  title={t(tex.tipKey)}
+                  onClick={() => setSubstrate({ texture: tex.key })}
                   className={cn(
                     "h-8 rounded-lg text-[10px] font-medium border transition-all",
-                    substrate.texture === t.key
+                    substrate.texture === tex.key
                       ? "bg-primary text-primary-foreground border-primary shadow-sm"
                       : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
                   )}
                 >
-                  {t.label}
+                  {t(tex.labelKey)}
                 </button>
               ))}
             </div>
@@ -181,21 +183,21 @@ export function SubstrateTab() {
               icon={<ImagePlus className="w-3.5 h-3.5" />}
               onClick={() => subTexInput.current?.click()}
             >
-              Load height map
+              {t("substrate.load_height_map")}
             </Button>
             {subTexName && (
               <p className="text-[11px] text-muted-foreground truncate">
-                Map: <span className="text-foreground/80 font-mono">{subTexName}</span>
+                {t("substrate.map_label")} <span className="text-foreground/80 font-mono">{subTexName}</span>
               </p>
             )}
 
             {substrate.texture !== "none" && (
               <>
-                <Slider label="Scale, mm" value={substrate.texture_scale}    min={0.01} max={8}   step={0.01} digits={2} onChange={(v) => setSubstrate({ texture_scale: v })} />
-                <Slider label="Strength"  value={substrate.texture_strength} min={0}    max={2}   step={0.05} digits={2} onChange={(v) => setSubstrate({ texture_strength: v })} />
-                <Slider label="Rotation"  value={substrate.texture_rotation} min={0}    max={360} step={5}    digits={0} unit="°" onChange={(v) => setSubstrate({ texture_rotation: v })} />
+                <Slider label={t("substrate.scale_mm")} value={substrate.texture_scale}    min={0.01} max={8}   step={0.01} digits={2} onChange={(v) => setSubstrate({ texture_scale: v })} />
+                <Slider label={t("substrate.strength")}  value={substrate.texture_strength} min={0}    max={2}   step={0.05} digits={2} onChange={(v) => setSubstrate({ texture_strength: v })} />
+                <Slider label={t("substrate.rotation")}  value={substrate.texture_rotation} min={0}    max={360} step={5}    digits={0} unit="°" onChange={(v) => setSubstrate({ texture_rotation: v })} />
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-muted-foreground">Direction</span>
+                  <span className="text-[11px] text-muted-foreground">{t("substrate.direction")}</span>
                   <div className="flex gap-1 ml-auto">
                     {([false, true] as const).map((inv) => (
                       <button
@@ -209,7 +211,7 @@ export function SubstrateTab() {
                             : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
                         )}
                       >
-                        {inv ? "Concave" : "Convex"}
+                        {inv ? t("substrate.concave") : t("substrate.convex")}
                       </button>
                     ))}
                   </div>

@@ -16,16 +16,17 @@ import {
 import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
 import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next";
 
 type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly";
 
-const TYPES: { key: FigType; label: string; Icon: typeof Box; tip: string }[] = [
-  { key: "top",      label: "Top - L, W, h_p",   Icon: Grid2x2,  tip: "Top view with L, W and pore spacing h_p" },
-  { key: "front",    label: "Front - H, h_l, d", Icon: Rows3,    tip: "Front view with H, layer height h_l and strand diameter d" },
-  { key: "iso",      label: "Isometric",         Icon: Box,      tip: "Isometric view with CAD axis triad" },
-  { key: "combined", label: "Combined (a, b)",   Icon: Columns2, tip: "Two-panel figure: (a) top + (b) front" },
-  { key: "layer_by_layer", label: "Layer-by-Layer", Icon: Layers, tip: "Three-panel figure: (a) Layer 1, (b) Mid-print, (c) Full" },
-  { key: "assembly", label: "Assembly Sequence", Icon: Scissors, tip: "Three-panel figure: (a) Exploded, (b) Trimmed, (c) Final Stack" },
+const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
+  { key: "top",            Icon: Grid2x2 },
+  { key: "front",          Icon: Rows3 },
+  { key: "iso",            Icon: Box },
+  { key: "combined",       Icon: Columns2 },
+  { key: "layer_by_layer", Icon: Layers },
+  { key: "assembly",       Icon: Scissors },
 ];
 
 const RES = [
@@ -224,6 +225,7 @@ function getDimensionsForType(type: FigType): { id: string; label: string }[] {
 }
 
 export function FiguresTab() {
+  const { t } = useTranslation();
   const params = useApp((s) => s.scaffold);
   const material = useApp((s) => s.material);
   const parsed = useApp((s) => s.parsed);
@@ -982,27 +984,27 @@ export function FiguresTab() {
     <>
       <Section title="Figure type">
         <div className="grid grid-cols-1 gap-1.5">
-          {TYPES.map((t) => {
-            const isDisabled = t.key === "assembly" && !params.electrodes_enabled;
+          {TYPES.map((ft) => {
+            const isDisabled = ft.key === "assembly" && !params.electrodes_enabled;
             return (
               <button
-                key={t.key}
+                key={ft.key}
                 type="button"
-                title={isDisabled ? "Enable electrodes in Scaffold / FEM settings to unlock this view" : t.tip}
+                title={isDisabled ? t("figures.requires_electrodes") : t(`figures.type_tip_${ft.key}`)}
                 disabled={isDisabled}
-                onClick={() => setType(t.key)}
+                onClick={() => setType(ft.key)}
                 className={cn(
                   "flex items-center gap-2.5 px-2.5 h-9 rounded-lg border text-[12px] font-medium transition-colors text-left",
-                  type === t.key
+                  type === ft.key
                     ? "border-primary bg-primary/10 text-foreground"
                     : "border-border/50 bg-card/40 text-muted-foreground hover:bg-card/70",
                   isDisabled && "opacity-40 cursor-not-allowed hover:bg-card/40",
                 )}
               >
-                <t.Icon className="w-4 h-4 shrink-0 text-primary" />
+                <ft.Icon className="w-4 h-4 shrink-0 text-primary" />
                 <div className="flex flex-col">
-                  <span>{t.label}</span>
-                  {isDisabled && <span className="text-[10px] text-destructive">Requires electrodes</span>}
+                  <span>{t(`figures.type_${ft.key}`)}</span>
+                  {isDisabled && <span className="text-[10px] text-destructive">{t("figures.requires_electrodes")}</span>}
                 </div>
               </button>
             );

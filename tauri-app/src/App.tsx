@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { message } from "@tauri-apps/plugin-dialog";
+import { useTranslation } from "react-i18next";
 import { FemProgressOverlay } from "@/components/FemProgressOverlay";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { saveProjectToPath, saveProjectAsToDisk, pathStem } from "@/lib/project";
@@ -29,6 +30,7 @@ import { type ParseResult } from "@/lib/types";
  *   └──────────────────────────────────────────────┘
  */
 export default function App() {
+  const { t } = useTranslation();
   const setLoaded = useApp((s) => s.setLoaded);
   const setTab    = useApp((s) => s.setTab);
   const tab       = useApp((s) => s.tab);
@@ -73,19 +75,19 @@ export default function App() {
 
       try {
         const choice = await message(
-          "You have unsaved changes. Do you want to save them before closing?",
+          t("dialog.save_changes_message"),
           {
-            title: "Save Changes",
+            title: t("dialog.save_changes_title"),
             kind: "warning",
             buttons: {
-              yes: "Save",
-              no: "Don't Save",
-              cancel: "Cancel",
+              yes: t("dialog.save_button"),
+              no: t("dialog.dont_save_button"),
+              cancel: t("dialog.cancel_button"),
             },
           }
         );
 
-        if (choice === "Save") {
+        if (choice === t("dialog.save_button")) {
           const { projectPath, projectName, getProject, markProjectSaved } = useApp.getState();
           if (projectPath) {
             const res = await saveProjectToPath(projectPath, getProject());
@@ -93,8 +95,8 @@ export default function App() {
               markProjectSaved(res.path);
               await getCurrentWindow().destroy();
             } else if (res.error) {
-              await message(`Failed to save project: ${res.error}`, {
-                title: "Save Error",
+              await message(t("dialog.save_error_message", { error: res.error }), {
+                title: t("dialog.save_error_title"),
                 kind: "error",
               });
             }
@@ -104,13 +106,13 @@ export default function App() {
               markProjectSaved(res.path, pathStem(res.path));
               await getCurrentWindow().destroy();
             } else if (res.error) {
-              await message(`Failed to save project: ${res.error}`, {
-                title: "Save Error",
+              await message(t("dialog.save_error_message", { error: res.error }), {
+                title: t("dialog.save_error_title"),
                 kind: "error",
               });
             }
           }
-        } else if (choice === "Don't Save") {
+        } else if (choice === t("dialog.dont_save_button")) {
           await getCurrentWindow().destroy();
         }
       } catch (err) {
@@ -121,7 +123,7 @@ export default function App() {
     return () => {
       unlistenCloseP.then((unlisten) => unlisten());
     };
-  }, []);
+  }, [t]);
 
   // ── FEM progress events → store (drives the blurred progress overlay) ─────
   useEffect(() => {

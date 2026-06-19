@@ -14,5 +14,5 @@ pub static NvOptimusEnablement: u32 = 1;
 pub static AmdPowerXpressRequestHighPerformance: i32 = 1;
 
 fn main() {
-    gcode_studio_lib::run()
+    diw_forge_lib::run()
 }

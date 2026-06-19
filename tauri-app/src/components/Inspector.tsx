@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { useApp } from "@/store";
 import { type Tab } from "@/lib/types";
@@ -15,20 +16,6 @@ import { FiguresTab }  from "@/components/tabs/FiguresTab";
 import { MaterialBall } from "@/components/ui/MaterialBall";
 import { PRESET_COLORS } from "@/lib/materialBallRenderer";
 
-const TITLES: Record<Tab, { title: string; sub: string }> = {
-  file:      { title: "File",      sub: "Open and inspect G-code" },
-  project:   { title: "Project",   sub: "Structures · parameters · copy tables" },
-  figures:   { title: "Figures",   sub: "Dimensioned views · vector SVG export" },
-  material:  { title: "Material",  sub: "Presets · fine-tune · save" },
-  settings:  { title: "Settings",  sub: "Theme · decimal precision · render preferences" },
-  layers:    { title: "Layers",    sub: "Range and section filters" },
-  export:    { title: "Export",    sub: "Triangle mesh · CAD B-Rep · G-code" },
-  scaffold:  { title: "Scaffold",  sub: "Parametric U-shape lattice" },
-  substrate: { title: "Substrate", sub: "Glass print plate" },
-  simulate:  { title: "DIW",       sub: "DIW print simulation" },
-  fem:       { title: "FEM prep",  sub: "Simulation-ready B-Rep cap sweep" },
-};
-
 // ── Spring presets ──────────────────────────────────────────────────────────
 const CONTENT_SPRING = {
   y:       { type: "spring" as const, stiffness: 360, damping: 26, mass: 0.65 },
@@ -36,8 +23,8 @@ const CONTENT_SPRING = {
 };
 
 export function Inspector() {
+  const { t } = useTranslation();
   const tab  = useApp((s) => s.tab);
-  const meta = TITLES[tab];
 
   return (
     <div className="w-[320px] h-full flex flex-col glass-panel">
@@ -56,10 +43,10 @@ export function Inspector() {
             transition={{ duration: 0.13, ease: [0.16, 1, 0.3, 1] }}
           >
             <h2 className="text-[14px] font-semibold tracking-tight leading-none">
-              {meta.title}
+              {t(`tabs.${tab}`)}
             </h2>
             <p className="text-[11px] text-muted-foreground mt-[7px] leading-snug">
-              {meta.sub}
+              {t(`tabs_sub.${tab}`)}
             </p>
           </motion.div>
         </AnimatePresence>

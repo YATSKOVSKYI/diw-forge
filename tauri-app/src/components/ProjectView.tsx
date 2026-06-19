@@ -6,6 +6,7 @@ import {
   PROJECT_ROWS, tableToTSV, tableToMarkdown, structureToTSV,
 } from "@/lib/projectTable";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next";
 
 // Width of the floating ActivityBar + Inspector panels (kept clear on the left).
 const PANEL_W = 60 + 320;
@@ -37,6 +38,7 @@ async function copyText(text: string): Promise<boolean> {
  * structure in the project, copyable to Excel (TSV) or Markdown (LLM/notes).
  */
 export function ProjectView() {
+  const { t } = useTranslation();
   const structures   = useApp((s) => s.structures);
   const activeId     = useApp((s) => s.activeId);
   const projectName  = useApp((s) => s.projectName);
@@ -63,31 +65,33 @@ export function ProjectView() {
         <div className="flex items-end justify-between gap-4 mb-5">
           <div>
             <div className="flex items-center gap-2 text-muted-foreground text-[11px] uppercase tracking-wider font-medium">
-              <Table2 className="w-3.5 h-3.5" /> Project
+              <Table2 className="w-3.5 h-3.5" /> {t("project.overview")}
             </div>
             <h1 className="text-[22px] font-semibold tracking-tight mt-0.5">
               {projectName}
             </h1>
             <p className="text-[12px] text-muted-foreground mt-0.5">
-              {structures.length} structure{structures.length === 1 ? "" : "s"} ·
-              parameters &amp; derived geometry
+              {t("project.structures_count", { count: structures.length })} ·
+              {t("project.params_and_geometry")}
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <CopyButton
-              label="Copy table"
-              hint="Tab-separated — paste into Excel / Sheets"
+              label={t("project.copy_table")}
+              hint={t("project.copy_table_hint")}
               icon={<Table2 className="w-3.5 h-3.5" />}
               done={copied === "tsv"}
               onClick={() => copy("tsv", tableToTSV(structures))}
+              t={t}
             />
             <CopyButton
-              label="Markdown"
-              hint="Markdown table — paste into notes / LLMs"
+              label={t("project.copy_markdown")}
+              hint={t("project.copy_markdown_hint")}
               icon={<FileText className="w-3.5 h-3.5" />}
               done={copied === "md"}
               onClick={() => copy("md", tableToMarkdown(structures))}
+              t={t}
             />
           </div>
         </div>
@@ -99,7 +103,7 @@ export function ProjectView() {
               <thead>
                 <tr className="bg-secondary/40">
                   <th className="sticky left-0 z-10 bg-secondary/60 backdrop-blur-sm text-left font-medium text-muted-foreground px-3 py-2.5 min-w-[150px] border-b border-border/60">
-                    Parameter
+                    {t("project.parameter")}
                   </th>
                   {structures.map((s, i) => {
                     const isActive = s.id === activeId;
@@ -111,7 +115,7 @@ export function ProjectView() {
                           "px-3 py-2 text-left border-b border-border/60 cursor-pointer transition-colors min-w-[120px]",
                           isActive ? "bg-primary/12" : "hover:bg-secondary/50",
                         )}
-                        title="Click to view this structure"
+                        title={t("project.click_to_view")}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
@@ -129,7 +133,7 @@ export function ProjectView() {
                           </div>
                           <button
                             type="button"
-                            title="Copy this structure"
+                            title={t("project.copy_structure")}
                             onClick={(e) => { e.stopPropagation(); copy(`col-${s.id}`, structureToTSV(s)); }}
                             className="shrink-0 w-5 h-5 rounded flex items-center justify-center text-muted-foreground/60 hover:text-foreground hover:bg-background/60"
                           >
@@ -179,14 +183,7 @@ export function ProjectView() {
         </div>
 
         <p className="text-[11px] text-muted-foreground/70 mt-3">
-          Symbols follow the source figure — {" "}
-          <span className="font-serif italic">L</span>,{" "}
-          <span className="font-serif italic">W</span>,{" "}
-          <span className="font-serif italic">H</span> overall extents;{" "}
-          <span className="font-serif italic">d</span> filament diameter;{" "}
-          <span className="font-serif italic">h<sub className="text-[0.7em]">p</sub></span> in-plane spacing;{" "}
-          <span className="font-serif italic">h<sub className="text-[0.7em]">ℓ</sub></span> layer height.
-          Volume, surface area and mass are derived from the printed centre-line path.
+          {t("project.symbols_note")}
         </p>
       </div>
     </div>
@@ -194,10 +191,10 @@ export function ProjectView() {
 }
 
 function CopyButton({
-  label, hint, icon, done, onClick,
+  label, hint, icon, done, onClick, t,
 }: {
   label: string; hint: string; icon: React.ReactNode;
-  done: boolean; onClick: () => void;
+  done: boolean; onClick: () => void; t: (key: string) => string;
 }) {
   return (
     <button
@@ -223,18 +220,19 @@ function CopyButton({
           {done ? <Check className="w-3.5 h-3.5" /> : icon}
         </motion.span>
       </AnimatePresence>
-      {done ? "Copied" : label}
+      {done ? t("project.copied") : label}
     </button>
   );
 }
 
 /** Empty placeholder shown when there are no structures (defensive). */
 export function ProjectEmpty() {
+  const { t } = useTranslation();
   return (
     <div className="absolute inset-0 z-10 flex items-center justify-center" style={{ paddingLeft: PANEL_W }}>
       <div className="flex flex-col items-center gap-2 text-muted-foreground">
         <Box className="w-8 h-8 opacity-40" />
-        <p className="text-[13px]">No structures yet — add one in the bar above.</p>
+        <p className="text-[13px]">{t("project.no_structures")}</p>
       </div>
     </div>
   );

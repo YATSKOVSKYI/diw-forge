@@ -12,6 +12,7 @@
  * Avoiding CSS translate on the motion element prevents Framer Motion
  * from clobbering the horizontal offset when it injects its own y-transform.
  */
+import { useTranslation } from "react-i18next";
 import { useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Play, Pause, RotateCcw, Gauge } from "lucide-react";
@@ -44,6 +45,7 @@ interface Props {
 }
 
 export function SimBar({ totalSegments, onSeek }: Props) {
+  const { t } = useTranslation();
   const sim    = useApp((s) => s.sim);
   const setSim = useApp((s) => s.setSim);
 
@@ -116,7 +118,7 @@ export function SimBar({ totalSegments, onSeek }: Props) {
               <button
                 type="button"
                 onClick={togglePlay}
-                title={sim.playing ? "Pause" : "Play"}
+                title={sim.playing ? t("simbar.pause") : t("simbar.play")}
                 className={cn(
                   "flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center",
                   "transition-colors",
@@ -134,7 +136,7 @@ export function SimBar({ totalSegments, onSeek }: Props) {
               <button
                 type="button"
                 onClick={reset}
-                title="Reset to start"
+                title={t("simbar.reset_tip")}
                 className={cn(
                   "flex-shrink-0 w-8 h-8 rounded-xl flex items-center justify-center",
                   "bg-secondary/60 text-muted-foreground hover:text-foreground hover:bg-accent",
@@ -180,8 +182,8 @@ export function SimBar({ totalSegments, onSeek }: Props) {
 
                 {/* Distance counter */}
                 <div className="flex justify-between text-[10px] text-muted-foreground tabular-nums">
-                  <span>{currentMm.toFixed(1)} mm</span>
-                  <span>{totalSegments.toFixed(0)} mm total</span>
+                  <span>{t("simbar.current_mm", { value: currentMm.toFixed(1) })}</span>
+                  <span>{t("simbar.total_mm", { value: totalSegments.toFixed(0) })}</span>
                 </div>
               </div>
 
@@ -189,7 +191,7 @@ export function SimBar({ totalSegments, onSeek }: Props) {
               <div className="flex-shrink-0 flex items-center gap-1">
                 <div className="flex flex-col items-center gap-0.5 mr-0.5">
                   <Gauge className="w-3 h-3 text-muted-foreground" />
-                  <span className="text-[8px] text-muted-foreground leading-none">Speed</span>
+                  <span className="text-[8px] text-muted-foreground leading-none">{t("simbar.speed")}</span>
                 </div>
                 <div className="flex gap-px rounded-lg border border-border/60 overflow-hidden bg-secondary/40">
                   {SPEED_PRESETS.map((p) => (

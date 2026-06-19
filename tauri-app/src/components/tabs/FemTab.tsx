@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
@@ -38,6 +39,7 @@ import { FemSimulation } from "@/components/tabs/FemSimulation";
 function fmt(v: number, d = 3) { return v.toFixed(d); }
 
 function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(true);
 
   const hasY = info.cut_y_min !== null || info.cut_y_max !== null;
@@ -53,7 +55,7 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
       >
         <div className="flex items-center gap-2">
           <Ruler className="w-4 h-4 shrink-0 text-sky-400" />
-          <span className="text-[11px] font-medium text-foreground">Trim Planes</span>
+          <span className="text-[11px] font-medium text-foreground">{t("fem.trim_planes")}</span>
           <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-sky-500/10 text-sky-400">
             {info.planes_active} active
           </span>
@@ -66,7 +68,7 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
 
           {/* Reference bounds */}
           <div className="rounded-md border border-border/30 bg-muted/5 p-2 space-y-1">
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-1">Reference bounds</div>
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-1">{t("fem.reference_bounds")}</div>
             <div className="flex justify-between text-muted-foreground font-mono">
               <span>Y</span>
               <span>{fmt(info.ref_y_lo)} → {fmt(info.ref_y_hi)} mm</span>
@@ -80,16 +82,16 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
           {/* Y cut planes */}
           {hasY && (
             <div className="rounded-md border border-sky-500/20 bg-sky-500/5 p-2 space-y-1">
-              <div className="text-[9px] font-semibold uppercase tracking-wider text-sky-400/80 mb-1">Y cut planes</div>
+              <div className="text-[9px] font-semibold uppercase tracking-wider text-sky-400/80 mb-1">{t("fem.y_cut_planes")}</div>
               {info.cut_y_min !== null && (
                 <div className="flex justify-between font-mono text-foreground/80">
-                  <span className="text-muted-foreground">Lower (front)</span>
+                  <span className="text-muted-foreground">{t("fem.lower_front")}</span>
                   <span className="text-sky-300">y = {fmt(info.cut_y_min)}</span>
                 </div>
               )}
               {info.cut_y_max !== null && (
                 <div className="flex justify-between font-mono text-foreground/80">
-                  <span className="text-muted-foreground">Upper (back)</span>
+                  <span className="text-muted-foreground">{t("fem.upper_back")}</span>
                   <span className="text-sky-300">y = {fmt(info.cut_y_max)}</span>
                 </div>
               )}
@@ -99,10 +101,10 @@ function PlanesPanel({ info }: { info: TrimPlanesInfo }) {
           {/* X cut planes */}
           {hasX && (
             <div className="rounded-md border border-violet-500/20 bg-violet-500/5 p-2 space-y-1">
-              <div className="text-[9px] font-semibold uppercase tracking-wider text-violet-400/80 mb-1">X cut planes</div>
+              <div className="text-[9px] font-semibold uppercase tracking-wider text-violet-400/80 mb-1">{t("fem.x_cut_planes")}</div>
               {info.cut_x_min !== null && (
                 <div className="flex justify-between font-mono text-foreground/80">
-                  <span className="text-muted-foreground">Left</span>
+                  <span className="text-muted-foreground">{t("fem.left")}</span>
                   <span className="text-violet-300">x = {fmt(info.cut_x_min)}</span>
                 </div>
               )}

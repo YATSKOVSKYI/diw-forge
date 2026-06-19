@@ -1,13 +1,30 @@
+import { useTranslation } from "react-i18next";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
 import {
-  SECTION_COLOR, SECTION_LABEL, SECTION_TYPES, type SectionType,
+  SECTION_COLOR, SECTION_TYPES, type SectionType,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+/** Maps SectionType to its i18n key under the "sections." namespace. */
+const SECTION_I18N: Record<SectionType, string> = {
+  perimeter:       "sections.perimeter",
+  inner_perimeter: "sections.inner_perimeter",
+  infill:          "sections.infill",
+  solid_infill:    "sections.solid_infill",
+  support:         "sections.support",
+  skirt:           "sections.skirt",
+  brim:            "sections.brim",
+  bridge:          "sections.bridge",
+  raft:            "sections.raft",
+  travel:          "sections.travel",
+  unknown:         "sections.unknown",
+};
+
 export function LayersTab() {
+  const { t } = useTranslation();
   const parsed = useApp((s) => s.parsed);
   const layerMin = useApp((s) => s.layerMin);
   const layerMax = useApp((s) => s.layerMax);
@@ -21,37 +38,37 @@ export function LayersTab() {
   return (
     <>
       {parsed ? (
-        <Section title="Layer range">
+        <Section title={t("layers.layer_range")}>
           <Slider
-            label="From" unit=""
+            label={t("layers.from")} unit=""
             value={layerMin} min={0} max={layerMax} step={1} digits={0}
             onChange={(v) => setLayerMin(Math.round(v))}
           />
           <Slider
-            label="To" unit=""
+            label={t("layers.to")} unit=""
             value={layerMax} min={layerMin} max={parsed.layer_count - 1}
             step={1} digits={0}
             onChange={(v) => setLayerMax(Math.round(v))}
           />
           <p className="text-[11px] text-muted-foreground -mt-1">
-            {layerMax - layerMin + 1} / {parsed.layer_count} layers visible
+            {t("layers.visible_count", { visible: layerMax - layerMin + 1, total: parsed.layer_count })}
           </p>
         </Section>
       ) : (
         <Section>
           <p className="text-[12px] text-muted-foreground">
-            Load a G-code file to filter by layer.
+            {t("layers.no_file")}
           </p>
         </Section>
       )}
 
       <Section
-        title="Section filters"
+        title={t("layers.section_filters")}
         action={
           <div className="flex gap-1">
-            <Button size="sm" variant="ghost" onClick={() => setAllSections(true)}>All</Button>
-            <Button size="sm" variant="ghost" onClick={() => setAllSections(false)}>None</Button>
-            <Button size="sm" variant="ghost" onClick={invertSections}>Invert</Button>
+            <Button size="sm" variant="ghost" onClick={() => setAllSections(true)}>{t("layers.all")}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setAllSections(false)}>{t("layers.none")}</Button>
+            <Button size="sm" variant="ghost" onClick={invertSections}>{t("layers.invert")}</Button>
           </div>
         }
       >
@@ -60,6 +77,7 @@ export function LayersTab() {
             <SectionChip
               key={sec}
               section={sec}
+              label={t(SECTION_I18N[sec])}
               visible={sectionVisible[sec]}
               onClick={() => toggleSection(sec)}
             />
@@ -71,8 +89,8 @@ export function LayersTab() {
 }
 
 function SectionChip({
-  section, visible, onClick,
-}: { section: SectionType; visible: boolean; onClick: () => void }) {
+  section, label, visible, onClick,
+}: { section: SectionType; label: string; visible: boolean; onClick: () => void }) {
   const col = SECTION_COLOR[section];
   return (
     <button
@@ -94,7 +112,7 @@ function SectionChip({
         className="w-2 h-2 rounded-full"
         style={{ backgroundColor: col, opacity: visible ? 1 : 0.35 }}
       />
-      {SECTION_LABEL[section]}
+      {label}
     </button>
   );
 }

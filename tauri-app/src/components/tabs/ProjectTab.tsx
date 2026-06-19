@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Table2, FileText, Check, ArrowRight } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { useApp } from "@/store";
@@ -12,6 +13,7 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export function ProjectTab() {
+  const { t } = useTranslation();
   const structures = useApp((s) => s.structures);
   const activeId   = useApp((s) => s.activeId);
   const [copied, setCopied] = useState<string | null>(null);
@@ -31,19 +33,18 @@ export function ProjectTab() {
 
   return (
     <>
-      <Section title="Overview">
+      <Section title={t("project.overview")}>
         <div className="grid grid-cols-2 gap-2">
-          <Stat label="Structures" value={String(structures.length)} />
-          <Stat label="Σ Volume" value={`${totalVolume.toFixed(2)} cm³`} />
+          <Stat label={t("project.stat_structures")} value={String(structures.length)} />
+          <Stat label={t("project.stat_volume")} value={`${totalVolume.toFixed(2)} ${t("common.cm3")}`} />
         </div>
         <div className="flex items-start gap-2 mt-2 text-[11px] text-muted-foreground">
           <ArrowRight className="w-3.5 h-3.5 mt-0.5 shrink-0 text-primary" />
-          <span>The full comparison table is shown in the main view — copy it as a
-          whole or per structure there.</span>
+          <span>{t("project.table_hint")}</span>
         </div>
       </Section>
 
-      <Section title="Copy parameters">
+      <Section title={t("project.copy_parameters")}>
         <button
           type="button"
           onClick={() => copy("tsv", tableToTSV(structures))}
@@ -55,7 +56,7 @@ export function ProjectTab() {
           )}
         >
           {copied === "tsv" ? <Check className="w-3.5 h-3.5" /> : <Table2 className="w-3.5 h-3.5" />}
-          {copied === "tsv" ? "Copied for Excel" : "Copy all (Excel / TSV)"}
+          {copied === "tsv" ? t("project.copied_excel") : t("project.copy_excel")}
         </button>
         <button
           type="button"
@@ -68,11 +69,11 @@ export function ProjectTab() {
           )}
         >
           {copied === "md" ? <Check className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
-          {copied === "md" ? "Copied as Markdown" : "Copy all (Markdown)"}
+          {copied === "md" ? t("project.copied_markdown") : t("project.copy_markdown")}
         </button>
       </Section>
 
-      <Section title="Structures">
+      <Section title={t("project.structures")}>
         <div className="space-y-1">
           {structures.map((s, i) => (
             <div
@@ -90,7 +91,7 @@ export function ProjectTab() {
               </span>
               <span className="flex-1 truncate font-medium">{s.name}</span>
               <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-                {scaffoldMetrics(s.scaffold).volumeCm3.toFixed(2)} cm³
+                {scaffoldMetrics(s.scaffold).volumeCm3.toFixed(2)} {t("common.cm3")}
               </span>
             </div>
           ))}

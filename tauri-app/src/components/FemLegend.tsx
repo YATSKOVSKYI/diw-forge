@@ -5,6 +5,7 @@
 // Reads transient legend entries from the store (set by FemSimulation).
 
 import { useApp } from "@/store";
+import { useTranslation } from "react-i18next";
 
 // Matches `rainbow()` in lib/femViz.ts: t=0 → blue (hue 240°), t=1 → red (0°).
 // Vertical bar: top = max (red), bottom = min (blue).
@@ -12,6 +13,7 @@ const RAINBOW_CSS =
   "linear-gradient(to top, hsl(240,100%,50%), hsl(180,100%,50%), hsl(120,100%,50%), hsl(60,100%,50%), hsl(0,100%,50%))";
 
 export function FemLegend() {
+  const { t } = useTranslation();
   const tab = useApp((s) => s.tab);
   const legend = useApp((s) => s.femLegend);
 
@@ -66,7 +68,7 @@ export function FemLegend() {
                 className="w-4 h-4 rounded-sm border border-white/20"
                 style={{ background: e.color ?? "#ffffff" }}
               />
-              <span className="text-[9px] text-muted-foreground">fixed colour</span>
+              <span className="text-[9px] text-muted-foreground">{t("fem_sim.fixed_colour")}</span>
             </div>
           )}
 

@@ -8,6 +8,7 @@ import { sceneRef } from "@/lib/sceneRef";
 import { SimBar } from "@/components/SimBar";
 import { ViewCube } from "@/components/ViewCube";
 import { FemLegend } from "@/components/FemLegend";
+import { useTranslation } from "react-i18next";
 // draggingMaterial is managed by MaterialCard pointer events — no import needed here
 import {
   sectionVisibilityMask, type MeshData,
@@ -59,6 +60,7 @@ const PANEL_W = 60 + 320; // 380 px
  *   trigger re-renders.
  */
 export function Viewport() {
+  const { t } = useTranslation();
   const canvasRef  = useRef<HTMLCanvasElement>(null);
   const localScene = useRef<ThreeScene | null>(null);
   const cubeRef    = useRef<HTMLDivElement | null>(null);
@@ -89,8 +91,9 @@ export function Viewport() {
   const setStats   = useApp((s) => s.setRenderStats);
   const femProgressActive = useApp((s) => s.femProgress.active);
 
-  const sim    = useApp((s) => s.sim);
-  const setSim = useApp((s) => s.setSim);
+  const sim      = useApp((s) => s.sim);
+  const setSim   = useApp((s) => s.setSim);
+  const resetSim = useApp((s) => s.resetSim);
 
   // CAD B-Rep state
   const femMode = useApp((s) => s.femMode);
@@ -187,6 +190,7 @@ export function Viewport() {
     localScene.current?.setViewCubeEl(tab === "figures" ? null : cubeRef.current);
     localScene.current?.setCubeAxisEls(tab === "figures" ? [] : axisRefs.current);
     localScene.current?.setCubeLineEls(tab === "figures" ? [] : lineRefs.current);
+    if (tab !== "simulate" && sim.mode) resetSim();
   }, [tab]);
   useEffect(() => {
     if (!localScene.current) return;
@@ -285,7 +289,7 @@ export function Viewport() {
       const cmd = brepPrev ? "build_brep_preview" : "build_mesh";
       // Only surface the overlay if the build is genuinely slow.
       overlayTimer = setTimeout(() => {
-        if (!cancelled) setBuildMsg(brepPrev ? "Building B-Rep preview…" : "Building mesh…");
+        if (!cancelled) setBuildMsg(brepPrev ? t("common.building_brep") : t("common.building_mesh"));
       }, 300);
 
       try {
@@ -779,7 +783,7 @@ export function Viewport() {
               <button
                 type="button"
                 onClick={resetTr}
-                title="Reset Transform"
+                title={t("model.reset")}
                 className="p-1.5 rounded-lg hover:bg-accent/40 text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1.5 text-[11px] font-medium"
               >
                 <RotateCcw className="w-3.5 h-3.5" />

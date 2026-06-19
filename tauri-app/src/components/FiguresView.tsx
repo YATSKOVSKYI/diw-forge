@@ -1,5 +1,6 @@
 import { Images } from "lucide-react";
 import { useApp } from "@/store";
+import { useTranslation } from "react-i18next";
 
 // Clears the floating ActivityBar + Inspector on the left.
 const PANEL_W = 60 + 320;
@@ -11,6 +12,7 @@ const PANEL_W = 60 + 320;
  * render exactly as they will export.
  */
 export function FiguresView() {
+  const { t } = useTranslation();
   const figure = useApp((s) => s.figure);
   const selectedDimIds = useApp((s) => s.selectedDimIds);
   const setSelectedDimIds = useApp((s) => s.setSelectedDimIds);
@@ -58,7 +60,7 @@ export function FiguresView() {
           <div className="flex flex-col items-center gap-3 text-muted-foreground">
             <Images className="w-9 h-9 opacity-40" />
             <p className="text-[13px]">
-              Generate or open a model, then pick a figure type in the panel.
+              {t("figures.empty_hint")}
             </p>
           </div>
         )}

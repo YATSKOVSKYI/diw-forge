@@ -1,8 +1,10 @@
+import { useTranslation } from "react-i18next";
 import { Cpu, Circle } from "lucide-react";
 import { useApp } from "@/store";
 import { fmtCount, cn } from "@/lib/utils";
 
 export function StatusBar() {
+  const { t } = useTranslation();
   const fileName = useApp((s) => s.fileName);
   const parsed   = useApp((s) => s.parsed);
   const render   = useApp((s) => s.render);
@@ -27,21 +29,21 @@ export function StatusBar() {
           {parsed && (
             <>
               <Dot />
-              <span>{parsed.layer_count} layers</span>
+              <span>{t("statusbar.layers", { count: parsed.layer_count })}</span>
               <Dot />
-              <span>{fmtCount(parsed.segments.length)} segments</span>
+              <span>{t("statusbar.segments", { count: fmtCount(parsed.segments.length) })}</span>
             </>
           )}
         </>
       ) : (
-        <span>No file loaded - open a G-code or generate a scaffold</span>
+        <span>{t("statusbar.no_file")}</span>
       )}
 
       <div className="ml-auto flex items-center gap-2">
         {render.show_fps && (
           <div
             className="flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-border/60 bg-card/40"
-            title={`${stats.frame_ms.toFixed(1)} ms/frame`}
+            title={t("statusbar.ms_per_frame", { value: stats.frame_ms.toFixed(1) })}
           >
             <span
               className={cn(
@@ -54,7 +56,7 @@ export function StatusBar() {
               )}
             />
             <span className="text-[10px] font-mono tabular-nums">
-              {stats.fps || "--"} FPS
+              {t("statusbar.fps", { value: stats.fps || "--" })}
             </span>
           </div>
         )}
@@ -64,7 +66,7 @@ export function StatusBar() {
         >
           <Cpu className="w-3 h-3" />
           <span className="text-[10px] max-w-[240px] truncate">
-            {shortGpuLabel(stats.gpu)}
+            {shortGpuLabel(stats.gpu, t)}
           </span>
         </div>
       </div>
@@ -76,11 +78,11 @@ function Dot() {
   return <span className="text-muted-foreground/50">·</span>;
 }
 
-function shortGpuLabel(gpu: string): string {
+function shortGpuLabel(gpu: string, t: (key: string) => string): string {
   const normalized = gpu.replace(/^ANGLE \((.*)\)$/i, "$1");
-  if (/swiftshader|warp|software/i.test(normalized)) return "Software renderer";
-  if (/nvidia/i.test(normalized)) return normalized.match(/NVIDIA[^,)]*/i)?.[0] ?? "NVIDIA GPU";
-  if (/amd|radeon/i.test(normalized)) return normalized.match(/(AMD|Radeon)[^,)]*/i)?.[0] ?? "AMD GPU";
-  if (/intel/i.test(normalized)) return normalized.match(/Intel[^,)]*/i)?.[0] ?? "Intel GPU";
-  return normalized || "WebGL GPU";
+  if (/swiftshader|warp|software/i.test(normalized)) return t("statusbar.software_renderer");
+  if (/nvidia/i.test(normalized)) return normalized.match(/NVIDIA[^,)]*/i)?.[0] ?? t("statusbar.nvidia_gpu");
+  if (/amd|radeon/i.test(normalized)) return normalized.match(/(AMD|Radeon)[^,)]*/i)?.[0] ?? t("statusbar.amd_gpu");
+  if (/intel/i.test(normalized)) return normalized.match(/Intel[^,)]*/i)?.[0] ?? t("statusbar.intel_gpu");
+  return normalized || t("statusbar.webgl_gpu");
 }

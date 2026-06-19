@@ -16,6 +16,7 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import { ImagePlus, Save, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Section } from "@/components/ui/Section";
@@ -35,44 +36,44 @@ import {
 
 // ── Built-in presets ─────────────────────────────────────────────────────────
 
-const BUILT_IN: MaterialPreset[] = [
+const BUILT_IN: (MaterialPreset & { i18nKey: string })[] = [
   // ── Ceramics row ──────────────────────────────────────────────────────────
-  { id: "clay",      name: "Clay",      isBuiltIn: true,
+  { id: "clay",      name: "Clay",      isBuiltIn: true, i18nKey: "material.preset_clay",
     material: { ...DEFAULT_MATERIAL, preset: "clay",      override_color: true, color: "#c87941",
       metallic: 0.0, roughness: 0.90, clearcoat: 0.0,  clearcoat_roughness: 0.30, sheen: 0.35, sheen_color: "#c8a060" } },
-  { id: "porcelain", name: "Porcelain", isBuiltIn: true,
+  { id: "porcelain", name: "Porcelain", isBuiltIn: true, i18nKey: "material.preset_porcelain",
     material: { ...DEFAULT_MATERIAL, preset: "porcelain", override_color: true, color: "#e4d8cc",
       metallic: 0.0, roughness: 0.52, clearcoat: 0.65, clearcoat_roughness: 0.12, sheen: 0.0,  sheen_color: "#ffffff" } },
-  { id: "glazed",    name: "Glazed",    isBuiltIn: true,
+  { id: "glazed",    name: "Glazed",    isBuiltIn: true, i18nKey: "material.preset_glazed",
     material: { ...DEFAULT_MATERIAL, preset: "glazed",    override_color: true, color: "#4a8ec8",
       metallic: 0.0, roughness: 0.22, clearcoat: 0.92, clearcoat_roughness: 0.04, sheen: 0.0,  sheen_color: "#ffffff" } },
-  { id: "matte",     name: "Matte",     isBuiltIn: true,
+  { id: "matte",     name: "Matte",     isBuiltIn: true, i18nKey: "material.preset_matte",
     material: { ...DEFAULT_MATERIAL, preset: "matte",     override_color: true, color: "#b85c40",
       metallic: 0.0, roughness: 0.88, clearcoat: 0.0,  clearcoat_roughness: 0.20, sheen: 0.0,  sheen_color: "#ffffff" } },
   // ── General row ───────────────────────────────────────────────────────────
-  { id: "satin",  name: "Satin",  isBuiltIn: true,
+  { id: "satin",  name: "Satin",  isBuiltIn: true, i18nKey: "material.preset_satin",
     material: { ...DEFAULT_MATERIAL, preset: "satin",  override_color: true, color: "#c8a0c0",
       metallic: 0.0, roughness: 0.42, clearcoat: 0.30, clearcoat_roughness: 0.25, sheen: 0.0, sheen_color: "#ffffff" } },
-  { id: "gloss",  name: "Gloss",  isBuiltIn: true,
+  { id: "gloss",  name: "Gloss",  isBuiltIn: true, i18nKey: "material.preset_gloss",
     material: { ...DEFAULT_MATERIAL, preset: "gloss",  override_color: true, color: "#8c1f1f",
       metallic: 0.0, roughness: 0.06, clearcoat: 0.85, clearcoat_roughness: 0.05, sheen: 0.0, sheen_color: "#ffffff" } },
-  { id: "metal",  name: "Metal",  isBuiltIn: true,
+  { id: "metal",  name: "Metal",  isBuiltIn: true, i18nKey: "material.preset_metal",
     material: { ...DEFAULT_MATERIAL, preset: "metal",  override_color: true, color: "#9eaabc",
       metallic: 1.0, roughness: 0.55, clearcoat: 0.0,  clearcoat_roughness: 0.20, sheen: 0.0, sheen_color: "#ffffff" } },
-  { id: "polish", name: "Polish", isBuiltIn: true,
+  { id: "polish", name: "Polish", isBuiltIn: true, i18nKey: "material.preset_polish",
     material: { ...DEFAULT_MATERIAL, preset: "polish", override_color: true, color: "#c8a840",
       metallic: 1.0, roughness: 0.06, clearcoat: 0.0,  clearcoat_roughness: 0.20, sheen: 0.0, sheen_color: "#ffffff" } },
 ];
 
-const TEXTURES: { key: MaterialTexture; label: string; tip: string }[] = [
-  { key: "none",      label: "None",      tip: "No surface texture" },
-  { key: "rough",     label: "Rough",     tip: "Multi-octave sine noise (unglazed clay)" },
-  { key: "noise",     label: "Noise",     tip: "Fractal value noise — organic bumps" },
-  { key: "cells",     label: "Cells",     tip: "Voronoi cells — cracked ceramic" },
-  { key: "ripple",    label: "Ripple",    tip: "Diagonal wave (thrown-pottery marks)" },
-  { key: "scratches", label: "Scratches", tip: "Fine parallel scratch lines" },
-  { key: "brushed",   label: "Brushed",   tip: "Parallel ridges — lathe marks" },
-  { key: "fabric",    label: "Fabric",    tip: "Woven textile impression" },
+const TEXTURES: { key: MaterialTexture; labelKey: string; tipKey: string }[] = [
+  { key: "none",      labelKey: "material.texture_none",      tipKey: "material.texture_tip_none" },
+  { key: "rough",     labelKey: "material.texture_rough",     tipKey: "material.texture_tip_rough" },
+  { key: "noise",     labelKey: "material.texture_noise",     tipKey: "material.texture_tip_noise" },
+  { key: "cells",     labelKey: "material.texture_cells",     tipKey: "material.texture_tip_cells" },
+  { key: "ripple",    labelKey: "material.texture_ripple",    tipKey: "material.texture_tip_ripple" },
+  { key: "scratches", labelKey: "material.texture_scratches", tipKey: "material.texture_tip_scratches" },
+  { key: "brushed",   labelKey: "material.texture_brushed",   tipKey: "material.texture_tip_brushed" },
+  { key: "fabric",    labelKey: "material.texture_fabric",    tipKey: "material.texture_tip_fabric" },
 ];
 
 // ── Module-level drag state (also read by Viewport.tsx if needed) ─────────────
@@ -82,6 +83,7 @@ export function clearDraggingMaterial() { draggingMaterial = null; }
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function MaterialTab() {
+  const { t } = useTranslation();
   const mat                  = useApp((s) => s.material);
   const setMaterial          = useApp((s) => s.setMaterial);
   const userPresets          = useApp((s) => s.userPresets);
@@ -161,7 +163,7 @@ export function MaterialTab() {
   return (
     <>
       {/* ── Built-in presets ───────────────────────────────────────────── */}
-      <Section title="Ceramics">
+      <Section title={t("material.ceramics")}>
         <div className="grid grid-cols-4 gap-2">
           {BUILT_IN.slice(0, 4).map((p) => (
             <MaterialCard key={p.id} preset={p} active={activeId === p.id}
@@ -170,7 +172,7 @@ export function MaterialTab() {
         </div>
       </Section>
 
-      <Section title="General">
+      <Section title={t("material.general")}>
         <div className="grid grid-cols-4 gap-2">
           {BUILT_IN.slice(4).map((p) => (
             <MaterialCard key={p.id} preset={p} active={activeId === p.id}
@@ -181,7 +183,7 @@ export function MaterialTab() {
 
       {/* ── User presets ───────────────────────────────────────────────── */}
       {userPresets.length > 0 && (
-        <Section title="My presets">
+        <Section title={t("material.my_presets")}>
           <div className="flex flex-wrap gap-2">
             {userPresets.map((p) => (
               <div key={p.id} className="relative group">
@@ -190,7 +192,7 @@ export function MaterialTab() {
                 {/* Delete button on hover */}
                 <button
                   type="button"
-                  title="Delete preset"
+                  title={t("material.delete_preset")}
                   onClick={() => delPreset(p.id)}
                   className={cn(
                     "absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full",
@@ -215,7 +217,7 @@ export function MaterialTab() {
             onClick={() => setShowFine((v) => !v)}
             className="flex items-center justify-between w-full text-left"
           >
-            <span>Fine-tune</span>
+            <span>{t("material.fine_tune")}</span>
             {showFine
               ? <ChevronUp className="w-3 h-3 text-muted-foreground" />
               : <ChevronDown className="w-3 h-3 text-muted-foreground" />}
@@ -240,7 +242,7 @@ export function MaterialTab() {
                     onChange={(e) => setMaterial({ override_color: e.target.checked, preset: "custom" })}
                     className="accent-primary w-3.5 h-3.5"
                   />
-                  <span className="text-[12px]">Override color</span>
+                  <span className="text-[12px]">{t("material.override_color")}</span>
                 </label>
                 {mat.override_color && (
                   <input
@@ -252,17 +254,17 @@ export function MaterialTab() {
                 )}
               </div>
 
-              <Slider label="Roughness"  value={mat.roughness}  min={0} max={1} step={0.01} digits={2} onChange={(v) => setMaterial({ roughness:  v, preset: "custom" })} />
-              <Slider label="Metallic"   value={mat.metallic}   min={0} max={1} step={0.01} digits={2} onChange={(v) => setMaterial({ metallic:   v, preset: "custom" })} />
-              <Slider label="Clearcoat"  value={mat.clearcoat}  min={0} max={1} step={0.01} digits={2} onChange={(v) => setMaterial({ clearcoat:  v, preset: "custom" })} />
+              <Slider label={t("material.roughness")}  value={mat.roughness}  min={0} max={1} step={0.01} digits={2} onChange={(v) => setMaterial({ roughness:  v, preset: "custom" })} />
+              <Slider label={t("material.metallic")}   value={mat.metallic}   min={0} max={1} step={0.01} digits={2} onChange={(v) => setMaterial({ metallic:   v, preset: "custom" })} />
+              <Slider label={t("material.clearcoat")}  value={mat.clearcoat}  min={0} max={1} step={0.01} digits={2} onChange={(v) => setMaterial({ clearcoat:  v, preset: "custom" })} />
               {mat.clearcoat > 0.01 && (
-                <Slider label="CC roughness" value={mat.clearcoat_roughness} min={0} max={1} step={0.01} digits={2}
+                <Slider label={t("material.cc_roughness")} value={mat.clearcoat_roughness} min={0} max={1} step={0.01} digits={2}
                   onChange={(v) => setMaterial({ clearcoat_roughness: v, preset: "custom" })} />
               )}
-              <Slider label="Sheen" value={mat.sheen} min={0} max={1} step={0.01} digits={2} onChange={(v) => setMaterial({ sheen: v, preset: "custom" })} />
+              <Slider label={t("material.sheen")} value={mat.sheen} min={0} max={1} step={0.01} digits={2} onChange={(v) => setMaterial({ sheen: v, preset: "custom" })} />
               {mat.sheen > 0.01 && (
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-[11px] text-muted-foreground">Sheen color</span>
+                  <span className="text-[11px] text-muted-foreground">{t("material.sheen_color")}</span>
                   <input
                     type="color"
                     value={mat.sheen_color}
@@ -273,22 +275,22 @@ export function MaterialTab() {
               )}
 
               {/* Texture */}
-              <p className="text-[11px] text-muted-foreground pt-0.5">Surface texture</p>
+              <p className="text-[11px] text-muted-foreground pt-0.5">{t("material.surface_texture")}</p>
               <div className="grid grid-cols-4 gap-1.5">
-                {TEXTURES.map((t) => (
+                {TEXTURES.map((tex) => (
                   <button
-                    key={t.key}
+                    key={tex.key}
                     type="button"
-                    title={t.tip}
-                    onClick={() => setMaterial({ texture: t.key, preset: "custom" })}
+                    title={t(tex.tipKey)}
+                    onClick={() => setMaterial({ texture: tex.key, preset: "custom" })}
                     className={cn(
                       "h-8 rounded-lg text-[10px] font-medium border transition-all",
-                      mat.texture === t.key
+                      mat.texture === tex.key
                         ? "bg-primary text-primary-foreground border-primary"
                         : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
                     )}
                   >
-                    {t.label}
+                    {t(tex.labelKey)}
                   </button>
                 ))}
               </div>
@@ -307,21 +309,21 @@ export function MaterialTab() {
                 icon={<ImagePlus className="w-3.5 h-3.5" />}
                 onClick={() => matTexInput.current?.click()}
               >
-                Load height map
+                {t("material.load_height_map")}
               </Button>
               {matTexName && (
                 <p className="text-[11px] text-muted-foreground truncate">
-                  Map: <span className="text-foreground/80 font-mono">{matTexName}</span>
+                  {t("material.map_label")} <span className="text-foreground/80 font-mono">{matTexName}</span>
                 </p>
               )}
 
               {mat.texture !== "none" && (
                 <>
-                  <Slider label="Scale, mm" value={mat.texture_scale}    min={0.01} max={8}   step={0.01} digits={2} onChange={(v) => setMaterial({ texture_scale: v })} />
-                  <Slider label="Strength"  value={mat.texture_strength} min={0}    max={3}   step={0.05} digits={2} onChange={(v) => setMaterial({ texture_strength: v })} />
-                  <Slider label="Rotation"  value={mat.texture_rotation} min={0}    max={360} step={5}    digits={0} unit="°" onChange={(v) => setMaterial({ texture_rotation: v })} />
+                  <Slider label={t("material.texture_scale")} value={mat.texture_scale}    min={0.01} max={8}   step={0.01} digits={2} onChange={(v) => setMaterial({ texture_scale: v })} />
+                  <Slider label={t("material.texture_strength")}  value={mat.texture_strength} min={0}    max={3}   step={0.05} digits={2} onChange={(v) => setMaterial({ texture_strength: v })} />
+                  <Slider label={t("material.texture_rotation")}  value={mat.texture_rotation} min={0}    max={360} step={5}    digits={0} unit="°" onChange={(v) => setMaterial({ texture_rotation: v })} />
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-muted-foreground">Direction</span>
+                    <span className="text-[11px] text-muted-foreground">{t("material.texture_direction")}</span>
                     <div className="flex gap-1 ml-auto">
                       {([false, true] as const).map((inv) => (
                         <button
@@ -335,7 +337,7 @@ export function MaterialTab() {
                               : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
                           )}
                         >
-                          {inv ? "Concave" : "Convex"}
+                          {inv ? t("material.concave") : t("material.convex")}
                         </button>
                       ))}
                     </div>
@@ -348,11 +350,11 @@ export function MaterialTab() {
       </Section>
 
       {/* ── Physical properties (FEM) ──────────────────────────────────── */}
-      <Section title="Physical properties">
+      <Section title={t("material.physical_properties")}>
         <label className="flex items-center justify-between gap-2">
           <div className="flex flex-col">
-            <span className="text-[12px] text-foreground">Electrical conductivity σ</span>
-            <span className="text-[10px] text-muted-foreground">Used by the FEM DC-conduction solver</span>
+            <span className="text-[12px] text-foreground">{t("material.conductivity_label")}</span>
+            <span className="text-[10px] text-muted-foreground">{t("material.conductivity_hint")}</span>
           </div>
           <span className="flex items-center gap-1">
             <input
@@ -365,17 +367,16 @@ export function MaterialTab() {
               }}
               className="w-24 h-7 px-2 text-right text-[12px] font-mono rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
             />
-            <span className="text-[10px] text-muted-foreground/70 w-10">S/mm</span>
+            <span className="text-[10px] text-muted-foreground/70 w-10">{t("material.conductivity_unit")}</span>
           </span>
         </label>
         <p className="text-[10px] text-muted-foreground/70 leading-normal">
-          Conductive ceramic composites (graphene / SiC) typically fall in the
-          0.1 – 100 S/mm range depending on filler loading.
+          {t("material.conductivity_note")}
         </p>
       </Section>
 
       {/* ── Save / Update preset ───────────────────────────────────────── */}
-      <Section title="Save preset">
+      <Section title={t("material.save_preset")}>
         {/* Update button for active user preset */}
         {activeUserPreset && (
           <Button
@@ -386,7 +387,7 @@ export function MaterialTab() {
             onClick={updateActivePreset}
             className="mb-2"
           >
-            Update "{activeUserPreset.name}"
+            {t("material.update_preset", { name: activeUserPreset.name })}
           </Button>
         )}
         {showSave ? (
@@ -394,7 +395,7 @@ export function MaterialTab() {
             <input
               autoFocus
               type="text"
-              placeholder="Preset name…"
+              placeholder={t("material.preset_name_placeholder")}
               value={saveName}
               onChange={(e) => setSaveName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") savePreset(); if (e.key === "Escape") setShowSave(false); }}
@@ -405,7 +406,7 @@ export function MaterialTab() {
               )}
             />
             <Button variant="primary" size="sm" onClick={savePreset} icon={<Save className="w-3 h-3" />}>
-              Save
+              {t("material.save")}
             </Button>
             <Button variant="outline" size="sm" onClick={() => setShowSave(false)}>✕</Button>
           </div>
@@ -417,14 +418,14 @@ export function MaterialTab() {
             icon={<Save className="w-3.5 h-3.5" />}
             onClick={() => { setShowSave(true); setSaveName(""); }}
           >
-            Save current as preset
+            {t("material.save_current")}
           </Button>
         )}
       </Section>
 
       {/* ── Hint ───────────────────────────────────────────────────────── */}
       <p className="text-[10px] text-muted-foreground/60 text-center pb-1 px-2">
-        Click to apply · Drag to viewport → model or substrate
+        {t("material.hint")}
       </p>
     </>
   );
@@ -440,12 +441,13 @@ export function MaterialTab() {
 //   → release over 3D viewport → raycast → apply to model or substrate
 
 interface CardProps {
-  preset:     MaterialPreset;
+  preset:     MaterialPreset & { i18nKey?: string };
   active:     boolean;
   onActivate?: () => void;
 }
 
 function MaterialCard({ preset, active, onActivate }: CardProps) {
+  const { t } = useTranslation();
   const setMaterial  = useApp((s) => s.setMaterial);
   const setSubstrate = useApp((s) => s.setSubstrate);
 
@@ -527,7 +529,7 @@ function MaterialCard({ preset, active, onActivate }: CardProps) {
             active ? "text-primary" : "text-muted-foreground",
           )}
         >
-          {preset.name}
+          {preset.i18nKey ? t(preset.i18nKey) : preset.name}
         </span>
       </div>
 

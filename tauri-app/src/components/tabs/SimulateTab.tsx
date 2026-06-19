@@ -1,19 +1,36 @@
+import { useTranslation } from "react-i18next";
 import { Play, Square, Route } from "lucide-react";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Button }   from "@/components/ui/Button";
 import { useApp }   from "@/store";
-import { SECTION_LABEL, SECTION_COLOR, type SectionType } from "@/lib/types";
+import { SECTION_COLOR, type SectionType } from "@/lib/types";
 import { fmtCount } from "@/lib/utils";
 import { cn }       from "@/lib/utils";
 
+/** Maps SectionType to its i18n key under the "sections." namespace. */
+const SECTION_I18N: Record<SectionType, string> = {
+  perimeter:       "sections.perimeter",
+  inner_perimeter: "sections.inner_perimeter",
+  infill:          "sections.infill",
+  solid_infill:    "sections.solid_infill",
+  support:         "sections.support",
+  skirt:           "sections.skirt",
+  brim:            "sections.brim",
+  bridge:          "sections.bridge",
+  raft:            "sections.raft",
+  travel:          "sections.travel",
+  unknown:         "sections.unknown",
+};
+
 /** Stats about the loaded path shown in the inspect panel. */
 function PathStats() {
+  const { t } = useTranslation();
   const parsed = useApp((s) => s.parsed);
   if (!parsed) {
     return (
       <p className="text-[12px] text-muted-foreground">
-        No model loaded — open a G-code file or generate a scaffold first.
+        {t("simulate.no_model")}
       </p>
     );
   }
@@ -31,10 +48,10 @@ function PathStats() {
   return (
     <>
       <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-        <Stat label="Layers"    value={String(parsed.layer_count)} />
-        <Stat label="Segments"  value={fmtCount(parsed.segments.length)} />
-        <Stat label="Extrusion" value={fmtCount(extrudeCount)} />
-        <Stat label="Travel"    value={fmtCount(travelCount)} />
+        <Stat label={t("simulate.stat_layers")}    value={String(parsed.layer_count)} />
+        <Stat label={t("simulate.stat_segments")}  value={fmtCount(parsed.segments.length)} />
+        <Stat label={t("simulate.stat_extrusion")} value={fmtCount(extrudeCount)} />
+        <Stat label={t("simulate.stat_travel")}    value={fmtCount(travelCount)} />
       </div>
       {/* Section breakdown */}
       <div className="flex flex-wrap gap-1 pt-0.5">
@@ -50,7 +67,7 @@ function PathStats() {
                 className="w-1.5 h-1.5 rounded-full flex-shrink-0"
                 style={{ background: SECTION_COLOR[type] ?? "#888" }}
               />
-              {SECTION_LABEL[type] ?? type}: {fmtCount(n)}
+              {t(SECTION_I18N[type]) ?? type}: {fmtCount(n)}
             </span>
           ))}
       </div>
@@ -59,6 +76,7 @@ function PathStats() {
 }
 
 export function SimulateTab() {
+  const { t } = useTranslation();
   const sim         = useApp((s) => s.sim);
   const setSim      = useApp((s) => s.setSim);
   const resetSim    = useApp((s) => s.resetSim);
@@ -78,7 +96,7 @@ export function SimulateTab() {
   return (
     <>
       {/* ── Activation ─────────────────────────────────────────────────────── */}
-      <Section title="DIW">
+      <Section title={t("simulate.title")}>
         {!sim.mode ? (
           <>
             <Button
@@ -89,11 +107,10 @@ export function SimulateTab() {
               icon={<Play className="w-4 h-4" />}
               onClick={enterSim}
             >
-              Start simulation
+              {t("simulate.start")}
             </Button>
             <p className="text-[11px] text-muted-foreground -mt-1">
-              Replays the print path segment by segment with an animated nozzle.
-              Use the playback bar at the bottom of the viewport.
+              {t("simulate.start_hint")}
             </p>
           </>
         ) : (
@@ -104,7 +121,7 @@ export function SimulateTab() {
               "text-[12px] font-medium",
             )}>
               <div className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-              Simulation active
+              {t("simulate.active")}
             </div>
             <Button
               variant="outline"
@@ -113,16 +130,16 @@ export function SimulateTab() {
               icon={<Square className="w-3.5 h-3.5" />}
               onClick={exitSim}
             >
-              Exit simulation
+              {t("simulate.exit")}
             </Button>
           </>
         )}
       </Section>
 
       {/* ── Speed ──────────────────────────────────────────────────────────── */}
-      <Section title="Playback speed">
+      <Section title={t("simulate.playback_speed")}>
         <Slider
-          label="Speed multiplier"
+          label={t("simulate.speed_multiplier")}
           unit="x"
           value={sim.speed}
           min={0.1}
@@ -132,29 +149,29 @@ export function SimulateTab() {
           onChange={(v) => setSim({ speed: v })}
         />
         <p className="text-[11px] text-muted-foreground -mt-1">
-          1.0x = real-time printing (based on print speeds set in the Build tab). Use the preset buttons on the playback bar for quick switching.
+          {t("simulate.speed_hint")}
         </p>
       </Section>
 
       {/* ── Path info ──────────────────────────────────────────────────────── */}
-      <Section title="Path info">
+      <Section title={t("simulate.path_info")}>
         <div className="flex items-center gap-2 pb-0.5">
           <Route className="w-3.5 h-3.5 text-muted-foreground" />
-          <span className="text-[12px] text-muted-foreground font-medium">Loaded model</span>
+          <span className="text-[12px] text-muted-foreground font-medium">{t("simulate.loaded_model")}</span>
         </div>
         <PathStats />
       </Section>
 
       {/* ── How-to ─────────────────────────────────────────────────────────── */}
-      <Section title="Controls">
+      <Section title={t("simulate.controls")}>
         <div className="space-y-1.5">
-          {[
-            ["Space",      "Play / Pause"],
-            ["Click bar",  "Seek to position"],
-            ["Drag bar",   "Scrub through path"],
-            ["×N buttons", "Change speed"],
-            ["↺ Reset",    "Return to start"],
-          ].map(([key, desc]) => (
+          {([
+            [t("simulate.ctrl_space"),  t("simulate.ctrl_space_desc")],
+            [t("simulate.ctrl_click"),  t("simulate.ctrl_click_desc")],
+            [t("simulate.ctrl_drag"),   t("simulate.ctrl_drag_desc")],
+            [t("simulate.ctrl_speed"),  t("simulate.ctrl_speed_desc")],
+            [t("simulate.ctrl_reset"),  t("simulate.ctrl_reset_desc")],
+          ] as const).map(([key, desc]) => (
             <div key={key} className="flex items-center gap-2.5">
               <kbd className={cn(
                 "px-1.5 py-0.5 rounded text-[10px] font-mono font-medium",
@@ -169,7 +186,7 @@ export function SimulateTab() {
       </Section>
 
       {/* ── Legend ─────────────────────────────────────────────────────────── */}
-      <Section title="Color legend">
+      <Section title={t("simulate.color_legend")}>
         <div className="grid grid-cols-2 gap-x-2 gap-y-1">
           {(Object.entries(SECTION_COLOR) as [SectionType, string][])
             .filter(([k]) => k !== "travel")
@@ -180,7 +197,7 @@ export function SimulateTab() {
                   style={{ background: color }}
                 />
                 <span className="text-[11px] text-muted-foreground">
-                  {SECTION_LABEL[type] ?? type}
+                  {t(SECTION_I18N[type]) ?? type}
                 </span>
               </div>
             ))}
