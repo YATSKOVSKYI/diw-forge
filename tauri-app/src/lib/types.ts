@@ -148,6 +148,78 @@ export interface FemLegendEntry {
   color?:   string;   // for `fixed`
 }
 
+// ── ANSYS FEM Results Viewer ───────────────────────────────────────────────
+
+export type AnsysFieldType = "voltage" | "current_density" | "current_magnitude" | "electric_field";
+export type ColormapPreset = "rainbow" | "viridis" | "plasma" | "coolwarm" | "jet" | "turbo";
+export type CrossSectionAxis = "X" | "Y" | "Z";
+
+export interface AnsysFieldDataset {
+  id:          string;
+  name:        string;
+  fileName:    string;
+  fieldType:   AnsysFieldType;
+  nodeCount:   number;
+  bounds:      { min: [number, number, number]; max: [number, number, number] };
+  scalarRange: { min: number; max: number };
+  hasVectors:  boolean;
+  nodes:       Float64Array;
+  scalars:     Float64Array;
+  vectors:     Float64Array | null;
+}
+
+export interface AnsysResultsState {
+  datasets:            AnsysFieldDataset[];
+  activeDatasetId:     string | null;
+  activeFieldType:     AnsysFieldType;
+  showGeometry:        boolean;
+  geometryOpacity:     number;
+  geometryWireframe:   boolean;
+  showField:           boolean;
+  fieldOpacity:        number;
+  colormap:            ColormapPreset;
+  colormapReverse:     boolean;
+  clampMin:            number;
+  clampMax:            number;
+  showVectors:         boolean;
+  vectorDensity:       number;
+  vectorScale:         number;
+  vectorNormalize:     boolean;
+  showStreamlines:     boolean;
+  streamlineDensity:   number;
+  streamlineMaxLength: number;
+  crossSectionEnabled: boolean;
+  crossSectionAxis:    CrossSectionAxis;
+  crossSectionPos:     number;
+  crossSectionShowBothHalves: boolean;
+}
+
+export const DEFAULT_ANSYS_RESULTS: AnsysResultsState = {
+  datasets:            [],
+  activeDatasetId:     null,
+  activeFieldType:     "voltage",
+  showGeometry:        true,
+  geometryOpacity:     0.35,
+  geometryWireframe:   false,
+  showField:           true,
+  fieldOpacity:        1.0,
+  colormap:            "rainbow",
+  colormapReverse:     false,
+  clampMin:            0,
+  clampMax:            1,
+  showVectors:         false,
+  vectorDensity:       4,
+  vectorScale:         1.0,
+  vectorNormalize:     false,
+  showStreamlines:     false,
+  streamlineDensity:   20,
+  streamlineMaxLength: 500,
+  crossSectionEnabled: false,
+  crossSectionAxis:    "Y",
+  crossSectionPos:     0.5,
+  crossSectionShowBothHalves: false,
+};
+
 export interface Structure {
   id:           string;
   name:         string;
@@ -331,7 +403,7 @@ export const SECTION_COLOR: Record<SectionType, string> = {
 
 export type Tab =
   | "file" | "material" | "settings" | "layers"
-  | "export" | "scaffold" | "substrate" | "simulate" | "fem" | "project" | "figures";
+  | "export" | "scaffold" | "substrate" | "simulate" | "fem" | "results" | "project" | "figures";
 
 /** A saved material configuration — either a built-in preset or a user creation. */
 export interface MaterialPreset {

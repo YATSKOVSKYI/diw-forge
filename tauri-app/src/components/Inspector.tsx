@@ -13,6 +13,7 @@ import { SimulateTab } from "@/components/tabs/SimulateTab";
 import { FemTab }      from "@/components/tabs/FemTab";
 import { ProjectTab }  from "@/components/tabs/ProjectTab";
 import { FiguresTab }  from "@/components/tabs/FiguresTab";
+import { ResultsTab }  from "@/components/tabs/ResultsTab";
 import { MaterialBall } from "@/components/ui/MaterialBall";
 import { PRESET_COLORS } from "@/lib/materialBallRenderer";
 
@@ -99,6 +100,7 @@ function TabContent({ tab }: { tab: Tab }) {
     case "substrate": return <SubstrateTab />;
     case "simulate":  return <SimulateTab />;
     case "fem":       return <FemTab />;
+    case "results":   return <ResultsTab />;
     case "project":   return <ProjectTab />;
     case "figures":   return <FiguresTab />;
   }

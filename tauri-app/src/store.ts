@@ -10,6 +10,7 @@ import {
   type Structure, type ProjectFileV1, type FigureResult, type FemPersisted,
   type FemLegendEntry,
   type DimensionConfig, getDefaultDimensionConfigs,
+  type AnsysResultsState, type AnsysFieldDataset, DEFAULT_ANSYS_RESULTS,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
@@ -191,6 +192,13 @@ interface AppState {
   // Custom dimension configurations
   customDimensions: Record<string, DimensionConfig>;
   setCustomDimensions: (config: Record<string, Partial<DimensionConfig>>) => void;
+
+  // ANSYS FEM results viewer
+  ansysResults:        AnsysResultsState;
+  setAnsysResults:     (r: Partial<AnsysResultsState>) => void;
+  addAnsysDataset:     (d: AnsysFieldDataset) => void;
+  removeAnsysDataset:  (id: string) => void;
+  resetAnsysResults:   () => void;
 
   // Incremented when a custom height-map texture is uploaded, so the live
   // preview ball in the Inspector knows to re-render.
@@ -743,6 +751,33 @@ export const useApp = create<AppState>((set, get) => ({
     }
     return { customDimensions: next, projectDirty: true };
   }),
+
+  ansysResults: { ...DEFAULT_ANSYS_RESULTS },
+  setAnsysResults: (r) => set((s) => ({
+    ansysResults: { ...s.ansysResults, ...r },
+  })),
+  addAnsysDataset: (d) => set((s) => ({
+    ansysResults: {
+      ...s.ansysResults,
+      datasets: [...s.ansysResults.datasets, d],
+      activeDatasetId: s.ansysResults.activeDatasetId ?? d.id,
+      clampMin: d.scalarRange.min,
+      clampMax: d.scalarRange.max,
+    },
+  })),
+  removeAnsysDataset: (id) => set((s) => {
+    const datasets = s.ansysResults.datasets.filter((d) => d.id !== id);
+    return {
+      ansysResults: {
+        ...s.ansysResults,
+        datasets,
+        activeDatasetId: s.ansysResults.activeDatasetId === id
+          ? (datasets[0]?.id ?? null)
+          : s.ansysResults.activeDatasetId,
+      },
+    };
+  }),
+  resetAnsysResults: () => set({ ansysResults: { ...DEFAULT_ANSYS_RESULTS } }),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),
