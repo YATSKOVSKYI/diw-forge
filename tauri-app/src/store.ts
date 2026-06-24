@@ -108,6 +108,14 @@ interface AppState {
   tube: TubeState;
   setTube: (t: Partial<TubeState>) => void;
 
+  // Imported-part mode for the B-Rep STEP build (seamless closed-loop welding).
+  // Lives in the store so the G-code tab (where it is configured) and the Export
+  // tab (where it is consumed) stay in sync.  `importedTouched` records that the
+  // user explicitly set it, which suppresses the auto-derive on file load.
+  importedMode: boolean;
+  importedTouched: boolean;
+  setImportedMode: (v: boolean) => void;
+
   // Transform
   transform: TransformState;
   setTransform:   (t: Partial<TransformState>) => void;
@@ -276,6 +284,11 @@ export const useApp = create<AppState>((set, get) => ({
     layerMin: 0,
     layerMax: Math.max(0, parsed.layer_count - 1),
     transform: DEFAULT_TRANSFORM,
+    // Auto-enable imported-part handling for genuinely imported G-code (anything
+    // not tagged as a generated "Scaffold…"), unless the user already overrode it.
+    importedMode: s.importedTouched
+      ? s.importedMode
+      : (!!fileName && !fileName.startsWith("Scaffold")),
     structures: s.structures.map((st) =>
       st.id === s.activeId
         ? { ...st, fileName, parsed, tubeDiameter: s.scaffold.filament_diameter, transform: DEFAULT_TRANSFORM, thumbnail: null }
@@ -369,6 +382,10 @@ export const useApp = create<AppState>((set, get) => ({
       : s.structures;
     return { tube, projectDirty: projectDirty || s.projectDirty, structures };
   }),
+
+  importedMode: false,
+  importedTouched: false,
+  setImportedMode: (v) => set({ importedMode: v, importedTouched: true }),
 
   transform:    DEFAULT_TRANSFORM,
   setTransform: (t) => set((s) => {

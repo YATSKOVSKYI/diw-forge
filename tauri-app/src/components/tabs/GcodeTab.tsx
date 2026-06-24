@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Button } from "@/components/ui/Button";
+import { Switch } from "@/components/ui/Toggle";
 import { useApp } from "@/store";
 import {
   SECTION_COLOR, SECTION_TYPES, type SectionType,
@@ -23,7 +24,16 @@ const SECTION_I18N: Record<SectionType, string> = {
   unknown:         "sections.unknown",
 };
 
-export function LayersTab() {
+/**
+ * G-code tab — the single place to manage an imported G-code file:
+ *   • imported-part handling + filament diameter (drives the B-Rep STEP build),
+ *   • which layers are exported (range),
+ *   • which feature sections are included / excluded.
+ *
+ * All controls write to the shared store, so the Export tab simply consumes the
+ * resulting state.  None of this touches the generated-scaffold settings.
+ */
+export function GcodeTab() {
   const { t } = useTranslation();
   const parsed = useApp((s) => s.parsed);
   const layerMin = useApp((s) => s.layerMin);
@@ -35,8 +45,35 @@ export function LayersTab() {
   const setAllSections  = useApp((s) => s.setAllSections);
   const invertSections  = useApp((s) => s.invertSections);
 
+  const tube         = useApp((s) => s.tube);
+  const setTube      = useApp((s) => s.setTube);
+  const importedMode = useApp((s) => s.importedMode);
+  const setImported  = useApp((s) => s.setImportedMode);
+
   return (
     <>
+      {/* ── Import & filament ───────────────────────────────────────────── */}
+      <Section title={t("gcode.import_settings")}>
+        <div className="flex flex-col gap-3">
+          <Switch
+            label={t("export.imported_part")}
+            hint={t("export.imported_part_hint")}
+            checked={importedMode}
+            onChange={setImported}
+          />
+          {importedMode && (
+            <Slider
+              label={t("export.filament_diameter")}
+              unit="mm"
+              value={tube.diameter}
+              min={0.1} max={5} step={0.05} digits={2}
+              onChange={(v) => setTube({ diameter: v })}
+            />
+          )}
+        </div>
+      </Section>
+
+      {/* ── Layer range ─────────────────────────────────────────────────── */}
       {parsed ? (
         <Section title={t("layers.layer_range")}>
           <Slider
@@ -62,6 +99,7 @@ export function LayersTab() {
         </Section>
       )}
 
+      {/* ── Section filters ─────────────────────────────────────────────── */}
       <Section
         title={t("layers.section_filters")}
         action={

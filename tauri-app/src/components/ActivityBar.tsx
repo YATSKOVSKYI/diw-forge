@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import {
-  FileText, Palette, Settings, Layers3, Upload,
+  FileText, Palette, Settings, Code2, Upload,
   Wrench, GlassWater, PlayCircle, Cpu, Table2, Images,
   BarChart4,
 } from "lucide-react";
@@ -18,7 +18,7 @@ const TABS: TabDef[] = [
   { key: "file",      Icon: FileText   },
   { key: "project",   Icon: Table2     },
   { key: "material",  Icon: Palette    },
-  { key: "layers",    Icon: Layers3    },
+  { key: "gcode",     Icon: Code2      },
   { key: "export",    Icon: Upload     },
   { key: "scaffold",  Icon: Wrench     },
   { key: "figures",   Icon: Images     },
