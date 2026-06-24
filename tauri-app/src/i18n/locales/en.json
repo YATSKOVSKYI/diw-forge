@@ -250,6 +250,8 @@
   "export.mesh_export": "Mesh export",
   "export.mesh_hint": "Triangulated mesh from the current viewport — uses tube diameter and layer filter.",
   "export.cad_brep_step": "CAD B-Rep · STEP",
+  "export.imported_part": "Imported part",
+  "export.imported_part_hint": "Enable when the model is built from an imported G-code file (not a generated scaffold). Welds continuous closed-loop trajectories into seamless capless tubes. Auto-on for imported files; off for scaffolds.",
   "export.combine_union": "Combine filaments (union)",
   "export.combine_hint": "Fuse crossing scaffold filaments into one watertight solid — no SpaceClaim Combine needed. Electrodes stay separate. Off = independent overlapping solids.",
   "export.add_electrodes": "Add silver electrodes",

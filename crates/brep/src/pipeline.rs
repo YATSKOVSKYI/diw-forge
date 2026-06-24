@@ -32,8 +32,8 @@ use cadcore::{
     math::{Point3, UnitVec3},
     ops::{
         clip_polyline_with_radius, rounded_path_from_polyline, sharp_path_from_polyline_samples,
-        sweep_circle_along_path_with_caps, ClipPlane, PathApproxOptions, SweepOptions,
-        SweepPathSegment,
+        sweep_circle_along_closed_path, sweep_circle_along_path_with_caps, ClipPlane,
+        PathApproxOptions, SweepOptions, SweepPathSegment,
     },
     step::brep_to_step,
     topo::BRep,
@@ -141,6 +141,23 @@ pub struct BrepParams {
     /// Height of silver plate electrodes along the Z-axis (0 = auto-calculate).
     #[serde(default)]
     pub electrode_height: f64,
+
+    // ── Imported-part mode ────────────────────────────────────────────────────
+    // These knobs are OFF by default so the scaffold pipeline is byte-for-byte
+    // unchanged.  They take effect only when the model is built from an
+    // IMPORTED G-code file (the "Imported part" UI mode), never for a generated
+    // scaffold.
+    /// When true the toolpaths come from an imported G-code part rather than a
+    /// generated scaffold.  Enables import-specific geometry handling — most
+    /// importantly welding continuous closed-loop trajectories ("extruder goes
+    /// round in a circle") into seamless capless tubes.
+    #[serde(default)]
+    pub imported_mode: bool,
+    /// Max distance (mm) between a toolpath's first and last waypoint for it to
+    /// be treated as a closed loop in imported mode.  `0` → derive a sensible
+    /// default from the filament radius.
+    #[serde(default)]
+    pub closed_loop_tolerance: f64,
 }
 
 impl Default for BrepParams {
@@ -171,6 +188,8 @@ impl Default for BrepParams {
             layer_spacing: 0.3,
             electrode_width: 0.0,
             electrode_height: 0.0,
+            imported_mode: false,
+            closed_loop_tolerance: 0.0,
         }
     }
 }
@@ -322,15 +341,40 @@ pub fn write_brep_step(
         }
         let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
 
+        // Imported parts can contain continuous closed-loop trajectories (the
+        // extruder traces a ring without lifting).  Detect those up-front from
+        // the raw waypoints so we can route them through the seamless sweep.
+        // The detection only arms in imported mode and when trimming is off
+        // (a half-space cut needs the capped open-sweep path), so the scaffold
+        // pipeline is completely untouched.
+        let closed_loop = params.imported_mode
+            && !(params.trim_enabled && !clip_planes.is_empty())
+            && polyline_is_closed(&full_points, closed_loop_tolerance(params));
+
         // Sweep without pre-clipping the polyline.
         // The whole filament becomes a single sweep solid; trim is applied
         // post-sweep by half_space_cut_brep.
-        let path_segs = cadcore_path_segments(
-            &full_points,
-            sweep_path_radius_global,
-            params.radius,
-            params.fuse_layers,
-        );
+        //
+        // Only a CLOSED loop switches to a pure straight-segment centre-line:
+        // its welded seam must join two straight cylinders (torus faces rebuild
+        // their own cross-section circles and ignore the welded boundary, which
+        // would re-open the seam).  Open paths — and every scaffold path — keep
+        // the well-conditioned analytic arc fit, so the scaffold pipeline is
+        // byte-for-byte unchanged.
+        let path_segs = if closed_loop {
+            // Weld sub-resolution moves so adjacent swept cross-sections stay
+            // distinct (dense machine toolpaths otherwise collide in the STEP
+            // edge cache and re-open the shell).
+            let welded = weld_dense_points(&full_points, params.radius * 0.5);
+            line_path_segments(&welded)
+        } else {
+            cadcore_path_segments(
+                &full_points,
+                sweep_path_radius_global,
+                params.radius,
+                params.fuse_layers,
+            )
+        };
         if path_segs.is_empty() {
             continue;
         }
@@ -342,14 +386,19 @@ pub fn write_brep_step(
             name: Some(format!("path_{idx}")),
         };
 
-        match sweep_circle_along_path_with_caps(
-            &mut brep,
-            &path_segs,
-            params.radius,
-            &opts,
-            None, // hemisphere cap at start (will be cut by half_space if needed)
-            None, // hemisphere cap at end
-        ) {
+        let sweep_result = if closed_loop {
+            sweep_circle_along_closed_path(&mut brep, &path_segs, params.radius, &opts)
+        } else {
+            sweep_circle_along_path_with_caps(
+                &mut brep,
+                &path_segs,
+                params.radius,
+                &opts,
+                None, // hemisphere cap at start (will be cut by half_space if needed)
+                None, // hemisphere cap at end
+            )
+        };
+        match sweep_result {
             Ok(_) => ok_count += 1,
             Err(err) => eprintln!("[brep] path {idx}: {err}"),
         }
@@ -848,6 +897,62 @@ fn cap_toolpaths<'a>(tps: &'a [Toolpath], max: usize) -> Vec<&'a Toolpath> {
         out.push(tp);
     }
     out
+}
+
+/// Effective closed-loop welding tolerance (mm).  Explicit value wins; `0`
+/// derives a sane default from the filament radius (loops within half a
+/// filament radius of closing are treated as closed).
+fn closed_loop_tolerance(params: &BrepParams) -> f64 {
+    if params.closed_loop_tolerance > 0.0 {
+        params.closed_loop_tolerance
+    } else {
+        // Floor at 0.16 mm so it covers the toolpath closed-loop weld threshold
+        // (0.15 mm in toolpath.rs), guaranteeing every already-welded loop is
+        // recognised as closed here too.
+        (params.radius * 0.75).max(0.16)
+    }
+}
+
+/// Merge waypoints that sit closer together than `min_seg` (mm).  Imported,
+/// machine-generated toolpaths often contain sub-resolution moves (≈0.02 mm)
+/// that, once swept, produce near-coincident cross-section circles which the
+/// STEP edge cache cannot tell apart — leaving an edge shared by 4 faces and
+/// an "open shell".  Welding those points keeps the geometry well-conditioned.
+///
+/// The first and last points are always preserved so a closed loop stays
+/// closed.  A point is kept when it is at least `min_seg` from the previously
+/// kept point.
+fn weld_dense_points(points: &[Point3], min_seg: f64) -> Vec<Point3> {
+    if points.len() < 3 || min_seg <= 0.0 {
+        return points.to_vec();
+    }
+    let min_sq = min_seg * min_seg;
+    let mut out = Vec::with_capacity(points.len());
+    out.push(points[0]);
+    for &p in &points[1..points.len() - 1] {
+        if (p - *out.last().unwrap()).length_sq() >= min_sq {
+            out.push(p);
+        }
+    }
+    // Always keep the true endpoint; if it collapsed onto the previous kept
+    // point, drop that point so we do not emit a zero-length final segment.
+    let last = *points.last().unwrap();
+    if (last - *out.last().unwrap()).length_sq() < min_sq && out.len() > 1 {
+        out.pop();
+    }
+    out.push(last);
+    out
+}
+
+/// True when a centre-line polyline forms a closed loop — its first and last
+/// waypoints coincide within `tol`, and it has enough vertices to enclose area.
+fn polyline_is_closed(points: &[Point3], tol: f64) -> bool {
+    if points.len() < 4 {
+        return false;
+    }
+    let start = points.first().unwrap();
+    let end = points.last().unwrap();
+    (*end - *start).length() <= tol
 }
 
 fn cadcore_path_segments(

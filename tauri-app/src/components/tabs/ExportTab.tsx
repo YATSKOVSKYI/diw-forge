@@ -33,11 +33,24 @@ export function ExportTab() {
   const layerMin    = useApp((s) => s.layerMin);
   const layerMax    = useApp((s) => s.layerMax);
   const transform   = useApp((s) => s.transform);
+  const fileName    = useApp((s) => s.fileName);
 
   const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   // Combine (analytic union) toggle for the B-Rep STEP export.
   const [fuseLayers, setFuseLayers] = useState(false);
+  // "Imported part" mode for the B-Rep STEP export: enables import-specific
+  // geometry handling (seamless welding of continuous closed-loop trajectories
+  // into capless tubes).  Generated scaffolds carry a "Scaffold…" fileName, so
+  // we default the toggle ON only for genuinely imported G-code files; the user
+  // can still override it.  Kept fully separate from the scaffold settings so
+  // the existing scaffold export is untouched.
+  const [importedMode, setImportedMode] = useState(false);
+  const [importedTouched, setImportedTouched] = useState(false);
+  useEffect(() => {
+    if (importedTouched) return;
+    setImportedMode(!!fileName && !fileName.startsWith("Scaffold"));
+  }, [fileName, importedTouched]);
   // Live progress for the B-Rep export (emitted on the `brep-progress` channel).
   const [brepProg, setBrepProg] = useState<{ stage: string; fraction: number } | null>(null);
   const disabled = !parsed || busy !== null;
@@ -130,6 +143,8 @@ export function ExportTab() {
         electrode_height:        scaffold.electrode_height,
         fuse_layers:             fuseLayers,
         layer_spacing:       scaffold.layer_spacing,
+        imported_mode:           importedMode,
+        closed_loop_tolerance:   0.0, // 0 → kernel derives it from the radius
       };
       const transformedParsed = rebuildAndSortParseResult(parsed, transform);
       const res = await invoke<BrepExportResult>("export_brep_step", {
@@ -222,6 +237,12 @@ export function ExportTab() {
       {/* ── CAD B-Rep STEP ──────────────────────────────────────────────── */}
       <Section title={t("export.cad_brep_step")}>
         <div className="flex flex-col gap-3 mb-3 p-3 rounded-lg border border-border/40 bg-muted/10">
+          <Switch
+            label={t("export.imported_part")}
+            hint={t("export.imported_part_hint")}
+            checked={importedMode}
+            onChange={(v) => { setImportedMode(v); setImportedTouched(true); }}
+          />
           <Switch
             label={t("export.combine_union")}
             hint={t("export.combine_hint")}
