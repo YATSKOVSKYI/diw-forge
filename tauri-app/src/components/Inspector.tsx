@@ -6,7 +6,7 @@ import { FileTab }     from "@/components/tabs/FileTab";
 import { SettingsTab } from "@/components/tabs/SettingsTab";
 import { MaterialTab } from "@/components/tabs/MaterialTab";
 import { SubstrateTab }from "@/components/tabs/SubstrateTab";
-import { LayersTab }   from "@/components/tabs/LayersTab";
+import { GcodeTab }    from "@/components/tabs/GcodeTab";
 import { ExportTab }   from "@/components/tabs/ExportTab";
 import { ScaffoldTab } from "@/components/tabs/ScaffoldTab";
 import { SimulateTab } from "@/components/tabs/SimulateTab";
@@ -94,7 +94,7 @@ function TabContent({ tab }: { tab: Tab }) {
     case "file":      return <FileTab />;
     case "material":  return <MaterialTab />;
     case "settings":  return <SettingsTab />;
-    case "layers":    return <LayersTab />;
+    case "gcode":     return <GcodeTab />;
     case "export":    return <ExportTab />;
     case "scaffold":  return <ScaffoldTab />;
     case "substrate": return <SubstrateTab />;

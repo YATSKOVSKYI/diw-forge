@@ -402,7 +402,7 @@ export const SECTION_COLOR: Record<SectionType, string> = {
 // ── UI state ────────────────────────────────────────────────────────────────
 
 export type Tab =
-  | "file" | "material" | "settings" | "layers"
+  | "file" | "material" | "settings" | "gcode"
   | "export" | "scaffold" | "substrate" | "simulate" | "fem" | "results" | "project" | "figures";
 
 /** A saved material configuration — either a built-in preset or a user creation. */
