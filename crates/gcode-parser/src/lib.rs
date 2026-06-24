@@ -118,6 +118,100 @@ fn axis_value(line: &str, axis: u8) -> Option<f32> {
     rest[..end].parse().ok()
 }
 
+/// Tessellate a G2/G3 arc (in the XY plane) from `(sx, sy)` to `(ex, ey)` into
+/// a list of chord endpoints (including both ends).
+///
+/// The centre is taken from `I`/`J` (offset from the start point); if those are
+/// absent it falls back to `R` (signed radius — negative selects the major
+/// arc).  `cw` is true for G2 (clockwise), false for G3 (counter-clockwise).
+///
+/// The chord count is chosen so each chord deviates from the true arc by less
+/// than ~0.02 mm (sagitta), clamped to a sane range.  Returns just the two
+/// endpoints if the arc parameters are degenerate.
+fn arc_points(sx: f32, sy: f32, ex: f32, ey: f32, cmd: &str, cw: bool) -> Vec<(f32, f32)> {
+    let (cx, cy) = if let (Some(i), Some(j)) = (axis_value(cmd, b'I'), axis_value(cmd, b'J')) {
+        (sx + i, sy + j)
+    } else if let Some(r) = axis_value(cmd, b'R') {
+        match arc_center_from_radius(sx, sy, ex, ey, r, cw) {
+            Some(c) => c,
+            None => return vec![(sx, sy), (ex, ey)],
+        }
+    } else {
+        return vec![(sx, sy), (ex, ey)];
+    };
+
+    let radius = ((sx - cx).powi(2) + (sy - cy).powi(2)).sqrt();
+    if radius < 1e-6 {
+        return vec![(sx, sy), (ex, ey)];
+    }
+
+    let a0 = (sy - cy).atan2(sx - cx);
+    let a1 = (ey - cy).atan2(ex - cx);
+    let two_pi = std::f32::consts::TAU;
+
+    // Sweep angle in the travel direction.
+    let mut sweep = a1 - a0;
+    if cw {
+        // Clockwise → decreasing angle.
+        while sweep > 0.0 { sweep -= two_pi; }
+        while sweep <= -two_pi { sweep += two_pi; }
+    } else {
+        while sweep < 0.0 { sweep += two_pi; }
+        while sweep >= two_pi { sweep -= two_pi; }
+    }
+    // Full circle when start == end (common for closed loops emitted as one arc).
+    if sweep.abs() < 1e-4 {
+        sweep = if cw { -two_pi } else { two_pi };
+    }
+
+    // Pick the chord count from the chord-deviation target.
+    const MAX_SAG: f32 = 0.02;
+    let max_step = if radius > MAX_SAG {
+        2.0 * (1.0 - MAX_SAG / radius).clamp(-1.0, 1.0).acos()
+    } else {
+        sweep.abs()
+    };
+    let n = if max_step > 1e-4 {
+        (sweep.abs() / max_step).ceil() as usize
+    } else {
+        1
+    };
+    let n = n.clamp(1, 512);
+
+    let mut out = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let a = a0 + sweep * (k as f32 / n as f32);
+        out.push((cx + radius * a.cos(), cy + radius * a.sin()));
+    }
+    // Snap the final point to the exact commanded end.
+    if let Some(last) = out.last_mut() {
+        *last = (ex, ey);
+    }
+    out
+}
+
+/// Compute an arc centre from the signed-radius (`R`) form.  A positive `R`
+/// selects the minor arc (≤ 180°); a negative `R` selects the major arc.
+fn arc_center_from_radius(
+    sx: f32, sy: f32, ex: f32, ey: f32, r: f32, cw: bool,
+) -> Option<(f32, f32)> {
+    let mx = (sx + ex) * 0.5;
+    let my = (sy + ey) * 0.5;
+    let dx = ex - sx;
+    let dy = ey - sy;
+    let half_chord = (dx * dx + dy * dy).sqrt() * 0.5;
+    if half_chord < 1e-6 || r.abs() < half_chord - 1e-4 {
+        return None;
+    }
+    let h = (r * r - half_chord * half_chord).max(0.0).sqrt();
+    // Unit normal to the chord.
+    let len = (dx * dx + dy * dy).sqrt();
+    let (nx, ny) = (-dy / len, dx / len);
+    // Sign selection: combine travel direction and major/minor (sign of R).
+    let s = if (r >= 0.0) == cw { 1.0 } else { -1.0 };
+    Some((mx + s * h * nx, my + s * h * ny))
+}
+
 /// Parse the complete G-code string and return all move segments + metadata.
 pub fn parse(gcode: &str) -> ParseResult {
     let mut segments: Vec<Segment> = Vec::with_capacity(gcode.len() / 30);
@@ -174,12 +268,17 @@ pub fn parse(gcode: &str) -> ParseResult {
             continue;
         }
 
-        // Only process G0 / G1
+        // Process motion commands: G0/G1 (linear), G2/G3 (arc, CW/CCW).
         let upper_start = cmd.as_bytes().get(..2).unwrap_or(&[]);
-        let is_g0 = upper_start[0].to_ascii_uppercase() == b'G'
-            && (upper_start.get(1).copied().unwrap_or(0) == b'0'
-                || upper_start.get(1).copied().unwrap_or(0) == b'1');
-        if !is_g0 { continue; }
+        let is_g = upper_start[0].to_ascii_uppercase() == b'G';
+        let g_digit = upper_start.get(1).copied().unwrap_or(0);
+        let is_linear = is_g && (g_digit == b'0' || g_digit == b'1');
+        // Guard against G10/G11/G17… matching on the first digit alone: an arc
+        // command is exactly "G2"/"G3" followed by a space or end-of-token.
+        let is_arc = is_g
+            && (g_digit == b'2' || g_digit == b'3')
+            && cmd.as_bytes().get(2).map_or(true, |c| !c.is_ascii_digit());
+        if !is_linear && !is_arc { continue; }
 
         let nx = axis_value(cmd, b'X').unwrap_or(x);
         let ny = axis_value(cmd, b'Y').unwrap_or(y);
@@ -201,6 +300,47 @@ pub fn parse(gcode: &str) -> ParseResult {
             prev_z = nz;
         }
 
+        let seg_section = if is_extrusion { section } else { SectionType::Travel };
+
+        // Arc moves (G2 CW / G3 CCW) are tessellated into chord segments so the
+        // downstream sweep / mesh sees the same point list as for G1 polylines.
+        // I/J give the centre relative to the start; R gives the radius.
+        if is_arc && (is_extrusion || first_extrusion_seen) {
+            let cw = g_digit == b'2';
+            let pts = arc_points(x, y, nx, ny, cmd, cw);
+            // Distribute the extrusion amount evenly across the chords.
+            let n = pts.len().saturating_sub(1).max(1);
+            let mut px = x;
+            let mut py = y;
+            let mut pz = z;
+            for (k, &(ax, ay)) in pts.iter().enumerate().skip(1) {
+                // Linear Z interpolation along the arc (arcs are usually planar).
+                let t = k as f32 / n as f32;
+                let az = z + (nz - z) * t;
+                let dx = ax - px;
+                let dy = ay - py;
+                let dz = az - pz;
+                if dx * dx + dy * dy + dz * dz > 1e-8 {
+                    if is_extrusion {
+                        for (i, &v) in [ax, ay, az].iter().enumerate() {
+                            bmin[i] = bmin[i].min(v);
+                            bmax[i] = bmax[i].max(v);
+                        }
+                    }
+                    segments.push(Segment {
+                        start:        [px, py, pz],
+                        end:          [ax, ay, az],
+                        section:      seg_section,
+                        layer,
+                        is_extrusion,
+                    });
+                }
+                px = ax; py = ay; pz = az;
+            }
+            x = nx; y = ny; z = nz; e = ne;
+            continue;
+        }
+
         // Skip zero-length moves.
         // Also skip pre-print travel segments (before the very first extrusion)
         // — the parser doesn't know the real machine position after G28, so
@@ -219,7 +359,7 @@ pub fn parse(gcode: &str) -> ParseResult {
             segments.push(Segment {
                 start:        [x,  y,  z ],
                 end:          [nx, ny, nz],
-                section:      if is_extrusion { section } else { SectionType::Travel },
+                section:      seg_section,
                 layer,
                 is_extrusion,
             });
@@ -243,5 +383,54 @@ pub fn parse(gcode: &str) -> ParseResult {
         bounds_min: bmin,
         bounds_max: bmax,
         center,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g2_arc_is_tessellated_into_extrusion_chords() {
+        // Quarter circle, radius 10, centre at (0,0): (10,0) → (0,10), CCW (G3).
+        let gc = "\
+G1 X10 Y0 E0.1\n\
+G3 X0 Y10 I-10 J0 E2.0\n";
+        let r = parse(gc);
+        let arc_segs: Vec<&Segment> = r
+            .segments
+            .iter()
+            .filter(|s| s.is_extrusion && s.section != SectionType::Travel)
+            .collect();
+        // Many chords, not a single straight segment.
+        assert!(
+            arc_segs.len() > 5,
+            "arc should tessellate into many chords, got {}",
+            arc_segs.len()
+        );
+        // Every chord endpoint must sit on the radius-10 circle.
+        for s in &arc_segs {
+            let [x, y, _] = s.end;
+            let rr = (x * x + y * y).sqrt();
+            assert!((rr - 10.0).abs() < 0.05, "point off arc: r={rr}");
+        }
+        // The path actually ends at the commanded endpoint.
+        let last = arc_segs.last().unwrap().end;
+        assert!((last[0]).abs() < 1e-3 && (last[1] - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn g2_clockwise_curves_the_other_way() {
+        // (10,0) → (0,10) CW (G2) bulges through +x/+y far side; midpoint x>10·cos45.
+        let cc = parse("G1 X10 Y0 E0.1\nG3 X0 Y10 I-10 J0 E2\n");
+        let cw = parse("G1 X10 Y0 E0.1\nG2 X0 Y10 I-10 J0 E2\n");
+        let mid_cc = cc.segments[cc.segments.len() / 2].end;
+        let mid_cw = cw.segments[cw.segments.len() / 2].end;
+        // CW major-arc midpoint lies farther from the origin than the CCW minor arc.
+        let d_cc = (mid_cc[0] * mid_cc[0] + mid_cc[1] * mid_cc[1]).sqrt();
+        let d_cw = (mid_cw[0] * mid_cw[0] + mid_cw[1] * mid_cw[1]).sqrt();
+        assert!((d_cc - 10.0).abs() < 0.1 && (d_cw - 10.0).abs() < 0.1);
+        // They must differ in shape (different midpoints).
+        assert!((mid_cc[0] - mid_cw[0]).abs() + (mid_cc[1] - mid_cw[1]).abs() > 1.0);
     }
 }
