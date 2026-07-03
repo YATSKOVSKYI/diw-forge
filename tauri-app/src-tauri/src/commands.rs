@@ -43,16 +43,19 @@ pub fn app_version() -> String {
 /// so the frontend can show stats, slice by layer, drive the mesh builder,
 /// etc.  Errors are flattened to `String` for easy display.
 #[tauri::command]
-pub fn parse_gcode_file(path: String) -> Result<ParseResult, String> {
+pub fn parse_gcode_file(path: String, detect_overlap: Option<bool>) -> Result<ParseResult, String> {
     let text = fs::read_to_string(PathBuf::from(&path)).map_err(|e| format!("read failed: {e}"))?;
-    Ok(gcode_parser::parse(&text))
+    Ok(gcode_parser::parse_with(&text, detect_overlap.unwrap_or(false)))
 }
 
 /// Parse G-code from an in-memory string (used when the file was picked via
 /// the @tauri-apps/plugin-dialog drag-and-drop or open dialog).
+///
+/// `detect_overlap` is opt-in seam-overlap highlighting (default off) — see
+/// `gcode_parser::parse_with`.
 #[tauri::command]
-pub fn parse_gcode_text(text: String) -> ParseResult {
-    gcode_parser::parse(&text)
+pub fn parse_gcode_text(text: String, detect_overlap: Option<bool>) -> ParseResult {
+    gcode_parser::parse_with(&text, detect_overlap.unwrap_or(false))
 }
 
 // ── Scaffold generator ──────────────────────────────────────────────────────

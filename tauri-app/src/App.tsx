@@ -50,7 +50,7 @@ export default function App() {
       try {
         const result = await invoke<ParseResult>("parse_gcode_file", { path });
         const name = path.split(/[\\/]/).pop() ?? path;
-        setLoaded(name, result);
+        setLoaded(name, result, path);
         setTab("file");
       } catch (err) {
         console.error("drag-drop parse failed:", err);

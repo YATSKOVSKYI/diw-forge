@@ -347,34 +347,75 @@ pub fn write_brep_step(
         // The detection only arms in imported mode and when trimming is off
         // (a half-space cut needs the capped open-sweep path), so the scaffold
         // pipeline is completely untouched.
-        let closed_loop = params.imported_mode
-            && !(params.trim_enabled && !clip_planes.is_empty())
-            && polyline_is_closed(&full_points, closed_loop_tolerance(params));
-
-        // Sweep without pre-clipping the polyline.
-        // The whole filament becomes a single sweep solid; trim is applied
-        // post-sweep by half_space_cut_brep.
+        // ── Imported G-code: sweep the literal printed polyline ──────────────
         //
-        // Only a CLOSED loop switches to a pure straight-segment centre-line:
-        // its welded seam must join two straight cylinders (torus faces rebuild
-        // their own cross-section circles and ignore the welded boundary, which
-        // would re-open the seam).  Open paths — and every scaffold path — keep
-        // the well-conditioned analytic arc fit, so the scaffold pipeline is
-        // byte-for-byte unchanged.
-        let path_segs = if closed_loop {
+        // An imported part is a machine toolpath, not a smooth CAD curve.  We
+        // sweep it FAITHFULLY (straight cylinders along the actual segments) and
+        // only intervene at corners that would otherwise break strict-AP214
+        // (ANSYS SpaceClaim): a sharp corner mitres into a long flat ellipse that
+        // SpaceClaim rejects, so `imported_corner_pieces` rounds those hard
+        // corners into torus fillets (circular joints) and — only where a fillet
+        // physically cannot fit — splits with a circular cap.  Gentle corners
+        // stay sharp miters.  `trim_self_overlap` first removes a perimeter's
+        // >360° self-crossing seam (which would re-open the shell).  Scaffolds
+        // (`imported_mode == false`) keep the analytic arc path below, unchanged.
+        let imported = params.imported_mode
+            && !(params.trim_enabled && !clip_planes.is_empty());
+
+        if imported {
+            let (loop_pts, is_loop) = trim_self_overlap(&full_points, params.radius * 1.5);
             // Weld sub-resolution moves so adjacent swept cross-sections stay
             // distinct (dense machine toolpaths otherwise collide in the STEP
             // edge cache and re-open the shell).
-            let welded = weld_dense_points(&full_points, params.radius * 0.5);
-            line_path_segments(&welded)
-        } else {
-            cadcore_path_segments(
-                &full_points,
-                sweep_path_radius_global,
-                params.radius,
-                params.fuse_layers,
-            )
-        };
+            let welded = weld_dense_points(&loop_pts, params.radius * 0.5);
+            let is_closed =
+                is_loop || polyline_is_closed(&welded, closed_loop_tolerance(params));
+            let pieces =
+                imported_corner_pieces(&welded, params.radius, MAX_MITER_ELONGATION);
+            // Only an untouched single-piece loop welds into a seamless closed
+            // tube; once a piece is split or fillet-trimmed it is an open run and
+            // gets flat circular end caps.
+            let single = pieces.len() == 1;
+            for (k, segs) in pieces.into_iter().enumerate() {
+                if segs.is_empty() {
+                    continue;
+                }
+                let name = format!("path_{idx}_{k}");
+                filament_segs.push((name.clone(), segs.clone()));
+                let opts = SweepOptions {
+                    fillet_corners: false,
+                    corner_fillet_radius: 0.0,
+                    name: Some(name),
+                };
+                let res = if is_closed && single {
+                    sweep_circle_along_closed_path(&mut brep, &segs, params.radius, &opts)
+                } else {
+                    sweep_circle_along_path_with_caps(
+                        &mut brep,
+                        &segs,
+                        params.radius,
+                        &opts,
+                        None,
+                        None,
+                    )
+                };
+                match res {
+                    Ok(_) => ok_count += 1,
+                    Err(err) => eprintln!("[brep] path {idx}.{k}: {err}"),
+                }
+            }
+            let pct = 5 + (idx + 1) * 75 / n_tp;
+            progress.store(pct.min(80), Ordering::Relaxed);
+            continue;
+        }
+
+        // ── Scaffold path (imported_mode == false) — unchanged ───────────────
+        let path_segs = cadcore_path_segments(
+            &full_points,
+            sweep_path_radius_global,
+            params.radius,
+            params.fuse_layers,
+        );
         if path_segs.is_empty() {
             continue;
         }
@@ -386,19 +427,14 @@ pub fn write_brep_step(
             name: Some(format!("path_{idx}")),
         };
 
-        let sweep_result = if closed_loop {
-            sweep_circle_along_closed_path(&mut brep, &path_segs, params.radius, &opts)
-        } else {
-            sweep_circle_along_path_with_caps(
-                &mut brep,
-                &path_segs,
-                params.radius,
-                &opts,
-                None, // hemisphere cap at start (will be cut by half_space if needed)
-                None, // hemisphere cap at end
-            )
-        };
-        match sweep_result {
+        match sweep_circle_along_path_with_caps(
+            &mut brep,
+            &path_segs,
+            params.radius,
+            &opts,
+            None, // hemisphere cap at start (will be cut by half_space if needed)
+            None, // hemisphere cap at end
+        ) {
             Ok(_) => ok_count += 1,
             Err(err) => eprintln!("[brep] path {idx}: {err}"),
         }
@@ -942,6 +978,140 @@ fn weld_dense_points(points: &[Point3], min_seg: f64) -> Vec<Point3> {
     }
     out.push(last);
     out
+}
+
+/// Trim a continuous toolpath that crosses back over itself.
+///
+/// Printed perimeters often run slightly past one full revolution (the slicer
+/// overlaps the seam for adhesion), so the polyline's END lands ON an earlier
+/// part of the path rather than exactly at its start — `polyline_is_closed`
+/// (a start≈end test) misses it.  Swept as-is, the tube intersects itself and
+/// the coincident cross-sections re-open the shell.  This scans for the first
+/// vertex that returns within `tol` of an earlier vertex and keeps only the
+/// clean single loop between them, dropping the redundant lead-in / overshoot.
+///
+/// Returns `(points, is_loop)`; `is_loop` is true when a returning vertex was
+/// found, so the caller can weld the seam into a seamless closed tube.
+fn trim_self_overlap(points: &[Point3], tol: f64) -> (Vec<Point3>, bool) {
+    let n = points.len();
+    if n < 4 {
+        return (points.to_vec(), false);
+    }
+    let tol_sq = tol * tol;
+    for j in 3..n {
+        for i in 0..j.saturating_sub(2) {
+            if (points[j] - points[i]).length_sq() < tol_sq {
+                return (points[i..=j].to_vec(), true);
+            }
+        }
+    }
+    (points.to_vec(), false)
+}
+
+/// Max miter-ellipse elongation (`semi_major / semi_minor`) we leave as a sharp
+/// miter.  A sharp polyline corner mitres into an ellipse of elongation
+/// `1 / cos(θ/2)`; gentle corners stay near-circular (SpaceClaim swallows them),
+/// but a sharp corner produces a long, near-degenerate flat ellipse that strict
+/// AP214 kernels (ANSYS SpaceClaim) reject — even though FreeCAD/OCCT tolerate
+/// it.  Above this ratio we round the corner into a torus fillet (its joints are
+/// plain CIRCLES, always accepted) instead of leaving the elongated ellipse.
+const MAX_MITER_ELONGATION: f64 = 1.5;
+
+/// Split an imported toolpath into one or more swept-segment pieces, rounding
+/// the "hard" corners so the export is strict-AP214 (SpaceClaim) clean while
+/// staying as CONTINUOUS as geometry allows.
+///
+/// Per interior vertex (deviation angle θ):
+/// * **gentle** (`1/cos(θ/2) ≤ MAX_MITER_ELONGATION`) → keep the sharp vertex; the
+///   kernel's near-circular miter ellipse is fine.
+/// * **hard, fillet fits** → insert a torus fillet of radius `1.05 × profile`
+///   (the smallest non-self-intersecting bend).  Cylinder↔torus joints are
+///   circles, so no elongated ellipse is ever emitted and the piece stays whole.
+/// * **hard, fillet does NOT fit** (sharp corner with sub-fillet-length legs) →
+///   SPLIT: end the current piece here (flat circular cap) and start a new one.
+///   These are rare; everything else stays one continuous filament.
+fn imported_corner_pieces(
+    points: &[Point3],
+    profile_radius: f64,
+    max_elong: f64,
+) -> Vec<Vec<SweepPathSegment>> {
+    let n = points.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let min_fillet = profile_radius * 1.05;
+    let cos_half_max = 1.0 / max_elong;
+
+    let mut pieces: Vec<Vec<SweepPathSegment>> = Vec::new();
+    let mut segs: Vec<SweepPathSegment> = Vec::new();
+    let mut cur = points[0];
+
+    for i in 1..n - 1 {
+        let v = points[i];
+        let (Some(d_in), Some(d_out)) = (
+            UnitVec3::try_from_vec(v - points[i - 1]),
+            UnitVec3::try_from_vec(points[i + 1] - v),
+        ) else {
+            continue;
+        };
+        let cos_t = d_in.dot(d_out).clamp(-1.0, 1.0);
+        if cos_t > 0.999_999 {
+            continue; // effectively straight — drop the redundant vertex
+        }
+        let cos_half = ((1.0 + cos_t) * 0.5).max(0.0).sqrt();
+
+        if cos_half >= cos_half_max {
+            // Gentle corner: keep sharp, the miter ellipse stays near-circular.
+            if (v - cur).length() > 1.0e-9 {
+                segs.push(SweepPathSegment::Line { start: cur, end: v });
+            }
+            cur = v;
+            continue;
+        }
+
+        // Hard corner — try a torus fillet.
+        let theta = cos_t.acos();
+        let tan_half = (theta * 0.5).tan();
+        let room = (v - cur).length().min((points[i + 1] - v).length());
+        let r_fit = if tan_half > 1.0e-9 {
+            room * 0.95 / tan_half
+        } else {
+            f64::INFINITY
+        };
+
+        if r_fit >= min_fillet {
+            let r = min_fillet;
+            let trim = r * tan_half;
+            let entry = v - d_in.as_vec() * trim;
+            let exit = v + d_out.as_vec() * trim;
+            if let Some(normal) = UnitVec3::try_from_vec(d_in.as_vec().cross(d_out.as_vec())) {
+                let center = entry - d_in.as_vec().cross(normal.as_vec()) * r;
+                if (entry - cur).length() > 1.0e-9 {
+                    segs.push(SweepPathSegment::Line { start: cur, end: entry });
+                }
+                segs.push(SweepPathSegment::Arc { start: entry, end: exit, center, normal });
+                cur = exit;
+                continue;
+            }
+        }
+
+        // Fillet does not fit (or degenerate normal): split here with a cap.
+        if (v - cur).length() > 1.0e-9 {
+            segs.push(SweepPathSegment::Line { start: cur, end: v });
+        }
+        if !segs.is_empty() {
+            pieces.push(std::mem::take(&mut segs));
+        }
+        cur = v;
+    }
+
+    if (points[n - 1] - cur).length() > 1.0e-9 {
+        segs.push(SweepPathSegment::Line { start: cur, end: points[n - 1] });
+    }
+    if !segs.is_empty() {
+        pieces.push(segs);
+    }
+    pieces
 }
 
 /// True when a centre-line polyline forms a closed loop — its first and last

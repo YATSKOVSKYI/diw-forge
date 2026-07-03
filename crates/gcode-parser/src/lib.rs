@@ -22,10 +22,16 @@ pub enum SectionType {
     Raft           = 8,
     Travel         = 9,
     Unknown        = 10,
+    /// Extrusion move that retraces already-printed geometry in the same layer
+    /// (seam overlaps, double passes in continuous-print G-code).  Detected by
+    /// [`mark_overlap_segments`] AFTER classification — never set from a slicer
+    /// comment.  Kept as a distinct type so the UI/export can hide it
+    /// independently of the underlying feature (Perimeter/Infill/…).
+    Overlap        = 11,
 }
 
 impl SectionType {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
     pub fn label(self) -> &'static str {
         match self {
@@ -40,6 +46,7 @@ impl SectionType {
             Self::Raft           => "Raft",
             Self::Travel         => "Travel",
             Self::Unknown        => "Other",
+            Self::Overlap        => "Overlap",
         }
     }
 
@@ -78,6 +85,25 @@ impl SectionType {
         if contains(b"RAFT")                                           { return Some(Self::Raft); }
         None
     }
+}
+
+/// True for a layer-start marker comment across the supported slicer dialects,
+/// e.g. Simplify3D `; layer 18, Z = 10.8` / `; layer end`, Cura `;LAYER:5`,
+/// PrusaSlicer `;LAYER_CHANGE` / `;BEFORE_LAYER_CHANGE`, Bambu `; CHANGE_LAYER`
+/// / `; layer num/total`.
+///
+/// Matched on a `layer`/`change_layer` **prefix** (not "contains") so the
+/// `; solid layer` section marker — which *ends* in "layer" — is never mistaken
+/// for a layer boundary.
+fn is_layer_start_comment(content: &str) -> bool {
+    let c = content.trim().to_ascii_lowercase();
+    c.starts_with("layer ")
+        || c.starts_with("layer:")
+        || c.starts_with("layer,")
+        || c.starts_with("layer_change")
+        || c.starts_with("before_layer_change")
+        || c.starts_with("after_layer_change")
+        || c.starts_with("change_layer")
 }
 
 /// A single extruded or travel move.
@@ -213,7 +239,20 @@ fn arc_center_from_radius(
 }
 
 /// Parse the complete G-code string and return all move segments + metadata.
+///
+/// Overlap (retrace) detection is **off** — the outer shell and every contour
+/// stay a single, coherent section type (one closed loop per layer), which is
+/// what the SolidWorks→ANSYS export workflow wants.  Use [`parse_with`] to opt
+/// into seam-overlap highlighting for diagnostics / export exclusion.
 pub fn parse(gcode: &str) -> ParseResult {
+    parse_with(gcode, false)
+}
+
+/// Like [`parse`], but `detect_overlap` controls whether extrusion moves that
+/// retrace already-printed geometry in the same layer are re-tagged
+/// [`SectionType::Overlap`].  Kept opt-in so the seam over-revolution typical of
+/// continuous prints does not visually fragment the wall by default.
+pub fn parse_with(gcode: &str, detect_overlap: bool) -> ParseResult {
     let mut segments: Vec<Segment> = Vec::with_capacity(gcode.len() / 30);
 
     let mut x = 0_f32;
@@ -242,7 +281,17 @@ pub fn parse(gcode: &str) -> ParseResult {
             let tag = line[1..].trim();
             // ";TYPE:WALL-OUTER" (PrusaSlicer/OrcaSlicer)
             let content = tag.strip_prefix("TYPE:").unwrap_or(tag);
-            if let Some(s) = SectionType::from_comment(content) {
+            // A layer-start comment clears the active section so a wall tag
+            // (e.g. Simplify3D's "; outer perimeter") cannot bleed into the
+            // NEXT layer's first feature.  Continuous-print G-code often omits
+            // the section marker for that first block; without this reset its
+            // infill inherits "Perimeter" and disappears when the user hides
+            // the perimeter.  Every well-formed feature re-emits its own marker
+            // right after the layer comment, so this never mislabels marked
+            // geometry — it only stops stale tags from leaking.
+            if is_layer_start_comment(content) {
+                section = SectionType::Unknown;
+            } else if let Some(s) = SectionType::from_comment(content) {
                 section = s;
             }
             continue;
@@ -371,6 +420,13 @@ pub fn parse(gcode: &str) -> ParseResult {
     // Fallback if no extrusion found
     if bmin[0] == f32::MAX { bmin = [0.0; 3]; bmax = [0.0; 3]; }
 
+    // Reclassify extrusion moves that retrace already-printed geometry in the
+    // same layer (seam overlaps / double passes typical of continuous prints).
+    // Opt-in: off by default so the wall stays one coherent type / loop.
+    if detect_overlap {
+        mark_overlap_segments(&mut segments);
+    }
+
     let center = [
         (bmin[0] + bmax[0]) * 0.5,
         (bmin[1] + bmax[1]) * 0.5,
@@ -383,6 +439,105 @@ pub fn parse(gcode: &str) -> ParseResult {
         bounds_min: bmin,
         bounds_max: bmax,
         center,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Overlap (retrace) detection
+// ---------------------------------------------------------------------------
+
+/// Perpendicular distance from point `p` to the (clamped) segment `a`–`b`, in XY.
+fn point_seg_dist_xy(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+    if l2 < 1e-9 {
+        let d = [p[0] - a[0], p[1] - a[1]];
+        return (d[0] * d[0] + d[1] * d[1]).sqrt();
+    }
+    let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0);
+    let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
+    let d = [p[0] - proj[0], p[1] - proj[1]];
+    (d[0] * d[0] + d[1] * d[1]).sqrt()
+}
+
+/// Re-tag extrusion segments whose centre-line lies on top of an *earlier*
+/// extrusion segment **in the same layer** as [`SectionType::Overlap`].
+///
+/// Detection is per-layer and order-preserving: a segment is an overlap when
+/// **both** endpoints fall within `TOL` of some already-printed segment.  A
+/// shared vertex with the previous move (the normal connected-path case) only
+/// puts *one* endpoint near it, so genuine forward progress is never flagged;
+/// only true retraces / double passes are.
+///
+/// Travel moves are ignored (they are already a separate, hideable type).  The
+/// `is_extrusion` flag is left untouched — only `section` changes — so geometry
+/// counts and bounds are unaffected; the UI/export simply gain an independent
+/// toggle for these redundant passes.
+fn mark_overlap_segments(segments: &mut [Segment]) {
+    use std::collections::HashMap;
+
+    /// Centre-lines closer than this (mm) are treated as the same trajectory.
+    /// ~½ of a typical 1.0 mm extrusion width, so neighbouring infill lines
+    /// (spaced ≫ this) are never falsely merged.
+    const TOL: f32 = 0.45;
+    /// Ignore sub-`MIN_LEN` moves — too short to matter, avoids dribble noise.
+    const MIN_LEN: f32 = 0.3;
+    /// Spatial-hash cell size (mm).  Must be ≥ `TOL` so a ±1 cell scan covers it.
+    const CELL: f32 = 2.0;
+
+    let mut by_layer: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, s) in segments.iter().enumerate() {
+        if s.is_extrusion {
+            by_layer.entry(s.layer).or_default().push(i);
+        }
+    }
+
+    for idxs in by_layer.values() {
+        // Spatial hash of already-printed (non-overlap) reference segments.
+        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for &i in idxs {
+            let (a, b) = {
+                let s = &segments[i];
+                ([s.start[0], s.start[1]], [s.end[0], s.end[1]])
+            };
+            let len = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+
+            let mut overlap = false;
+            if len >= MIN_LEN {
+                let probes = [a, b, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]];
+                'scan: for p in probes {
+                    let (cx, cy) = ((p[0] / CELL) as i32, (p[1] / CELL) as i32);
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            let Some(v) = grid.get(&(cx + dx, cy + dy)) else { continue };
+                            for &j in v {
+                                let r = &segments[j];
+                                let pa = [r.start[0], r.start[1]];
+                                let pb = [r.end[0], r.end[1]];
+                                if point_seg_dist_xy(a, pa, pb) < TOL
+                                    && point_seg_dist_xy(b, pa, pb) < TOL
+                                {
+                                    overlap = true;
+                                    break 'scan;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if overlap {
+                segments[i].section = SectionType::Overlap;
+            } else {
+                // Only the first (real) pass over a trajectory seeds the grid,
+                // so a 3rd pass still matches the original print, not a sibling
+                // overlap.
+                for p in [a, b] {
+                    let (cx, cy) = ((p[0] / CELL) as i32, (p[1] / CELL) as i32);
+                    grid.entry((cx, cy)).or_default().push(i);
+                }
+            }
+        }
     }
 }
 
@@ -432,5 +587,117 @@ G3 X0 Y10 I-10 J0 E2.0\n";
         assert!((d_cc - 10.0).abs() < 0.1 && (d_cw - 10.0).abs() < 0.1);
         // They must differ in shape (different midpoints).
         assert!((mid_cc[0] - mid_cw[0]).abs() + (mid_cc[1] - mid_cw[1]).abs() > 1.0);
+    }
+
+    #[test]
+    fn retrace_pass_is_tagged_overlap() {
+        // Print a line, advance, then retrace the SAME line — the retrace must be
+        // tagged Overlap; the forward passes stay Perimeter.
+        let gc = "\
+; perimeter
+G1 X0 Y0 E0\n\
+G1 X20 Y0 E1\n\
+G1 X20 Y5 E2\n\
+G1 X20 Y0 E2.5\n\
+G1 X0 Y0 E3\n";
+        let r = parse_with(gc, true);
+        let overlaps = r
+            .segments
+            .iter()
+            .filter(|s| s.section == SectionType::Overlap)
+            .count();
+        // The (20,0)→(0,0) return retraces the first (0,0)→(20,0) move.
+        assert!(overlaps >= 1, "expected ≥1 overlap, got {overlaps}");
+        // Overlap stays an extrusion move (only the section changes).
+        assert!(r
+            .segments
+            .iter()
+            .filter(|s| s.section == SectionType::Overlap)
+            .all(|s| s.is_extrusion));
+    }
+
+    #[test]
+    fn wall_tag_does_not_bleed_into_next_layer() {
+        // Continuous-print shape: layer 1 marks its perimeter, layer 2 starts
+        // extruding WITHOUT re-emitting a section marker (Simplify3D continuous
+        // mode).  The layer-2 block must NOT inherit "Perimeter".
+        let gc = "\
+; layer 1, Z = 0.6
+; outer perimeter
+G1 X0 Y0 E0\n\
+G1 X10 Y0 E1\n\
+; layer 2, Z = 1.2
+G1 Z1.2\n\
+G1 X10 Y5 E2\n\
+G1 X0 Y5 E3\n";
+        let r = parse(gc);
+        let layer2_perims = r
+            .segments
+            .iter()
+            .filter(|s| s.layer == 1 && s.is_extrusion && s.section == SectionType::Perimeter)
+            .count();
+        assert_eq!(
+            layer2_perims, 0,
+            "the perimeter tag must not bleed across the layer boundary",
+        );
+    }
+
+    #[test]
+    fn solid_layer_marker_is_not_a_layer_boundary() {
+        // "; solid layer" ends in "layer" but is a SECTION marker, not a layer
+        // start — it must still classify as SolidInfill, not reset to Unknown.
+        let gc = "\
+; layer 1
+; solid layer
+G1 X0 Y0 E0\n\
+G1 X10 Y0 E1\n";
+        let r = parse(gc);
+        assert!(r
+            .segments
+            .iter()
+            .filter(|s| s.is_extrusion)
+            .all(|s| s.section == SectionType::SolidInfill));
+    }
+
+    #[test]
+    fn overlap_detection_is_off_by_default() {
+        // Same retrace as `retrace_pass_is_tagged_overlap`, but via `parse()`:
+        // with detection off the return pass keeps its real type (Perimeter),
+        // so the wall stays one coherent loop.
+        let gc = "\
+; perimeter
+G1 X0 Y0 E0\n\
+G1 X20 Y0 E1\n\
+G1 X20 Y5 E2\n\
+G1 X20 Y0 E2.5\n\
+G1 X0 Y0 E3\n";
+        let r = parse(gc);
+        assert_eq!(
+            r.segments
+                .iter()
+                .filter(|s| s.section == SectionType::Overlap)
+                .count(),
+            0,
+            "parse() must not tag overlaps; that is opt-in via parse_with",
+        );
+    }
+
+    #[test]
+    fn neighbouring_infill_lines_are_not_overlap() {
+        // Two parallel infill lines 3 mm apart (≫ tolerance) — NOT overlaps.
+        let gc = "\
+; infill
+G1 X0 Y0 E0\n\
+G1 X10 Y0 E1\n\
+G1 X10 Y3 E1.2\n\
+G1 X0 Y3 E2\n";
+        let r = parse_with(gc, true);
+        assert_eq!(
+            r.segments
+                .iter()
+                .filter(|s| s.section == SectionType::Overlap)
+                .count(),
+            0,
+        );
     }
 }

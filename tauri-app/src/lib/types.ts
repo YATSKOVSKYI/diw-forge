@@ -3,7 +3,8 @@
 
 export type SectionType =
   | "perimeter" | "inner_perimeter" | "infill" | "solid_infill"
-  | "support" | "skirt" | "brim" | "bridge" | "raft" | "travel" | "unknown";
+  | "support" | "skirt" | "brim" | "bridge" | "raft" | "travel" | "unknown"
+  | "overlap";
 
 export interface Segment {
   start:        [number, number, number];
@@ -340,7 +341,7 @@ export interface LayoutSummary {
 // UI order (Travel hidden; that toggle lives on the Look tab)
 export const SECTION_TYPES: SectionType[] = [
   "perimeter", "inner_perimeter", "bridge", "infill", "solid_infill",
-  "support", "skirt", "brim", "raft", "unknown",
+  "support", "skirt", "brim", "raft", "overlap", "unknown",
 ];
 
 // MUST match the Rust `#[repr(usize)] enum SectionType` numeric order.
@@ -357,6 +358,7 @@ export const SECTION_TYPE_BY_INDEX: SectionType[] = [
   "raft",           // 8
   "travel",         // 9
   "unknown",        // 10
+  "overlap",        // 11
 ];
 
 export function sectionVisibilityMask(
@@ -379,6 +381,7 @@ export const SECTION_LABEL: Record<SectionType, string> = {
   raft:            "Raft",
   travel:          "Travel",
   unknown:         "Other",
+  overlap:         "Overlap",
 };
 
 export function getSectionLabel(section: SectionType): string {
@@ -397,6 +400,7 @@ export const SECTION_COLOR: Record<SectionType, string> = {
   raft:            "#6666d9",
   travel:          "#8c8c8c",
   unknown:         "#cccccc",
+  overlap:         "#e6334d",
 };
 
 // ── UI state ────────────────────────────────────────────────────────────────
