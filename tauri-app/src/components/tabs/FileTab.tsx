@@ -109,7 +109,7 @@ export function FileTab() {
     try {
       const result = await invoke<ParseResult>("parse_gcode_file", { path });
       const base = path.split(/[\\/]/).pop() ?? path;
-      setLoaded(base, result);
+      setLoaded(base, result, path);
     } catch (e) {
       console.error("parse_gcode_file failed:", e);
     }

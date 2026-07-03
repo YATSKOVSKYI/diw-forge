@@ -87,6 +87,9 @@ pub fn section_color(section: SectionType) -> [f32; 4] {
         SectionType::Raft           => [0.40, 0.40, 0.85, 1.0],
         SectionType::Travel         => [0.55, 0.55, 0.55, 0.35],
         SectionType::Unknown        => [0.80, 0.80, 0.80, 1.0],
+        // Retrace / double-pass over already-printed geometry — alert red.
+        // Matches the UI chip colour `#e6334d` (SECTION_COLOR.overlap).
+        SectionType::Overlap        => [0.902, 0.200, 0.302, 1.0],
     }
 }
 

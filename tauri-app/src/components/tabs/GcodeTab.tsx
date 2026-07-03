@@ -1,3 +1,5 @@
+import { useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
@@ -5,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Switch } from "@/components/ui/Toggle";
 import { useApp } from "@/store";
 import {
-  SECTION_COLOR, SECTION_TYPES, type SectionType,
+  SECTION_COLOR, SECTION_TYPES, type SectionType, type ParseResult,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -22,6 +24,7 @@ const SECTION_I18N: Record<SectionType, string> = {
   raft:            "sections.raft",
   travel:          "sections.travel",
   unknown:         "sections.unknown",
+  overlap:         "sections.overlap",
 };
 
 /**
@@ -50,6 +53,46 @@ export function GcodeTab() {
   const importedMode = useApp((s) => s.importedMode);
   const setImported  = useApp((s) => s.setImportedMode);
 
+  const gcodePath          = useApp((s) => s.gcodePath);
+  const highlightOverlaps  = useApp((s) => s.highlightOverlaps);
+  const setHighlightOverlaps = useApp((s) => s.setHighlightOverlaps);
+  const setParsed          = useApp((s) => s.setParsed);
+  const [reparsing, setReparsing] = useState(false);
+
+  // Toggling overlap highlighting re-parses the same file with retrace
+  // detection on/off, then swaps in the new geometry without touching the
+  // user's layer range / transform / imported-part mode.
+  async function toggleOverlaps(v: boolean) {
+    setHighlightOverlaps(v);
+    if (!gcodePath) return;
+    setReparsing(true);
+    try {
+      const result = await invoke<ParseResult>("parse_gcode_file", {
+        path: gcodePath,
+        detectOverlap: v,
+      });
+      setParsed(result);
+    } catch (e) {
+      console.error("re-parse for overlap highlight failed:", e);
+    } finally {
+      setReparsing(false);
+    }
+  }
+
+  // Only show chips for section types that actually occur in the parsed file —
+  // an empty model shows nothing, a continuous print shows e.g. perimeter /
+  // infill / skirt / overlap and not the full fixed list.  Travel is excluded
+  // (it has its own toggle).  Derived from the real `segment.section` tags, so
+  // the chip set + its colour always mirror what is drawn on the model.
+  const presentSections = useMemo<SectionType[]>(() => {
+    if (!parsed) return [];
+    const seen = new Set<SectionType>();
+    for (const seg of parsed.segments) {
+      if (seg.section !== "travel") seen.add(seg.section);
+    }
+    return SECTION_TYPES.filter((s) => seen.has(s));
+  }, [parsed]);
+
   return (
     <>
       {/* ── Import & filament ───────────────────────────────────────────── */}
@@ -68,6 +111,15 @@ export function GcodeTab() {
               value={tube.diameter}
               min={0.1} max={5} step={0.05} digits={2}
               onChange={(v) => setTube({ diameter: v })}
+            />
+          )}
+          {gcodePath && (
+            <Switch
+              label={t("gcode.highlight_overlaps")}
+              hint={t("gcode.highlight_overlaps_hint")}
+              checked={highlightOverlaps}
+              disabled={reparsing}
+              onChange={toggleOverlaps}
             />
           )}
         </div>
@@ -103,24 +155,32 @@ export function GcodeTab() {
       <Section
         title={t("layers.section_filters")}
         action={
-          <div className="flex gap-1">
-            <Button size="sm" variant="ghost" onClick={() => setAllSections(true)}>{t("layers.all")}</Button>
-            <Button size="sm" variant="ghost" onClick={() => setAllSections(false)}>{t("layers.none")}</Button>
-            <Button size="sm" variant="ghost" onClick={invertSections}>{t("layers.invert")}</Button>
-          </div>
+          presentSections.length > 0 ? (
+            <div className="flex gap-1">
+              <Button size="sm" variant="ghost" onClick={() => setAllSections(true)}>{t("layers.all")}</Button>
+              <Button size="sm" variant="ghost" onClick={() => setAllSections(false)}>{t("layers.none")}</Button>
+              <Button size="sm" variant="ghost" onClick={invertSections}>{t("layers.invert")}</Button>
+            </div>
+          ) : undefined
         }
       >
-        <div className="flex flex-wrap gap-1.5">
-          {SECTION_TYPES.map((sec: SectionType) => (
-            <SectionChip
-              key={sec}
-              section={sec}
-              label={t(SECTION_I18N[sec])}
-              visible={sectionVisible[sec]}
-              onClick={() => toggleSection(sec)}
-            />
-          ))}
-        </div>
+        {presentSections.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {presentSections.map((sec: SectionType) => (
+              <SectionChip
+                key={sec}
+                section={sec}
+                label={t(SECTION_I18N[sec])}
+                visible={sectionVisible[sec]}
+                onClick={() => toggleSection(sec)}
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="text-[12px] text-muted-foreground">
+            {t("layers.no_file")}
+          </p>
+        )}
       </Section>
     </>
   );

@@ -71,7 +71,14 @@ interface AppState {
   // File
   fileName: string | null;
   parsed:   ParseResult | null;
-  setLoaded: (name: string, parsed: ParseResult) => void;
+  /** Absolute path of the last imported G-code file (null for generated
+   *  scaffolds or text-loaded geometry) — kept so overlap highlighting can
+   *  re-parse the same file on demand. */
+  gcodePath: string | null;
+  setLoaded: (name: string, parsed: ParseResult, path?: string | null) => void;
+  /** Replace only the parsed geometry (keeps layer range / transform / mode) —
+   *  used when re-parsing the current file with a different option. */
+  setParsed: (parsed: ParseResult) => void;
   clearLoaded: () => void;
 
   // Display
@@ -115,6 +122,13 @@ interface AppState {
   importedMode: boolean;
   importedTouched: boolean;
   setImportedMode: (v: boolean) => void;
+
+  // Seam-overlap highlighting (opt-in).  Off by default: the wall stays one
+  // coherent type / one closed loop per layer.  When on, the file is re-parsed
+  // with retrace detection so overlap passes show red and can be hidden /
+  // excluded from export.  Configured in the G-code tab.
+  highlightOverlaps: boolean;
+  setHighlightOverlaps: (v: boolean) => void;
 
   // Transform
   transform: TransformState;
@@ -275,11 +289,15 @@ export const useApp = create<AppState>((set, get) => ({
 
   fileName: null,
   parsed:   null,
+  gcodePath: null,
   // Setting a new file also resets the visible layer range to the full extent,
   // and caches the geometry into the active structure so switching back to it
   // is instant (no re-generation needed).
-  setLoaded: (fileName, parsed) => set((s) => ({
+  setLoaded: (fileName, parsed, path = null) => set((s) => ({
     fileName, parsed,
+    gcodePath: path,
+    // A freshly loaded file starts with overlap highlighting off (coherent wall).
+    highlightOverlaps: false,
     projectDirty: true,
     layerMin: 0,
     layerMax: Math.max(0, parsed.layer_count - 1),
@@ -293,6 +311,15 @@ export const useApp = create<AppState>((set, get) => ({
       st.id === s.activeId
         ? { ...st, fileName, parsed, tubeDiameter: s.scaffold.filament_diameter, transform: DEFAULT_TRANSFORM, thumbnail: null }
         : st,
+    ),
+  })),
+  setParsed: (parsed) => set((s) => ({
+    parsed,
+    projectDirty: true,
+    // Clamp the visible range in case the re-parse changed the layer count.
+    layerMax: Math.min(s.layerMax, Math.max(0, parsed.layer_count - 1)),
+    structures: s.structures.map((st) =>
+      st.id === s.activeId ? { ...st, parsed } : st,
     ),
   })),
   clearLoaded: () => set((s) => ({
@@ -386,6 +413,9 @@ export const useApp = create<AppState>((set, get) => ({
   importedMode: false,
   importedTouched: false,
   setImportedMode: (v) => set({ importedMode: v, importedTouched: true }),
+
+  highlightOverlaps: false,
+  setHighlightOverlaps: (v) => set({ highlightOverlaps: v }),
 
   transform:    DEFAULT_TRANSFORM,
   setTransform: (t) => set((s) => {

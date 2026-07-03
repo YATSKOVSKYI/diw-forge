@@ -21,6 +21,7 @@ const SECTION_I18N: Record<SectionType, string> = {
   raft:            "sections.raft",
   travel:          "sections.travel",
   unknown:         "sections.unknown",
+  overlap:         "sections.overlap",
 };
 
 /** Stats about the loaded path shown in the inspect panel. */
