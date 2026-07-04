@@ -462,14 +462,23 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
   const n = ds.nodeCount;
   if (!ds.vectors || n === 0) return null;
 
-  const diag = boundsDiag(ds);
-  const cell = Math.max((diag / Math.cbrt(Math.max(1, n))) * 1.5, diag * 0.002);
+  // Interpolation support tied to the export's REAL grid spacing, not a
+  // bounding-box heuristic.  Critical for lattice scaffolds: with a support
+  // radius larger than the air gap between filaments, IDW blends J across
+  // the gap and streamlines "tunnel" through empty space.  A hard cutoff at
+  // ~1.6× spacing keeps the interpolant local to the conductor, and a sample
+  // returning null doubles as the domain test (trace stops at the surface).
+  const spacing = estimateGridSpacing(ds);
+  const cell = spacing * 1.1;
+  const cutoff2 = (spacing * 1.6) ** 2;
+  const soft2 = (spacing * 0.3) ** 2;
 
   const hash = new Map<string, number[]>();
-  const keyOf = (x: number, y: number, z: number) =>
-    `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
   for (let i = 0; i < n; i++) {
-    const k = keyOf(ds.nodes[i * 3], ds.nodes[i * 3 + 1], ds.nodes[i * 3 + 2]);
+    const kx = Math.floor(ds.nodes[i * 3] / cell);
+    const ky = Math.floor(ds.nodes[i * 3 + 1] / cell);
+    const kz = Math.floor(ds.nodes[i * 3 + 2] / cell);
+    const k = `${kx},${ky},${kz}`;
     let arr = hash.get(k);
     if (!arr) { arr = []; hash.set(k, arr); }
     arr.push(i);
@@ -489,7 +498,8 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
           for (const i of arr) {
             const ddx = nodes[i * 3] - x, ddy = nodes[i * 3 + 1] - y, ddz = nodes[i * 3 + 2] - z;
             const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-            const w = 1 / (d2 + cell * cell * 0.01);
+            if (d2 > cutoff2) continue;
+            const w = 1 / (d2 + soft2);
             sx += vectors[i * 3] * w;
             sy += vectors[i * 3 + 1] * w;
             sz += vectors[i * 3 + 2] * w;
@@ -502,14 +512,16 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
     return [sx / wsum, sy / wsum, sz / wsum];
   }
 
-  let maxMag = 0;
-  const sampleStride = Math.max(1, Math.floor(n / 2000));
-  for (let i = 0; i < n; i += sampleStride) {
-    const jx = vectors[i * 3], jy = vectors[i * 3 + 1], jz = vectors[i * 3 + 2];
-    const m = Math.sqrt(jx * jx + jy * jy + jz * jz);
-    if (m > maxMag) maxMag = m;
+  /** Normalized field direction at p (field-line geometry only needs dp/ds = J/|J|). */
+  function sampleDir(x: number, y: number, z: number): Rgb | null {
+    const v = sampleVector(x, y, z);
+    if (!v) return null;
+    const m = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (m < 1e-12) return null;
+    return [v[0] / m, v[1] / m, v[2] / m];
   }
-  if (maxMag <= 0) maxMag = 1;
+
+  const maxMag = robustMaxMagnitude(ds);
 
   // Seeds are spatially uniform (one per grid cell, see pickSpatiallyUniform)
   // rather than a raw node-index stride — avoids the seeding density riding
@@ -517,27 +529,38 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
   // sitting in weak field (< 2% of the reference magnitude) are skipped: they
   // produce stubby fragments in dead zones instead of current paths.
   const seedCount = Math.max(1, Math.round(o.streamlineDensity));
-  const seeds = pickSpatiallyUniform(ds, seedCount);
-  const stepLen = cell * 0.5;
+  const { indices: seeds } = pickSpatiallyUniform(ds, seedCount);
+  const stepLen = spacing * 0.6;
   const maxSteps = Math.max(2, Math.round(o.streamlineMaxLength));
   const seedMinMag = maxMag * 0.02;
 
-  // Trace from (x0,y0,z0) along ±J; `sign` = +1 downstream, −1 upstream.
+  // Trace from (x0,y0,z0) along ±J with a classical RK4 integrator on the
+  // normalized direction field; `sign` = +1 downstream, −1 upstream.  RK4
+  // follows the bends inside filament junctions instead of cutting corners
+  // the way forward-Euler does at this step size.
   const trace = (x0: number, y0: number, z0: number, sign: 1 | -1): THREE.Vector3[] => {
     let x = x0, y = y0, z = z0;
     const pts: THREE.Vector3[] = [];
+    const h = stepLen * sign;
     for (let step = 0; step < maxSteps; step++) {
-      const v = sampleVector(x, y, z);
-      if (!v) break;
-      const mag = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-      if (mag < 1e-9) break;
-      x += (v[0] / mag) * stepLen * sign;
-      y += (v[1] / mag) * stepLen * sign;
-      z += (v[2] / mag) * stepLen * sign;
+      const k1 = sampleDir(x, y, z);
+      if (!k1) break;
+      const k2 = sampleDir(x + k1[0] * h * 0.5, y + k1[1] * h * 0.5, z + k1[2] * h * 0.5) ?? k1;
+      const k3 = sampleDir(x + k2[0] * h * 0.5, y + k2[1] * h * 0.5, z + k2[2] * h * 0.5) ?? k2;
+      const k4 = sampleDir(x + k3[0] * h, y + k3[1] * h, z + k3[2] * h) ?? k3;
+      let dx = (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]) / 6;
+      let dy = (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]) / 6;
+      let dz = (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]) / 6;
+      const dm = Math.hypot(dx, dy, dz);
+      if (dm < 1e-9) break;
+      dx /= dm; dy /= dm; dz /= dm;
+      x += dx * h;
+      y += dy * h;
+      z += dz * h;
       if (
-        x < ds.bounds.min[0] || x > ds.bounds.max[0] ||
-        y < ds.bounds.min[1] || y > ds.bounds.max[1] ||
-        z < ds.bounds.min[2] || z > ds.bounds.max[2]
+        x < ds.bounds.min[0] - spacing || x > ds.bounds.max[0] + spacing ||
+        y < ds.bounds.min[1] - spacing || y > ds.bounds.max[1] + spacing ||
+        z < ds.bounds.min[2] - spacing || z > ds.bounds.max[2] + spacing
       ) break;
       const last = pts.length ? pts[pts.length - 1] : new THREE.Vector3(x0, y0, z0);
       const p = new THREE.Vector3(x, y, z);
@@ -565,7 +588,7 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
 
   const cmap = getColormap(o.colormap);
   const fixed = new THREE.Color(o.streamlineColor);
-  const radius = Math.max(0.004, cell * 0.18 * o.streamlineRadius);
+  const radius = Math.max(0.004, spacing * 0.45 * o.streamlineRadius);
 
   const positions: number[] = [];
   const colors: number[] = [];
@@ -575,7 +598,9 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
 
   for (const pts of curves) {
     const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
-    const tubularSegments = Math.min(200, Math.max(4, pts.length * 2));
+    // ~0.75 segments per integration point resolves the RK4 path without
+    // oversampling; cap keeps worst-case vertex count bounded.
+    const tubularSegments = Math.min(360, Math.max(4, Math.floor(pts.length * 0.75)));
     const radialSegments = 6;
     const tube = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
     const tp = tube.getAttribute("position");

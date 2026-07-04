@@ -82,6 +82,7 @@ export function ResultsTab() {
         clampMax: r.clampMax,
         scalarLogScale: r.scalarLogScale,
         pointSize: r.pointSize,
+        pointDensityPct: r.pointDensityPct,
         showVectors: r.showVectors,
         vectorDensity: r.vectorDensity,
         vectorScale: r.vectorScale,
@@ -118,7 +119,7 @@ export function ResultsTab() {
   }, [
     activeDs,
     r.showField, r.colormap, r.colormapReverse, r.fieldOpacity, r.clampMin, r.clampMax,
-    r.scalarLogScale, r.pointSize,
+    r.scalarLogScale, r.pointSize, r.pointDensityPct,
     r.showVectors, r.vectorDensity, r.vectorScale, r.vectorNormalize,
     r.vectorColorMode, r.vectorColor, r.vectorMinMagnitudePct,
     r.vectorThicknessScale, r.vectorHeadSize,
@@ -460,6 +461,11 @@ export function ResultsTab() {
                   value={r.pointSize} min={0.2} max={4} step={0.1} digits={1}
                   onChange={(v) => setR({ pointSize: v })}
                 />
+                <Slider
+                  label={t("results.point_density")} unit={t("common.percent")}
+                  value={r.pointDensityPct} min={5} max={100} step={5} digits={0}
+                  onChange={(v) => setR({ pointDensityPct: v })}
+                />
                 <Switch
                   label={t("results.show_legend")}
                   checked={r.showLegend}
@@ -482,7 +488,7 @@ export function ResultsTab() {
                 <>
                   <Slider
                     label={t("results.vector_density")} unit={t("results.vector_density_unit")}
-                    value={r.vectorDensity} min={20} max={5000} step={20} digits={0}
+                    value={r.vectorDensity} min={50} max={20000} step={50} digits={0}
                     onChange={(v) => setR({ vectorDensity: v })}
                   />
                   <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
@@ -566,7 +572,7 @@ export function ResultsTab() {
                 <>
                   <Slider
                     label={t("results.streamline_density")} unit=""
-                    value={r.streamlineDensity} min={5} max={100} step={1} digits={0}
+                    value={r.streamlineDensity} min={5} max={500} step={5} digits={0}
                     onChange={(v) => setR({ streamlineDensity: v })}
                   />
                   <Slider
