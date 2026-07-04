@@ -155,16 +155,18 @@ export function robustScalarRange(ds: AnsysFieldDataset, loPct = 2, hiPct = 98):
  *  underlying export's node ordering (e.g. a Z-fastest structured grid would
  *  otherwise stride into visible diagonal streaks) and gives even coverage
  *  across the whole domain regardless of local point density — the same
- *  goal ParaView's glyph "Maximum Number of Sample Points" targets. */
-function pickSpatiallyUniform(ds: AnsysFieldDataset, targetCount: number): number[] {
+ *  goal ParaView's glyph "Maximum Number of Sample Points" targets.
+ *  Returns the picked node indices and the sampling cell size (the mean
+ *  spacing between picks — callers size glyphs off it so they tile). */
+function pickSpatiallyUniform(ds: AnsysFieldDataset, targetCount: number): { indices: number[]; cell: number } {
   const n = ds.nodeCount;
-  if (targetCount >= n) return Array.from({ length: n }, (_, i) => i);
-  if (targetCount <= 0) return [];
-
   const dx = ds.bounds.max[0] - ds.bounds.min[0] || 1;
   const dy = ds.bounds.max[1] - ds.bounds.min[1] || 1;
   const dz = ds.bounds.max[2] - ds.bounds.min[2] || 1;
   const cell = Math.cbrt((dx * dy * dz) / Math.max(1, targetCount)) || 1;
+
+  if (targetCount >= n) return { indices: Array.from({ length: n }, (_, i) => i), cell };
+  if (targetCount <= 0) return { indices: [], cell };
 
   const bestPerCell = new Map<string, number>();
   for (let i = 0; i < n; i++) {
@@ -174,7 +176,47 @@ function pickSpatiallyUniform(ds: AnsysFieldDataset, targetCount: number): numbe
     const key = `${kx},${ky},${kz}`;
     if (!bestPerCell.has(key)) bestPerCell.set(key, i);
   }
-  return Array.from(bestPerCell.values());
+  return { indices: Array.from(bestPerCell.values()), cell };
+}
+
+/** Estimate the export's grid spacing: median distance between consecutive
+ *  nodes in file order.  AEDT Grid exports are written in axis-nested loops,
+ *  so consecutive kept nodes are overwhelmingly one grid step apart; the
+ *  median is robust against the jumps at filament boundaries.  Falls back to
+ *  a bounding-box heuristic for scattered (non-grid) data. */
+export function estimateGridSpacing(ds: AnsysFieldDataset): number {
+  const n = ds.nodeCount;
+  if (n < 2) return boundsDiag(ds) / 50;
+  const samples: number[] = [];
+  const maxPairs = 4000;
+  const stride = Math.max(1, Math.floor((n - 1) / maxPairs));
+  for (let i = 0; i + 1 < n; i += stride) {
+    const dx = ds.nodes[(i + 1) * 3] - ds.nodes[i * 3];
+    const dy = ds.nodes[(i + 1) * 3 + 1] - ds.nodes[i * 3 + 1];
+    const dz = ds.nodes[(i + 1) * 3 + 2] - ds.nodes[i * 3 + 2];
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d > 1e-9) samples.push(d);
+  }
+  if (samples.length === 0) return boundsDiag(ds) / 50;
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)];
+}
+
+/** Robust (98th percentile) |J| over a sampled subset — the shared magnitude
+ *  reference for arrow lengths, streamline colours and seed thresholds, so a
+ *  single hotspot cannot flatten the whole visualization. */
+function robustMaxMagnitude(ds: AnsysFieldDataset): number {
+  if (!ds.vectors) return 1;
+  const n = ds.nodeCount;
+  const mags: number[] = [];
+  const stride = Math.max(1, Math.floor(n / 20000));
+  for (let i = 0; i < n; i += stride) {
+    const jx = ds.vectors[i * 3], jy = ds.vectors[i * 3 + 1], jz = ds.vectors[i * 3 + 2];
+    mags.push(Math.sqrt(jx * jx + jy * jy + jz * jz));
+  }
+  mags.sort((a, b) => a - b);
+  const v = mags[Math.round(0.98 * (mags.length - 1))] || 0;
+  return v > 0 ? v : 1;
 }
 
 // ── Circular point sprite (cached) ──────────────────────────────────────────
@@ -211,6 +253,7 @@ export interface AnsysVizOptions {
   clampMax: number;
   scalarLogScale: boolean;
   pointSize: number;
+  pointDensityPct: number; // 5..100 — % of nodes shown (spatially uniform)
   showVectors: boolean;
   vectorDensity: number;   // target arrow count, spatially-uniform sampling (not a raw stride)
   vectorScale: number;
@@ -230,44 +273,60 @@ export interface AnsysVizOptions {
 }
 
 // ── Scalar point cloud ───────────────────────────────────────────────────────
+//
+// The viewport camera is ORTHOGRAPHIC (pure-CAD projection), and three.js's
+// points shader ignores sizeAttenuation for ortho — `size` is interpreted in
+// PIXELS. To get world-locked point sizes (points that scale with zoom, like
+// a real data glyph), we store the desired world diameter in
+// `material.userData.worldSize`; ThreeScene re-derives the pixel size from
+// the current ortho frustum every frame (see updateAnsysPointSizes).
 
 function buildScalarPoints(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Points | null {
-  const n = ds.nodeCount;
-  if (n === 0) return null;
+  const total = ds.nodeCount;
+  if (total === 0) return null;
+
+  const pct = Math.min(100, Math.max(1, o.pointDensityPct));
+  const indices: number[] | null =
+    pct >= 100 ? null : pickSpatiallyUniform(ds, Math.max(1, Math.round((pct / 100) * total))).indices;
+  const n = indices ? indices.length : total;
 
   const positions = new Float32Array(n * 3);
   const colors = new Float32Array(n * 3);
   const cmap = getColormap(o.colormap);
   const lo = o.clampMin, hi = o.clampMax;
 
-  for (let i = 0; i < n; i++) {
-    positions[i * 3] = ds.nodes[i * 3];
-    positions[i * 3 + 1] = ds.nodes[i * 3 + 1];
-    positions[i * 3 + 2] = ds.nodes[i * 3 + 2];
+  for (let k = 0; k < n; k++) {
+    const i = indices ? indices[k] : k;
+    positions[k * 3] = ds.nodes[i * 3];
+    positions[k * 3 + 1] = ds.nodes[i * 3 + 1];
+    positions[k * 3 + 2] = ds.nodes[i * 3 + 2];
 
     let t = normalize(ds.scalars[i], lo, hi, o.scalarLogScale);
     if (o.colormapReverse) t = 1 - t;
     const [r, g, b] = cmap(t);
-    colors[i * 3] = r;
-    colors[i * 3 + 1] = g;
-    colors[i * 3 + 2] = b;
+    colors[k * 3] = r;
+    colors[k * 3 + 1] = g;
+    colors[k * 3 + 2] = b;
   }
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
   geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
 
-  const size = Math.min(4.0, Math.max(0.02, (boundsDiag(ds) / 150) * o.pointSize));
+  const spacing = estimateGridSpacing(ds);
   const mat = new THREE.PointsMaterial({
-    size,
+    size: 3, // placeholder px — overwritten per frame from userData.worldSize
     map: dotTexture(),
     alphaTest: 0.35,
     vertexColors: true,
     transparent: o.fieldOpacity < 0.999,
     opacity: o.fieldOpacity,
     depthWrite: o.fieldOpacity >= 0.999,
-    sizeAttenuation: true,
+    sizeAttenuation: false,
   });
+  // World diameter: at 1.0 the dots touch at grid spacing (a solid-looking
+  // field); smaller values open gaps so interior structure shows through.
+  mat.userData.worldSize = spacing * 0.9 * o.pointSize;
 
   const points = new THREE.Points(geom, mat);
   points.name = "ansysScalarPoints";
@@ -316,25 +375,24 @@ function buildVectorGlyphs(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Ins
   const n = ds.nodeCount;
   if (!ds.vectors || n === 0) return null;
 
-  const kept = pickSpatiallyUniform(ds, Math.max(1, Math.round(o.vectorDensity)));
+  const { indices: kept, cell } = pickSpatiallyUniform(ds, Math.max(1, Math.round(o.vectorDensity)));
   if (kept.length === 0) return null;
 
-  const diag = boundsDiag(ds);
-  const baseLen = (diag / 40) * o.vectorScale;
-  const baseThickness = (diag / 800) * o.vectorThicknessScale;
+  // Glyph length tracks the sampling cell so arrows tile the structure at
+  // any density without overlapping (the standard glyph-sizing rule: glyph
+  // extent ≤ sample spacing). Cranking density up automatically shrinks the
+  // arrows to keep the field readable; `vectorScale` is a multiplier on top.
+  const baseLen = cell * 0.8 * o.vectorScale;
+  // Shaft radius proportional to length (≈7%) — ParaView-like proportions —
+  // instead of a fixed fraction of the model diagonal (which produced
+  // hair-thin invisible arrows on dense fields).
+  const baseThickness = baseLen * 0.07 * o.vectorThicknessScale;
   const cmap = getColormap(o.colormap);
   const fixed = new THREE.Color(o.vectorColor);
 
   // Robust (98th percentile) magnitude reference: a single hotspot node would
   // otherwise compress every other arrow's length/colour toward zero.
-  const magsSorted: number[] = [];
-  for (const i of kept) {
-    const jx = ds.vectors[i * 3], jy = ds.vectors[i * 3 + 1], jz = ds.vectors[i * 3 + 2];
-    magsSorted.push(Math.sqrt(jx * jx + jy * jy + jz * jz));
-  }
-  magsSorted.sort((a, b) => a - b);
-  let maxMag = magsSorted[Math.round(0.98 * (magsSorted.length - 1))] || 0;
-  if (maxMag <= 0) maxMag = 1;
+  const maxMag = robustMaxMagnitude(ds);
   const minMag = (o.vectorMinMagnitudePct / 100) * maxMag;
 
   // Filter first so the InstancedMesh is sized exactly (no wasted GPU slots).
@@ -360,11 +418,15 @@ function buildVectorGlyphs(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Ins
     const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
 
     dir.set(jx, jy, jz).divideScalar(mag);
-    const len = o.vectorNormalize ? baseLen : baseLen * Math.min(1, mag / maxMag);
+    const lenFrac = o.vectorNormalize ? 1 : Math.min(1, mag / maxMag);
+    const len = baseLen * lenFrac;
+    // Thickness follows length (floored) so weak arrows thin out instead of
+    // becoming stubby cylinders, but never vanish entirely.
+    const thick = baseThickness * Math.max(0.35, lenFrac);
 
     _dummy.position.set(px, py, pz);
     _dummy.quaternion.setFromUnitVectors(_zAxis, dir);
-    _dummy.scale.set(baseThickness, baseThickness, Math.max(len, 1e-4));
+    _dummy.scale.set(thick, thick, Math.max(len, 1e-4));
     _dummy.updateMatrix();
     mesh.setMatrixAt(k, _dummy.matrix);
 
