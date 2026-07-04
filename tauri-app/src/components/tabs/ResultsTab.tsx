@@ -95,6 +95,7 @@ export function ResultsTab() {
         showStreamlines: r.showStreamlines,
         streamlineDensity: r.streamlineDensity,
         streamlineMaxLength: r.streamlineMaxLength,
+        streamlineSeedMode: r.streamlineSeedMode,
         streamlineColorMode: r.streamlineColorMode,
         streamlineColor: r.streamlineColor,
         streamlineRadius: r.streamlineRadius,
@@ -123,7 +124,7 @@ export function ResultsTab() {
     r.showVectors, r.vectorDensity, r.vectorScale, r.vectorNormalize,
     r.vectorColorMode, r.vectorColor, r.vectorMinMagnitudePct,
     r.vectorThicknessScale, r.vectorHeadSize,
-    r.showStreamlines, r.streamlineDensity, r.streamlineMaxLength,
+    r.showStreamlines, r.streamlineDensity, r.streamlineMaxLength, r.streamlineSeedMode,
     r.streamlineColorMode, r.streamlineColor, r.streamlineRadius, r.streamlineAnimate,
     r.crossSectionEnabled, r.crossSectionAxis, r.crossSectionPos, r.crossSectionShowBothHalves,
   ]);
@@ -570,6 +571,29 @@ export function ResultsTab() {
               />
               {r.showStreamlines && (
                 <>
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-muted-foreground leading-none">{t("results.streamline_seed_mode")}</span>
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                      {(["uniform", "cross_layer"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setR({ streamlineSeedMode: mode })}
+                          className={cn(
+                            "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none",
+                            r.streamlineSeedMode === mode
+                              ? "bg-primary text-primary-foreground shadow-sm"
+                              : "text-muted-foreground hover:text-foreground hover:bg-secondary/40",
+                          )}
+                        >
+                          {t(`results.seed_${mode}`)}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[9px] text-muted-foreground leading-normal">
+                      {t(`results.seed_${r.streamlineSeedMode}_hint`)}
+                    </p>
+                  </div>
                   <Slider
                     label={t("results.streamline_density")} unit=""
                     value={r.streamlineDensity} min={5} max={500} step={5} digits={0}

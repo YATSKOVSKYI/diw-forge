@@ -200,6 +200,7 @@ export interface AnsysResultsState {
   showStreamlines:     boolean;
   streamlineDensity:   number;
   streamlineMaxLength: number;
+  streamlineSeedMode:  "uniform" | "cross_layer";
   streamlineColorMode: StreamlineColorMode;
   streamlineColor:     string;
   streamlineRadius:    number;
@@ -237,8 +238,9 @@ export const DEFAULT_ANSYS_RESULTS: AnsysResultsState = {
   vectorThicknessScale: 1.0,
   vectorHeadSize:      0.3,
   showStreamlines:     false,
-  streamlineDensity:   20,
-  streamlineMaxLength: 500,
+  streamlineDensity:   60,
+  streamlineMaxLength: 800,
+  streamlineSeedMode:  "uniform",
   streamlineColorMode: "magnitude",
   streamlineColor:     "#ffffff",
   streamlineRadius:    1.0,
