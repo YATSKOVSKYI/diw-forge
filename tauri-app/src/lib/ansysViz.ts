@@ -325,12 +325,15 @@ function buildVectorGlyphs(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Ins
   const cmap = getColormap(o.colormap);
   const fixed = new THREE.Color(o.vectorColor);
 
-  let maxMag = 0;
+  // Robust (98th percentile) magnitude reference: a single hotspot node would
+  // otherwise compress every other arrow's length/colour toward zero.
+  const magsSorted: number[] = [];
   for (const i of kept) {
     const jx = ds.vectors[i * 3], jy = ds.vectors[i * 3 + 1], jz = ds.vectors[i * 3 + 2];
-    const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
-    if (mag > maxMag) maxMag = mag;
+    magsSorted.push(Math.sqrt(jx * jx + jy * jy + jz * jz));
   }
+  magsSorted.sort((a, b) => a - b);
+  let maxMag = magsSorted[Math.round(0.98 * (magsSorted.length - 1))] || 0;
   if (maxMag <= 0) maxMag = 1;
   const minMag = (o.vectorMinMagnitudePct / 100) * maxMag;
 
@@ -357,7 +360,7 @@ function buildVectorGlyphs(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Ins
     const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
 
     dir.set(jx, jy, jz).divideScalar(mag);
-    const len = o.vectorNormalize ? baseLen : baseLen * (mag / maxMag);
+    const len = o.vectorNormalize ? baseLen : baseLen * Math.min(1, mag / maxMag);
 
     _dummy.position.set(px, py, pz);
     _dummy.quaternion.setFromUnitVectors(_zAxis, dir);
@@ -448,32 +451,52 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
 
   // Seeds are spatially uniform (one per grid cell, see pickSpatiallyUniform)
   // rather than a raw node-index stride — avoids the seeding density riding
-  // on the exported file's node ordering and clumping into streaks.
+  // on the exported file's node ordering and clumping into streaks.  Seeds
+  // sitting in weak field (< 2% of the reference magnitude) are skipped: they
+  // produce stubby fragments in dead zones instead of current paths.
   const seedCount = Math.max(1, Math.round(o.streamlineDensity));
   const seeds = pickSpatiallyUniform(ds, seedCount);
   const stepLen = cell * 0.5;
   const maxSteps = Math.max(2, Math.round(o.streamlineMaxLength));
+  const seedMinMag = maxMag * 0.02;
 
-  const curves: THREE.Vector3[][] = [];
-  for (const s of seeds) {
-    let x = nodes[s * 3], y = nodes[s * 3 + 1], z = nodes[s * 3 + 2];
-    const pts: THREE.Vector3[] = [new THREE.Vector3(x, y, z)];
+  // Trace from (x0,y0,z0) along ±J; `sign` = +1 downstream, −1 upstream.
+  const trace = (x0: number, y0: number, z0: number, sign: 1 | -1): THREE.Vector3[] => {
+    let x = x0, y = y0, z = z0;
+    const pts: THREE.Vector3[] = [];
     for (let step = 0; step < maxSteps; step++) {
       const v = sampleVector(x, y, z);
       if (!v) break;
       const mag = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
       if (mag < 1e-9) break;
-      x += (v[0] / mag) * stepLen;
-      y += (v[1] / mag) * stepLen;
-      z += (v[2] / mag) * stepLen;
+      x += (v[0] / mag) * stepLen * sign;
+      y += (v[1] / mag) * stepLen * sign;
+      z += (v[2] / mag) * stepLen * sign;
       if (
         x < ds.bounds.min[0] || x > ds.bounds.max[0] ||
         y < ds.bounds.min[1] || y > ds.bounds.max[1] ||
         z < ds.bounds.min[2] || z > ds.bounds.max[2]
       ) break;
-      const last = pts[pts.length - 1];
-      if (last.distanceToSquared(new THREE.Vector3(x, y, z)) > 1e-12) pts.push(new THREE.Vector3(x, y, z));
+      const last = pts.length ? pts[pts.length - 1] : new THREE.Vector3(x0, y0, z0);
+      const p = new THREE.Vector3(x, y, z);
+      if (last.distanceToSquared(p) > 1e-12) pts.push(p);
     }
+    return pts;
+  };
+
+  const curves: THREE.Vector3[][] = [];
+  for (const s of seeds) {
+    const x = nodes[s * 3], y = nodes[s * 3 + 1], z = nodes[s * 3 + 2];
+    const v0 = sampleVector(x, y, z);
+    if (!v0) continue;
+    const m0 = Math.sqrt(v0[0] * v0[0] + v0[1] * v0[1] + v0[2] * v0[2]);
+    if (m0 < seedMinMag) continue;
+
+    // Integrate both directions and join: a seed in the middle of a filament
+    // still yields the full current path through it, not just the tail half.
+    const fwd = trace(x, y, z, 1);
+    const bwd = trace(x, y, z, -1);
+    const pts = [...bwd.reverse(), new THREE.Vector3(x, y, z), ...fwd];
     if (pts.length >= 2) curves.push(pts);
   }
   if (curves.length === 0) return null;
