@@ -149,34 +149,64 @@ export function robustScalarRange(ds: AnsysFieldDataset, loPct = 2, hiPct = 98):
   return { min: at(loPct), max: at(hiPct) };
 }
 
-/** Spatially-uniform subsampling: bins nodes into a grid sized so the number
- *  of occupied cells is ≈ `targetCount`, keeping one representative node per
- *  cell. Unlike a fixed index stride (`for i += N`), this is immune to the
- *  underlying export's node ordering (e.g. a Z-fastest structured grid would
- *  otherwise stride into visible diagonal streaks) and gives even coverage
- *  across the whole domain regardless of local point density — the same
- *  goal ParaView's glyph "Maximum Number of Sample Points" targets.
- *  Returns the picked node indices and the sampling cell size (the mean
- *  spacing between picks — callers size glyphs off it so they tile). */
-function pickSpatiallyUniform(ds: AnsysFieldDataset, targetCount: number): { indices: number[]; cell: number } {
+/** Z-stratified spatially-uniform subsampling for flat layered structures
+ *  (DIW scaffolds are ~3× wider than tall, with discrete filament floors).
+ *  A plain cubic-cell pick undersamples z: one 1.7mm cell spans 4+ floors and
+ *  keeps a single node — whole floors end up with no glyphs/seeds at all.
+ *  Here every grid z-slab gets its share of the budget (proportional to its
+ *  node count), distributed 2D-uniformly within the slab, so every floor is
+ *  covered. Returns the mean in-plane spacing between picks for glyph sizing. */
+function pickStratifiedZ(
+  ds: AnsysFieldDataset,
+  targetCount: number,
+  spacing: number,
+): { indices: number[]; cellXY: number } {
   const n = ds.nodeCount;
   const dx = ds.bounds.max[0] - ds.bounds.min[0] || 1;
   const dy = ds.bounds.max[1] - ds.bounds.min[1] || 1;
-  const dz = ds.bounds.max[2] - ds.bounds.min[2] || 1;
-  const cell = Math.cbrt((dx * dy * dz) / Math.max(1, targetCount)) || 1;
 
-  if (targetCount >= n) return { indices: Array.from({ length: n }, (_, i) => i), cell };
-  if (targetCount <= 0) return { indices: [], cell };
-
-  const bestPerCell = new Map<string, number>();
-  for (let i = 0; i < n; i++) {
-    const kx = Math.floor((ds.nodes[i * 3] - ds.bounds.min[0]) / cell);
-    const ky = Math.floor((ds.nodes[i * 3 + 1] - ds.bounds.min[1]) / cell);
-    const kz = Math.floor((ds.nodes[i * 3 + 2] - ds.bounds.min[2]) / cell);
-    const key = `${kx},${ky},${kz}`;
-    if (!bestPerCell.has(key)) bestPerCell.set(key, i);
+  if (targetCount >= n) {
+    return { indices: Array.from({ length: n }, (_, i) => i), cellXY: spacing };
   }
-  return { indices: Array.from(bestPerCell.values()), cell };
+  if (targetCount <= 0) return { indices: [], cellXY: spacing };
+
+  // Group nodes by grid z-slab.
+  const slabs = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const zi = Math.round((ds.nodes[i * 3 + 2] - ds.bounds.min[2]) / spacing);
+    let arr = slabs.get(zi);
+    if (!arr) { arr = []; slabs.set(zi, arr); }
+    arr.push(i);
+  }
+
+  // In-plane cell size so the total picks across all slabs ≈ targetCount.
+  const slabCount = slabs.size;
+  const perSlab = Math.max(1, targetCount / slabCount);
+  const cellXY = Math.max(spacing, Math.sqrt((dx * dy) / perSlab));
+
+  const out: number[] = [];
+  for (const arr of slabs.values()) {
+    const bestPerCell = new Map<string, number>();
+    for (const i of arr) {
+      const kx = Math.floor((ds.nodes[i * 3] - ds.bounds.min[0]) / cellXY);
+      const ky = Math.floor((ds.nodes[i * 3 + 1] - ds.bounds.min[1]) / cellXY);
+      const key = `${kx},${ky}`;
+      // Keep the node closest to its cell centre (not just the first in file
+      // order) so picks don't all crowd the low-corner of every cell.
+      const cxc = (kx + 0.5) * cellXY + ds.bounds.min[0];
+      const cyc = (ky + 0.5) * cellXY + ds.bounds.min[1];
+      const prev = bestPerCell.get(key);
+      if (prev === undefined) {
+        bestPerCell.set(key, i);
+      } else {
+        const dPrev = (ds.nodes[prev * 3] - cxc) ** 2 + (ds.nodes[prev * 3 + 1] - cyc) ** 2;
+        const dCur = (ds.nodes[i * 3] - cxc) ** 2 + (ds.nodes[i * 3 + 1] - cyc) ** 2;
+        if (dCur < dPrev) bestPerCell.set(key, i);
+      }
+    }
+    for (const i of bestPerCell.values()) out.push(i);
+  }
+  return { indices: out, cellXY };
 }
 
 /** Estimate the export's grid spacing: median distance between consecutive
@@ -244,6 +274,8 @@ function dotTexture(): THREE.Texture | null {
 
 // ── Display options ──────────────────────────────────────────────────────────
 
+export type AnsysStreamlineSeedMode = "uniform" | "cross_layer";
+
 export interface AnsysVizOptions {
   showField: boolean;
   colormap: ColormapPreset;
@@ -264,8 +296,9 @@ export interface AnsysVizOptions {
   vectorThicknessScale: number;  // multiplier on the auto shaft/head radius
   vectorHeadSize: number;        // 0..1 — fraction of arrow length that is the cone head
   showStreamlines: boolean;
-  streamlineDensity: number;    // 5..100 seed count
-  streamlineMaxLength: number;  // 50..2000 integration steps
+  streamlineDensity: number;    // seed count
+  streamlineMaxLength: number;  // integration steps
+  streamlineSeedMode: AnsysStreamlineSeedMode; // uniform floors vs. cross-layer contact zones
   streamlineColorMode: StreamlineColorMode;
   streamlineColor: string;
   streamlineRadius: number;     // multiplier on the auto radius
@@ -287,7 +320,9 @@ function buildScalarPoints(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Poi
 
   const pct = Math.min(100, Math.max(1, o.pointDensityPct));
   const indices: number[] | null =
-    pct >= 100 ? null : pickSpatiallyUniform(ds, Math.max(1, Math.round((pct / 100) * total))).indices;
+    pct >= 100
+      ? null
+      : pickStratifiedZ(ds, Math.max(1, Math.round((pct / 100) * total)), estimateGridSpacing(ds)).indices;
   const n = indices ? indices.length : total;
 
   const positions = new Float32Array(n * 3);
@@ -375,14 +410,17 @@ function buildVectorGlyphs(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Ins
   const n = ds.nodeCount;
   if (!ds.vectors || n === 0) return null;
 
-  const { indices: kept, cell } = pickSpatiallyUniform(ds, Math.max(1, Math.round(o.vectorDensity)));
+  const spacing = estimateGridSpacing(ds);
+  const { indices: kept, cellXY } = pickStratifiedZ(ds, Math.max(1, Math.round(o.vectorDensity)), spacing);
   if (kept.length === 0) return null;
 
   // Glyph length tracks the sampling cell so arrows tile the structure at
   // any density without overlapping (the standard glyph-sizing rule: glyph
   // extent ≤ sample spacing). Cranking density up automatically shrinks the
   // arrows to keep the field readable; `vectorScale` is a multiplier on top.
-  const baseLen = cell * 0.8 * o.vectorScale;
+  // Capped at 4× grid spacing so sparse in-plane sampling can't produce
+  // arrows long enough to skewer through the floor above/below.
+  const baseLen = Math.min(cellXY * 0.8, spacing * 4) * o.vectorScale;
   // Shaft radius proportional to length (≈7%) — ParaView-like proportions —
   // instead of a fixed fraction of the model diagonal (which produced
   // hair-thin invisible arrows on dense fields).
@@ -523,13 +561,36 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
 
   const maxMag = robustMaxMagnitude(ds);
 
-  // Seeds are spatially uniform (one per grid cell, see pickSpatiallyUniform)
-  // rather than a raw node-index stride — avoids the seeding density riding
-  // on the exported file's node ordering and clumping into streaks.  Seeds
-  // sitting in weak field (< 2% of the reference magnitude) are skipped: they
-  // produce stubby fragments in dead zones instead of current paths.
+  // Seeding.
+  //  • "uniform": z-stratified spatially-uniform — every filament floor gets
+  //    its share of seeds (a cubic-cell pick leaves whole floors empty on
+  //    flat scaffolds).  Seeds sitting in weak field (< 2% of the reference
+  //    magnitude) are skipped: they produce stubby fragments in dead zones.
+  //  • "cross_layer": seed only where the flow is vertical-dominant
+  //    (|Jz| > |Jxy|) — the filament contact spots.  Lines from there render
+  //    exactly the inter-floor exchange paths, which uniform seeding rarely
+  //    hits because those zones are ~1% of the volume.
   const seedCount = Math.max(1, Math.round(o.streamlineDensity));
-  const { indices: seeds } = pickSpatiallyUniform(ds, seedCount);
+  let seeds: number[];
+  if (o.streamlineSeedMode === "cross_layer") {
+    const crossIdx: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const jx = vectors[i * 3], jy = vectors[i * 3 + 1], jz = vectors[i * 3 + 2];
+      if (Math.abs(jz) > Math.sqrt(jx * jx + jy * jy)) crossIdx.push(i);
+    }
+    if (crossIdx.length === 0) {
+      seeds = pickStratifiedZ(ds, seedCount, spacing).indices;
+    } else if (crossIdx.length <= seedCount) {
+      seeds = crossIdx;
+    } else {
+      // Spatially thin the contact-zone candidates down to the budget.
+      const stride = crossIdx.length / seedCount;
+      seeds = [];
+      for (let k = 0; k < seedCount; k++) seeds.push(crossIdx[Math.floor(k * stride)]);
+    }
+  } else {
+    seeds = pickStratifiedZ(ds, seedCount, spacing).indices;
+  }
   const stepLen = spacing * 0.6;
   const maxSteps = Math.max(2, Math.round(o.streamlineMaxLength));
   const seedMinMag = maxMag * 0.02;
