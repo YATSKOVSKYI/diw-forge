@@ -370,6 +370,7 @@ export class ThreeScene {
       if (!this.running) return;
       if (this.femFlow) this.femFlow.uniforms.uTime.value = now * 0.001;
       if (this.ansysFlow) this.ansysFlow.uniforms.uTime.value = now * 0.001;
+      this.updateAnsysPointSizes();
       this.advanceSnapAnim();
       this.controls?.update();
       this.updateClipPlanes();
@@ -806,6 +807,29 @@ export class ThreeScene {
     plane.applyMatrix4(this.modelGroup.matrixWorld);
     this.ansysClipPlanes = [plane];
     this.applyAnsysOverlayClip();
+  }
+
+  /**
+   * World-locked point sizes for the ANSYS scalar cloud.  The camera is
+   * orthographic, and three.js's points shader treats PointsMaterial.size as
+   * PIXELS when the projection is ortho (sizeAttenuation only applies to
+   * perspective).  Builders store the desired world diameter in
+   * `material.userData.worldSize`; this converts it to pixels from the
+   * current frustum height every frame, so points scale naturally with zoom.
+   */
+  private updateAnsysPointSizes() {
+    if (!this.ansysGroup || !this.canvas) return;
+    const hPx = this.canvas.clientHeight || 1;
+    const worldPerPx = (2 * this.orthoHalfH) / this.camera.zoom / hPx;
+    if (!(worldPerPx > 0)) return;
+    this.ansysGroup.traverse((o) => {
+      const m = (o as any).material as THREE.PointsMaterial | undefined;
+      if (m && (m as any).isPointsMaterial && m.userData.worldSize) {
+        const px = m.userData.worldSize / worldPerPx;
+        const clamped = Math.min(64, Math.max(1, px));
+        if (Math.abs(m.size - clamped) > 0.1) m.size = clamped;
+      }
+    });
   }
 
   private applyAnsysOverlayClip() {

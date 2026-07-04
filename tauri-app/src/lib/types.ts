@@ -186,6 +186,7 @@ export interface AnsysResultsState {
   clampMax:            number;
   scalarLogScale:      boolean;
   pointSize:           number;
+  pointDensityPct:     number;
   showLegend:          boolean;
   showVectors:         boolean;
   vectorDensity:       number;
@@ -224,9 +225,10 @@ export const DEFAULT_ANSYS_RESULTS: AnsysResultsState = {
   clampMax:            1,
   scalarLogScale:      false,
   pointSize:           1.0,
+  pointDensityPct:     100,
   showLegend:          true,
   showVectors:         false,
-  vectorDensity:       400,
+  vectorDensity:       1500,
   vectorScale:         1.0,
   vectorNormalize:     false,
   vectorColorMode:     "magnitude",
