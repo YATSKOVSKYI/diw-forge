@@ -369,6 +369,7 @@ export class ThreeScene {
     this.loopFn = (now: number) => {
       if (!this.running) return;
       if (this.femFlow) this.femFlow.uniforms.uTime.value = now * 0.001;
+      if (this.ansysFlow) this.ansysFlow.uniforms.uTime.value = now * 0.001;
       this.advanceSnapAnim();
       this.controls?.update();
       this.updateClipPlanes();
@@ -752,6 +753,89 @@ export class ThreeScene {
     this.modelGroup.remove(this.femGroup);
     this.femGroup = null;
     this.femFlow = null;
+  }
+
+  // ── ANSYS imported-field visualization host ─────────────────────────────────
+  //
+  // Independent of the FEM (own-solver) overlay above — lives in its own group
+  // parented to `modelGroup` so an imported ANSYS point cloud lines up with the
+  // scaffold even when no solver run has ever happened. Building/disposing the
+  // THREE objects is owned by `lib/ansysViz.ts`; this scene only hosts the group.
+  private ansysGroup: THREE.Group | null = null;
+  private ansysClipPlanes: THREE.Plane[] | null = null;
+  private ansysFlow: { uniforms: { uTime: { value: number } } } | null = null;
+
+  /** Register the animated-streamline flow uniforms for the ANSYS overlay (or clear with `null`). */
+  setAnsysFlow(flow: { uniforms: { uTime: { value: number } } } | null) {
+    this.ansysFlow = flow;
+  }
+
+  /** Replace the ANSYS overlay with `object` (or clear when `null`). */
+  setAnsysOverlay(object: THREE.Object3D | null) {
+    this.clearAnsysOverlay();
+    if (!object) return;
+    if (!this.ansysGroup) {
+      this.ansysGroup = new THREE.Group();
+      this.ansysGroup.name = "ansysOverlay";
+      this.modelGroup.add(this.ansysGroup);
+    }
+    object.traverse((o) => {
+      const r = o as THREE.Mesh;
+      r.frustumCulled = false;
+      r.castShadow = false;
+      r.receiveShadow = false;
+    });
+    this.ansysGroup.add(object);
+    this.applyAnsysOverlayClip();
+  }
+
+  /** Cross-section clip for the ANSYS overlay only (model itself is untouched). */
+  setAnsysClip(
+    local: { axis: 0 | 1 | 2; position: number; invert: boolean; bothHalves: boolean } | null,
+  ) {
+    if (!local || local.bothHalves) {
+      this.ansysClipPlanes = null;
+      this.applyAnsysOverlayClip();
+      return;
+    }
+    const nrm = new THREE.Vector3();
+    nrm.setComponent(local.axis, local.invert ? 1 : -1);
+    const constant = local.invert ? -local.position : local.position;
+    const plane = new THREE.Plane(nrm, constant);
+    this.modelGroup.updateMatrixWorld(true);
+    plane.applyMatrix4(this.modelGroup.matrixWorld);
+    this.ansysClipPlanes = [plane];
+    this.applyAnsysOverlayClip();
+  }
+
+  private applyAnsysOverlayClip() {
+    if (!this.ansysGroup) return;
+    this.ansysGroup.traverse((o) => {
+      const m = (o as any).material as THREE.Material | THREE.Material[] | undefined;
+      if (!m) return;
+      const apply = (mm: THREE.Material) => {
+        (mm as any).clippingPlanes = this.ansysClipPlanes;
+        mm.needsUpdate = true;
+      };
+      if (Array.isArray(m)) m.forEach(apply);
+      else apply(m);
+    });
+  }
+
+  /** Dispose and remove all ANSYS overlay geometry/materials. */
+  clearAnsysOverlay() {
+    if (!this.ansysGroup) return;
+    this.ansysGroup.traverse((o) => {
+      const mesh = o as THREE.Mesh | THREE.LineSegments | THREE.Points;
+      const g = (mesh as any).geometry as THREE.BufferGeometry | undefined;
+      if (g) g.dispose();
+      const m = (mesh as any).material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
+      else if (m) m.dispose();
+    });
+    this.modelGroup.remove(this.ansysGroup);
+    this.ansysGroup = null;
+    this.ansysFlow = null;
   }
 
   setMaterial(m: MaterialState) {
@@ -1589,6 +1673,22 @@ export class ThreeScene {
     this.camera.position.copy(center).addScaledVector(dir, standoff);
     this.controls?.target.copy(center);
     this.controls?.update();
+  }
+
+  /**
+   * Frame the camera on externally-supplied bounds (e.g. an imported ANSYS
+   * dataset) when no scaffold model is currently loaded. If a model bounds
+   * already exist, its framing takes priority and this is a no-op beyond the
+   * usual `fitToBounds`.
+   */
+  frameExternalBounds(min: [number, number, number], max: [number, number, number]) {
+    if (!this.lastBounds) {
+      this.lastBounds = {
+        min: new THREE.Vector3(min[0], min[1], min[2]),
+        max: new THREE.Vector3(max[0], max[1], max[2]),
+      };
+    }
+    this.fitToBounds();
   }
 
   /**

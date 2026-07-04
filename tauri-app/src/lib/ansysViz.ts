@@ -1,0 +1,586 @@
+// ANSYS imported-field visualization — builds THREE objects from an
+// AnsysFieldDataset (see components/tabs/ResultsTab.tsx for the CSV import).
+//
+// Pure builder (no React, no scene state): returns a THREE.Group the caller
+// parents via ThreeScene.setAnsysOverlay(). Three layers, each independently
+// toggled:
+//   • scalar point cloud   (colormap over V / |J| / E, linear or log scale)
+//   • vector glyphs        (J or E arrows, barbed, 3 colour modes)
+//   • streamlines          (lit tube geometry, traced through a spatial-hash
+//                           vector-field sample, optional animated flow)
+
+import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import type { AnsysFieldDataset, ColormapPreset, VectorColorMode, StreamlineColorMode } from "@/lib/types";
+
+// ── Colormaps ────────────────────────────────────────────────────────────────
+
+type Rgb = [number, number, number];
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function stopsColormap(stops: Rgb[]): (t: number) => Rgb {
+  return (t: number) => {
+    const tt = clamp01(t);
+    const n = stops.length - 1;
+    const f = tt * n;
+    const i = Math.min(n - 1, Math.floor(f));
+    const local = f - i;
+    const a = stops[i], b = stops[i + 1];
+    return [
+      lerp(a[0], b[0], local) / 255,
+      lerp(a[1], b[1], local) / 255,
+      lerp(a[2], b[2], local) / 255,
+    ];
+  };
+}
+
+function hslToRgb(h: number, s: number, l: number): Rgb {
+  if (s === 0) return [l, l, l];
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hk = (n: number) => {
+    let t = h + n;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  return [hk(1 / 3), hk(0), hk(-1 / 3)];
+}
+
+const RAINBOW = (t: number): Rgb => {
+  const h = (1 - clamp01(t)) * 240;
+  return hslToRgb(h / 360, 1.0, 0.5);
+};
+
+const JET = (t: number): Rgb => {
+  const tt = clamp01(t);
+  return [
+    clamp01(1.5 - Math.abs(4 * tt - 3)),
+    clamp01(1.5 - Math.abs(4 * tt - 2)),
+    clamp01(1.5 - Math.abs(4 * tt - 1)),
+  ];
+};
+
+// Google's Turbo colormap polynomial fit (public domain).
+const TURBO = (t: number): Rgb => {
+  const x = clamp01(t);
+  const r = clamp01((34.61 + x * (1172.33 - x * (10793.56 - x * (33300.12 - x * (38394.49 - x * 14825.05))))) / 255);
+  const g = clamp01((23.31 + x * (557.33 + x * (1225.33 - x * (3574.96 - x * (1073.77 + x * 707.56))))) / 255);
+  const b = clamp01((27.2 + x * (3211.1 - x * (15327.97 - x * (27814 - x * (22569.18 - x * 6838.66))))) / 255);
+  return [r, g, b];
+};
+
+// Approximate matplotlib viridis / plasma / cividis via a handful of
+// interpolated stops. Cividis is a colorblind-safe (deuteranopia/protanopia)
+// perceptually-uniform map — recommended alongside viridis for scientific
+// figures where color-vision accessibility matters.
+const VIRIDIS = stopsColormap([[68, 1, 84], [59, 82, 139], [33, 144, 140], [94, 201, 98], [253, 231, 37]]);
+const PLASMA = stopsColormap([[13, 8, 135], [126, 3, 168], [204, 71, 120], [248, 149, 64], [240, 249, 33]]);
+const COOLWARM = stopsColormap([[59, 76, 192], [221, 221, 221], [180, 4, 38]]);
+const CIVIDIS = stopsColormap([[0, 32, 76], [66, 78, 108], [124, 123, 120], [187, 173, 105], [255, 233, 69]]);
+
+function getColormap(preset: ColormapPreset): (t: number) => Rgb {
+  switch (preset) {
+    case "viridis": return VIRIDIS;
+    case "plasma": return PLASMA;
+    case "coolwarm": return COOLWARM;
+    case "jet": return JET;
+    case "turbo": return TURBO;
+    case "cividis": return CIVIDIS;
+    default: return RAINBOW;
+  }
+}
+
+/** CSS gradient string for a colorbar legend, sampled from the same colormap
+ *  function used for the point cloud (so the legend always matches). */
+export function colormapCssGradient(preset: ColormapPreset, reverse: boolean, stops = 12): string {
+  const cmap = getColormap(preset);
+  const parts: string[] = [];
+  for (let i = 0; i <= stops; i++) {
+    let t = i / stops;
+    if (reverse) t = 1 - t;
+    const [r, g, b] = cmap(t);
+    parts.push(`rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)}) ${(i / stops) * 100}%`);
+  }
+  return `linear-gradient(to top, ${parts.join(", ")})`;
+}
+
+function boundsDiag(ds: AnsysFieldDataset): number {
+  const dx = ds.bounds.max[0] - ds.bounds.min[0];
+  const dy = ds.bounds.max[1] - ds.bounds.min[1];
+  const dz = ds.bounds.max[2] - ds.bounds.min[2];
+  return Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+}
+
+/** Linear or log-scale normalization of a scalar into [0,1] against [lo,hi].
+ *  Log mode degrades gracefully to linear when the range straddles/includes
+ *  non-positive values (log of a negative/zero value is undefined). */
+export function normalize(v: number, lo: number, hi: number, log: boolean): number {
+  if (hi <= lo) return 0.5;
+  if (log && lo > 0 && v > 0) {
+    return clamp01((Math.log(v) - Math.log(lo)) / (Math.log(hi) - Math.log(lo)));
+  }
+  return clamp01((v - lo) / (hi - lo));
+}
+
+/** Robust (percentile-based) scalar range — avoids a handful of outliers
+ *  stretching the whole colormap into a near-uniform blob, the same trick
+ *  behind "robust" scaling in seaborn/matplotlib. Samples a subset for speed
+ *  on large datasets rather than sorting every node. */
+export function robustScalarRange(ds: AnsysFieldDataset, loPct = 2, hiPct = 98): { min: number; max: number } {
+  const n = ds.nodeCount;
+  if (n === 0) return { min: 0, max: 1 };
+  const maxSamples = 20000;
+  const stride = Math.max(1, Math.floor(n / maxSamples));
+  const sample: number[] = [];
+  for (let i = 0; i < n; i += stride) sample.push(ds.scalars[i]);
+  sample.sort((a, b) => a - b);
+  const at = (pct: number) => sample[Math.min(sample.length - 1, Math.max(0, Math.round((pct / 100) * (sample.length - 1))))];
+  return { min: at(loPct), max: at(hiPct) };
+}
+
+/** Spatially-uniform subsampling: bins nodes into a grid sized so the number
+ *  of occupied cells is ≈ `targetCount`, keeping one representative node per
+ *  cell. Unlike a fixed index stride (`for i += N`), this is immune to the
+ *  underlying export's node ordering (e.g. a Z-fastest structured grid would
+ *  otherwise stride into visible diagonal streaks) and gives even coverage
+ *  across the whole domain regardless of local point density — the same
+ *  goal ParaView's glyph "Maximum Number of Sample Points" targets. */
+function pickSpatiallyUniform(ds: AnsysFieldDataset, targetCount: number): number[] {
+  const n = ds.nodeCount;
+  if (targetCount >= n) return Array.from({ length: n }, (_, i) => i);
+  if (targetCount <= 0) return [];
+
+  const dx = ds.bounds.max[0] - ds.bounds.min[0] || 1;
+  const dy = ds.bounds.max[1] - ds.bounds.min[1] || 1;
+  const dz = ds.bounds.max[2] - ds.bounds.min[2] || 1;
+  const cell = Math.cbrt((dx * dy * dz) / Math.max(1, targetCount)) || 1;
+
+  const bestPerCell = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const kx = Math.floor((ds.nodes[i * 3] - ds.bounds.min[0]) / cell);
+    const ky = Math.floor((ds.nodes[i * 3 + 1] - ds.bounds.min[1]) / cell);
+    const kz = Math.floor((ds.nodes[i * 3 + 2] - ds.bounds.min[2]) / cell);
+    const key = `${kx},${ky},${kz}`;
+    if (!bestPerCell.has(key)) bestPerCell.set(key, i);
+  }
+  return Array.from(bestPerCell.values());
+}
+
+// ── Circular point sprite (cached) ──────────────────────────────────────────
+// A soft round dot reads far better than WebGL's default square point for a
+// scientific scatter — cheap canvas texture, built once and reused.
+
+let _dotTexture: THREE.Texture | null = null;
+function dotTexture(): THREE.Texture | null {
+  if (_dotTexture) return _dotTexture;
+  if (typeof document === "undefined") return null; // non-browser (e.g. tests)
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0.0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.7, "rgba(255,255,255,1)");
+  grad.addColorStop(1.0, "rgba(255,255,255,0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  _dotTexture = new THREE.CanvasTexture(canvas);
+  return _dotTexture;
+}
+
+// ── Display options ──────────────────────────────────────────────────────────
+
+export interface AnsysVizOptions {
+  showField: boolean;
+  colormap: ColormapPreset;
+  colormapReverse: boolean;
+  fieldOpacity: number;
+  clampMin: number;
+  clampMax: number;
+  scalarLogScale: boolean;
+  pointSize: number;
+  showVectors: boolean;
+  vectorDensity: number;   // target arrow count, spatially-uniform sampling (not a raw stride)
+  vectorScale: number;
+  vectorNormalize: boolean;
+  vectorColorMode: VectorColorMode;
+  vectorColor: string;
+  vectorMinMagnitudePct: number; // 0..100 — cull vectors below this % of max magnitude
+  vectorThicknessScale: number;  // multiplier on the auto shaft/head radius
+  vectorHeadSize: number;        // 0..1 — fraction of arrow length that is the cone head
+  showStreamlines: boolean;
+  streamlineDensity: number;    // 5..100 seed count
+  streamlineMaxLength: number;  // 50..2000 integration steps
+  streamlineColorMode: StreamlineColorMode;
+  streamlineColor: string;
+  streamlineRadius: number;     // multiplier on the auto radius
+  streamlineAnimate: boolean;
+}
+
+// ── Scalar point cloud ───────────────────────────────────────────────────────
+
+function buildScalarPoints(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Points | null {
+  const n = ds.nodeCount;
+  if (n === 0) return null;
+
+  const positions = new Float32Array(n * 3);
+  const colors = new Float32Array(n * 3);
+  const cmap = getColormap(o.colormap);
+  const lo = o.clampMin, hi = o.clampMax;
+
+  for (let i = 0; i < n; i++) {
+    positions[i * 3] = ds.nodes[i * 3];
+    positions[i * 3 + 1] = ds.nodes[i * 3 + 1];
+    positions[i * 3 + 2] = ds.nodes[i * 3 + 2];
+
+    let t = normalize(ds.scalars[i], lo, hi, o.scalarLogScale);
+    if (o.colormapReverse) t = 1 - t;
+    const [r, g, b] = cmap(t);
+    colors[i * 3] = r;
+    colors[i * 3 + 1] = g;
+    colors[i * 3 + 2] = b;
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+  const size = Math.min(4.0, Math.max(0.02, (boundsDiag(ds) / 150) * o.pointSize));
+  const mat = new THREE.PointsMaterial({
+    size,
+    map: dotTexture(),
+    alphaTest: 0.35,
+    vertexColors: true,
+    transparent: o.fieldOpacity < 0.999,
+    opacity: o.fieldOpacity,
+    depthWrite: o.fieldOpacity >= 0.999,
+    sizeAttenuation: true,
+  });
+
+  const points = new THREE.Points(geom, mat);
+  points.name = "ansysScalarPoints";
+  return points;
+}
+
+// ── Vector glyphs (lit 3D arrows: cylinder shaft + cone head) ───────────────
+//
+// Matches the visual language of ParaView/VTK's default "Arrow" glyph source
+// (a cylinder + cone, lit so orientation reads from shading, not just from a
+// 2D projection of barbs) rather than flat unlit line segments. Built as a
+// single InstancedMesh — one draw call regardless of arrow count — with
+// per-instance colour, so even a few thousand glyphs stay interactive.
+
+const ARROW_RADIAL_SEGMENTS = 10;
+const _arrowGeomCache = new Map<number, THREE.BufferGeometry>();
+
+/** Unit arrow (shaft radius 1, total length 1, tail at z=0, tip at z=1)
+ *  pointing along +Z — instances are rotated/scaled onto each vector. */
+function unitArrowGeometry(headSize: number): THREE.BufferGeometry {
+  const headLen = clamp01(headSize);
+  const key = Math.round(headLen * 200);
+  const cached = _arrowGeomCache.get(key);
+  if (cached) return cached;
+
+  const shaftLen = Math.max(1 - headLen, 1e-3);
+  const shaft = new THREE.CylinderGeometry(1, 1, shaftLen, ARROW_RADIAL_SEGMENTS);
+  shaft.rotateX(Math.PI / 2);
+  shaft.translate(0, 0, shaftLen / 2);
+
+  const head = new THREE.ConeGeometry(2.2, headLen, ARROW_RADIAL_SEGMENTS);
+  head.rotateX(Math.PI / 2);
+  head.translate(0, 0, shaftLen + headLen / 2);
+
+  const merged = mergeGeometries([shaft, head], false) ?? shaft;
+  shaft.dispose();
+  head.dispose();
+  _arrowGeomCache.set(key, merged);
+  return merged;
+}
+
+const _dummy = new THREE.Object3D();
+const _zAxis = new THREE.Vector3(0, 0, 1);
+
+function buildVectorGlyphs(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.InstancedMesh | null {
+  const n = ds.nodeCount;
+  if (!ds.vectors || n === 0) return null;
+
+  const kept = pickSpatiallyUniform(ds, Math.max(1, Math.round(o.vectorDensity)));
+  if (kept.length === 0) return null;
+
+  const diag = boundsDiag(ds);
+  const baseLen = (diag / 40) * o.vectorScale;
+  const baseThickness = (diag / 800) * o.vectorThicknessScale;
+  const cmap = getColormap(o.colormap);
+  const fixed = new THREE.Color(o.vectorColor);
+
+  let maxMag = 0;
+  for (const i of kept) {
+    const jx = ds.vectors[i * 3], jy = ds.vectors[i * 3 + 1], jz = ds.vectors[i * 3 + 2];
+    const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
+    if (mag > maxMag) maxMag = mag;
+  }
+  if (maxMag <= 0) maxMag = 1;
+  const minMag = (o.vectorMinMagnitudePct / 100) * maxMag;
+
+  // Filter first so the InstancedMesh is sized exactly (no wasted GPU slots).
+  const visible: number[] = [];
+  for (const i of kept) {
+    const jx = ds.vectors[i * 3], jy = ds.vectors[i * 3 + 1], jz = ds.vectors[i * 3 + 2];
+    const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
+    if (mag > 0 && mag >= minMag) visible.push(i);
+  }
+  if (visible.length === 0) return null;
+
+  const geom = unitArrowGeometry(o.vectorHeadSize);
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
+  const mesh = new THREE.InstancedMesh(geom, mat, visible.length);
+  mesh.name = "ansysVectorGlyphs";
+
+  const dir = new THREE.Vector3();
+  const color = new THREE.Color();
+  for (let k = 0; k < visible.length; k++) {
+    const i = visible[k];
+    const px = ds.nodes[i * 3], py = ds.nodes[i * 3 + 1], pz = ds.nodes[i * 3 + 2];
+    const jx = ds.vectors[i * 3], jy = ds.vectors[i * 3 + 1], jz = ds.vectors[i * 3 + 2];
+    const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
+
+    dir.set(jx, jy, jz).divideScalar(mag);
+    const len = o.vectorNormalize ? baseLen : baseLen * (mag / maxMag);
+
+    _dummy.position.set(px, py, pz);
+    _dummy.quaternion.setFromUnitVectors(_zAxis, dir);
+    _dummy.scale.set(baseThickness, baseThickness, Math.max(len, 1e-4));
+    _dummy.updateMatrix();
+    mesh.setMatrixAt(k, _dummy.matrix);
+
+    if (o.vectorColorMode === "fixed") {
+      color.copy(fixed);
+    } else if (o.vectorColorMode === "direction") {
+      color.setRGB(Math.abs(dir.x), Math.abs(dir.y), Math.abs(dir.z));
+    } else {
+      const [r, g, b] = cmap(mag / maxMag);
+      color.setRGB(r, g, b);
+    }
+    mesh.setColorAt(k, color);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  return mesh;
+}
+
+// ── Streamlines ──────────────────────────────────────────────────────────────
+//
+// Traces polylines through the (possibly scattered) vector field by
+// inverse-distance-weighted sampling over a uniform spatial hash — works for
+// both structured-grid and scattered-point ANSYS exports without assuming a
+// grid layout — then lofts each polyline into a lit tube (TubeGeometry), the
+// same technique the FEM solver's own streamline overlay uses.
+
+export interface AnsysStreamResult {
+  object: THREE.Mesh;
+  flow: { uniforms: { uTime: { value: number } } };
+}
+
+function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStreamResult | null {
+  const n = ds.nodeCount;
+  if (!ds.vectors || n === 0) return null;
+
+  const diag = boundsDiag(ds);
+  const cell = Math.max((diag / Math.cbrt(Math.max(1, n))) * 1.5, diag * 0.002);
+
+  const hash = new Map<string, number[]>();
+  const keyOf = (x: number, y: number, z: number) =>
+    `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+  for (let i = 0; i < n; i++) {
+    const k = keyOf(ds.nodes[i * 3], ds.nodes[i * 3 + 1], ds.nodes[i * 3 + 2]);
+    let arr = hash.get(k);
+    if (!arr) { arr = []; hash.set(k, arr); }
+    arr.push(i);
+  }
+
+  const vectors = ds.vectors;
+  const nodes = ds.nodes;
+
+  function sampleVector(x: number, y: number, z: number): Rgb | null {
+    const cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
+    let sx = 0, sy = 0, sz = 0, wsum = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const arr = hash.get(`${cx + dx},${cy + dy},${cz + dz}`);
+          if (!arr) continue;
+          for (const i of arr) {
+            const ddx = nodes[i * 3] - x, ddy = nodes[i * 3 + 1] - y, ddz = nodes[i * 3 + 2] - z;
+            const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+            const w = 1 / (d2 + cell * cell * 0.01);
+            sx += vectors[i * 3] * w;
+            sy += vectors[i * 3 + 1] * w;
+            sz += vectors[i * 3 + 2] * w;
+            wsum += w;
+          }
+        }
+      }
+    }
+    if (wsum <= 0) return null;
+    return [sx / wsum, sy / wsum, sz / wsum];
+  }
+
+  let maxMag = 0;
+  const sampleStride = Math.max(1, Math.floor(n / 2000));
+  for (let i = 0; i < n; i += sampleStride) {
+    const jx = vectors[i * 3], jy = vectors[i * 3 + 1], jz = vectors[i * 3 + 2];
+    const m = Math.sqrt(jx * jx + jy * jy + jz * jz);
+    if (m > maxMag) maxMag = m;
+  }
+  if (maxMag <= 0) maxMag = 1;
+
+  // Seeds are spatially uniform (one per grid cell, see pickSpatiallyUniform)
+  // rather than a raw node-index stride — avoids the seeding density riding
+  // on the exported file's node ordering and clumping into streaks.
+  const seedCount = Math.max(1, Math.round(o.streamlineDensity));
+  const seeds = pickSpatiallyUniform(ds, seedCount);
+  const stepLen = cell * 0.5;
+  const maxSteps = Math.max(2, Math.round(o.streamlineMaxLength));
+
+  const curves: THREE.Vector3[][] = [];
+  for (const s of seeds) {
+    let x = nodes[s * 3], y = nodes[s * 3 + 1], z = nodes[s * 3 + 2];
+    const pts: THREE.Vector3[] = [new THREE.Vector3(x, y, z)];
+    for (let step = 0; step < maxSteps; step++) {
+      const v = sampleVector(x, y, z);
+      if (!v) break;
+      const mag = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      if (mag < 1e-9) break;
+      x += (v[0] / mag) * stepLen;
+      y += (v[1] / mag) * stepLen;
+      z += (v[2] / mag) * stepLen;
+      if (
+        x < ds.bounds.min[0] || x > ds.bounds.max[0] ||
+        y < ds.bounds.min[1] || y > ds.bounds.max[1] ||
+        z < ds.bounds.min[2] || z > ds.bounds.max[2]
+      ) break;
+      const last = pts[pts.length - 1];
+      if (last.distanceToSquared(new THREE.Vector3(x, y, z)) > 1e-12) pts.push(new THREE.Vector3(x, y, z));
+    }
+    if (pts.length >= 2) curves.push(pts);
+  }
+  if (curves.length === 0) return null;
+
+  const cmap = getColormap(o.colormap);
+  const fixed = new THREE.Color(o.streamlineColor);
+  const radius = Math.max(0.004, cell * 0.18 * o.streamlineRadius);
+
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const params: number[] = [];
+  const indices: number[] = [];
+  let vbase = 0;
+
+  for (const pts of curves) {
+    const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
+    const tubularSegments = Math.min(200, Math.max(4, pts.length * 2));
+    const radialSegments = 6;
+    const tube = new THREE.TubeGeometry(curve, tubularSegments, radius, radialSegments, false);
+    const tp = tube.getAttribute("position");
+    let ok = true;
+    for (let i = 0; i < tp.count; i++) {
+      const x = tp.getX(i);
+      if (!Number.isFinite(x)) { ok = false; break; }
+      positions.push(x, tp.getY(i), tp.getZ(i));
+      const ring = Math.floor(i / (radialSegments + 1));
+      const t = ring / tubularSegments;
+      params.push(t);
+      let rgb: Rgb;
+      if (o.streamlineColorMode === "fixed") {
+        rgb = [fixed.r, fixed.g, fixed.b];
+      } else {
+        const idx = pts[Math.min(pts.length - 1, Math.round(t * (pts.length - 1)))];
+        const v = sampleVector(idx.x, idx.y, idx.z);
+        const mag = v ? Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) : 0;
+        rgb = cmap(mag / maxMag);
+      }
+      colors.push(rgb[0], rgb[1], rgb[2]);
+    }
+    if (ok && positions.length / 3 - vbase === tp.count) {
+      const tIdx = tube.getIndex()!;
+      for (let i = 0; i < tIdx.count; i++) indices.push(vbase + tIdx.getX(i));
+      vbase += tp.count;
+    } else {
+      positions.length = vbase * 3;
+      colors.length = vbase * 3;
+      params.length = vbase;
+    }
+    tube.dispose();
+  }
+
+  if (positions.length === 0 || indices.length === 0) return null;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute("aParam", new THREE.Float32BufferAttribute(params, 1));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const uniforms = { uTime: { value: 0 }, uAnimate: { value: o.streamlineAnimate ? 1 : 0 } };
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uAnimate = uniforms.uAnimate;
+    shader.vertexShader =
+      "attribute float aParam;\nvarying float vParam;\n" +
+      shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\n  vParam = aParam;");
+    shader.fragmentShader =
+      "uniform float uTime;\nuniform float uAnimate;\nvarying float vParam;\n" +
+      shader.fragmentShader.replace(
+        "#include <dithering_fragment>",
+        "#include <dithering_fragment>\n  if (uAnimate > 0.5) {\n    float pulse = fract(vParam * 6.0 - uTime * 1.5);\n    float glow = smoothstep(0.85, 1.0, pulse);\n    gl_FragColor.rgb += glow * 0.9;\n  }",
+      );
+  };
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = "ansysStreamlines";
+  return { object: mesh, flow: { uniforms } };
+}
+
+// ── Group assembly ───────────────────────────────────────────────────────────
+
+export interface AnsysOverlayResult {
+  group: THREE.Group;
+  flow: { uniforms: { uTime: { value: number } } } | null;
+}
+
+export function buildAnsysOverlay(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysOverlayResult {
+  const group = new THREE.Group();
+  group.name = "ansysLayers";
+  let flow: AnsysOverlayResult["flow"] = null;
+
+  if (o.showField) {
+    const pts = buildScalarPoints(ds, o);
+    if (pts) group.add(pts);
+  }
+  if (o.showVectors && ds.hasVectors) {
+    const g = buildVectorGlyphs(ds, o);
+    if (g) group.add(g);
+  }
+  if (o.showStreamlines && ds.hasVectors) {
+    const s = buildStreamlines(ds, o);
+    if (s) {
+      group.add(s.object);
+      flow = s.flow;
+    }
+  }
+  return { group, flow };
+}

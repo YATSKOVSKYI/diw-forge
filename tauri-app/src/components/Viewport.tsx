@@ -8,6 +8,7 @@ import { sceneRef } from "@/lib/sceneRef";
 import { SimBar } from "@/components/SimBar";
 import { ViewCube } from "@/components/ViewCube";
 import { FemLegend } from "@/components/FemLegend";
+import { AnsysLegend } from "@/components/AnsysLegend";
 import { useTranslation } from "react-i18next";
 // draggingMaterial is managed by MaterialCard pointer events — no import needed here
 import {
@@ -88,6 +89,7 @@ export function Viewport() {
   const substrate  = useApp((s) => s.substrate);
   const theme      = useApp((s) => s.theme);
   const fileName   = useApp((s) => s.fileName);
+  const ansysActiveDatasetId = useApp((s) => s.ansysResults.activeDatasetId);
   const setStats   = useApp((s) => s.setRenderStats);
   const femProgressActive = useApp((s) => s.femProgress.active);
 
@@ -680,7 +682,7 @@ export function Viewport() {
       </AnimatePresence>
 
       {/* ── Empty-state hint ─────────────────────────────────────────────── */}
-      {!fileName && (
+      {!fileName && !ansysActiveDatasetId && (
         <div
           className="absolute inset-0 flex items-center justify-center pointer-events-none z-10"
           style={{ paddingLeft: PANEL_W }}
@@ -755,6 +757,7 @@ export function Viewport() {
 
       {/* ── FEM colour-bar legend (right side, FEM tab only) ──────────────── */}
       <FemLegend />
+      <AnsysLegend />
 
       {/* ── Simulation playback bar ───────────────────────────────────────── */}
       {tab !== "figures" && (

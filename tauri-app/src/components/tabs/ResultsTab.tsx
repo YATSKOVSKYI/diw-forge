@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readTextFile } from "@tauri-apps/plugin-fs";
@@ -8,6 +8,8 @@ import { Switch }   from "@/components/ui/Toggle";
 import { Button }   from "@/components/ui/Button";
 import { useApp }   from "@/store";
 import { cn } from "@/lib/utils";
+import { sceneRef } from "@/lib/sceneRef";
+import { buildAnsysOverlay, robustScalarRange } from "@/lib/ansysViz";
 import {
   FileUp,
   Trash2,
@@ -30,59 +32,70 @@ import type {
 } from "@/lib/types";
 
 // ── CSV parser for ANSYS exported field data ────────────────────────────────
+//
+// ANSYS Electronics Desktop's "Field Calculator → Export → Grid" writes a
+// non-standard file even when saved with a .csv extension:
+//   line 0:  free-text preamble, e.g. `Grid Output Min: [0mm ...] Max: [...]`
+//   line 1:  header, comma-separated, e.g. `X, Y, Z, Vector data "<Jx,Jy,Jz>"`
+//   data:    whitespace-separated (NOT comma-separated), values in meters
+// "Field Calculator → Export → Table"/rectangular-plot exports can instead
+// produce clean comma-separated data with an explicit unit column, e.g.
+// `X [mm], Y [mm], Z [mm], Voltage [V]`. Both are handled below by locating
+// the header line by content (not assuming it's line 0), splitting data rows
+// on comma-or-whitespace, and reading field values positionally after X/Y/Z.
 
 function parseAnsysCsv(
   text: string,
   fileName: string,
 ): AnsysFieldDataset | null {
-  const lines = text.trim().split(/\r?\n/);
-  if (lines.length < 2) return null;
+  const rawLines = text.trim().split(/\r?\n/);
+  if (rawLines.length < 2) return null;
 
-  const header = lines[0].toLowerCase().split(",").map((h) => h.trim());
-  const xIdx = header.findIndex((h) => h === "x" || h === "x [mm]" || h.startsWith("x_"));
-  const yIdx = header.findIndex((h) => h === "y" || h === "y [mm]" || h.startsWith("y_"));
-  const zIdx = header.findIndex((h) => h === "z" || h === "z [mm]" || h.startsWith("z_"));
-
-  if (xIdx < 0 || yIdx < 0 || zIdx < 0) return null;
-
-  const vIdx = header.findIndex(
-    (h) => h.includes("voltage") || h.includes("potential") || h === "v" || h === "v [v]",
+  // Locate the header row: the first line that mentions X, Y and Z as
+  // distinct tokens (handles both the "Grid" preamble+header and plain CSV).
+  let headerIdx = rawLines.findIndex(
+    (l) => /\bx\b/i.test(l) && /\by\b/i.test(l) && /\bz\b/i.test(l),
   );
-  const jxIdx = header.findIndex((h) => h.includes("jx") || h.includes("j_x") || h.includes("current_density_x"));
-  const jyIdx = header.findIndex((h) => h.includes("jy") || h.includes("j_y") || h.includes("current_density_y"));
-  const jzIdx = header.findIndex((h) => h.includes("jz") || h.includes("j_z") || h.includes("current_density_z"));
-  const jMagIdx = header.findIndex(
-    (h) => h === "|j|" || h.includes("current_magnitude") || h.includes("j_mag") || h.includes("j_total"),
-  );
-  const exIdx = header.findIndex((h) => h.includes("ex") || h.includes("e_x") || h.includes("electric_field_x"));
+  if (headerIdx < 0) headerIdx = 0;
 
-  let fieldType: AnsysFieldType = "voltage";
-  let scalarIdx = vIdx;
+  const headerLine = rawLines[headerIdx].toLowerCase();
 
-  if (vIdx >= 0) {
+  const hasUnitAnnotation = /\[\s*mm\s*\]/.test(headerLine) || /\[\s*cm\s*\]/.test(headerLine) || /\[\s*m\s*\]/.test(headerLine);
+  // AEDT's "Grid" export carries no unit suffix on X/Y/Z and always writes
+  // coordinates in meters; scale to mm to match the rest of the app.
+  const unitScale = hasUnitAnnotation ? (/\[\s*m\s*\]/.test(headerLine) ? 1000 : 1) : 1000;
+
+  const hasVectors =
+    /\bjx\b/.test(headerLine) && /\bjy\b/.test(headerLine) && /\bjz\b/.test(headerLine) ||
+    headerLine.includes("vector data");
+
+  let fieldType: AnsysFieldType;
+  if (headerLine.includes("voltage") || headerLine.includes("potential")) {
     fieldType = "voltage";
-    scalarIdx = vIdx;
-  } else if (jMagIdx >= 0) {
+  } else if (headerLine.includes("current_magnitude") || headerLine.includes("j_mag") || headerLine.includes("j_total") || headerLine.includes("|j|")) {
     fieldType = "current_magnitude";
-    scalarIdx = jMagIdx;
-  } else if (jxIdx >= 0) {
+  } else if (hasVectors) {
     fieldType = "current_density";
-    scalarIdx = jxIdx;
-  } else if (exIdx >= 0) {
+  } else if (headerLine.includes("electric_field") || /\bex\b/.test(headerLine)) {
     fieldType = "electric_field";
-    scalarIdx = exIdx;
   } else {
-    const firstDataCol = Math.max(0, header.findIndex((_, i) => i !== xIdx && i !== yIdx && i !== zIdx));
-    scalarIdx = firstDataCol >= 0 ? firstDataCol : 3;
     fieldType = "voltage";
   }
 
-  const dataLines = lines.slice(1).filter((l) => l.trim().length > 0);
+  // Explicit scalar/magnitude column present alongside (or instead of) a
+  // vector — only meaningful for the clean comma-separated export variant.
+  const headerTokens = rawLines[headerIdx].toLowerCase().split(",").map((h) => h.trim());
+  const explicitScalarIdx = headerTokens.findIndex((h) =>
+    h.includes("voltage") || h.includes("potential") || h === "v" || h === "v [v]" ||
+    h.includes("current_magnitude") || h.includes("j_mag") || h.includes("j_total") || h === "|j|",
+  );
+
+  const dataLines = rawLines.slice(headerIdx + 1).filter((l) => l.trim().length > 0);
   const n = dataLines.length;
+  if (n === 0) return null;
 
   const nodes = new Float64Array(n * 3);
   const scalars = new Float64Array(n);
-  const hasVectors = jxIdx >= 0 && jyIdx >= 0 && jzIdx >= 0;
   const vectors = hasVectors ? new Float64Array(n * 3) : null;
 
   let sMin = Infinity, sMax = -Infinity;
@@ -90,11 +103,29 @@ function parseAnsysCsv(
   const bMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
 
   for (let i = 0; i < n; i++) {
-    const cols = dataLines[i].split(",");
-    const x = parseFloat(cols[xIdx]);
-    const y = parseFloat(cols[yIdx]);
-    const z = parseFloat(cols[zIdx]);
-    const s = scalarIdx < cols.length ? parseFloat(cols[scalarIdx]) : 0;
+    // Split on comma OR runs of whitespace — covers both delimiter styles.
+    const cols = dataLines[i].trim().split(/[,\s]+/);
+    if (cols.length < 3) continue;
+
+    const x = parseFloat(cols[0]) * unitScale;
+    const y = parseFloat(cols[1]) * unitScale;
+    const z = parseFloat(cols[2]) * unitScale;
+
+    let jx = 0, jy = 0, jz = 0;
+    if (hasVectors && cols.length >= 6) {
+      jx = parseFloat(cols[3]) || 0;
+      jy = parseFloat(cols[4]) || 0;
+      jz = parseFloat(cols[5]) || 0;
+    }
+
+    let s: number;
+    if (explicitScalarIdx >= 0 && explicitScalarIdx < cols.length) {
+      s = parseFloat(cols[explicitScalarIdx]);
+    } else if (hasVectors) {
+      s = Math.sqrt(jx * jx + jy * jy + jz * jz);
+    } else {
+      s = cols.length > 3 ? parseFloat(cols[3]) : 0;
+    }
 
     nodes[i * 3] = x;
     nodes[i * 3 + 1] = y;
@@ -112,10 +143,10 @@ function parseAnsysCsv(
     if (sv < sMin) sMin = sv;
     if (sv > sMax) sMax = sv;
 
-    if (vectors && hasVectors) {
-      vectors[i * 3]     = parseFloat(cols[jxIdx]) || 0;
-      vectors[i * 3 + 1] = parseFloat(cols[jyIdx]) || 0;
-      vectors[i * 3 + 2] = parseFloat(cols[jzIdx]) || 0;
+    if (vectors) {
+      vectors[i * 3] = jx;
+      vectors[i * 3 + 1] = jy;
+      vectors[i * 3 + 2] = jz;
     }
   }
 
@@ -144,7 +175,7 @@ const FIELD_TYPES: { key: AnsysFieldType; Icon: typeof Zap }[] = [
 ];
 
 const COLORMAP_PRESETS: ColormapPreset[] = [
-  "rainbow", "viridis", "plasma", "coolwarm", "jet", "turbo",
+  "turbo", "viridis", "cividis", "plasma", "coolwarm", "jet", "rainbow",
 ];
 
 const CROSS_AXES: CrossSectionAxis[] = ["X", "Y", "Z"];
@@ -164,6 +195,102 @@ export function ResultsTab() {
   const [expandDatasets, setExpandDatasets] = useState(true);
 
   const activeDs = r.datasets.find((d) => d.id === r.activeDatasetId) ?? null;
+
+  // Build/rebuild the 3D overlay (point cloud + vector glyphs + streamlines)
+  // whenever the active dataset or any display option changes.
+  useEffect(() => {
+    const scene = sceneRef.get();
+    if (!scene) return;
+    if (!activeDs) {
+      scene.clearAnsysOverlay();
+      scene.setAnsysClip(null);
+      return;
+    }
+    try {
+      const { group, flow } = buildAnsysOverlay(activeDs, {
+        showField: r.showField,
+        colormap: r.colormap,
+        colormapReverse: r.colormapReverse,
+        fieldOpacity: r.fieldOpacity,
+        clampMin: r.clampMin,
+        clampMax: r.clampMax,
+        scalarLogScale: r.scalarLogScale,
+        pointSize: r.pointSize,
+        showVectors: r.showVectors,
+        vectorDensity: r.vectorDensity,
+        vectorScale: r.vectorScale,
+        vectorNormalize: r.vectorNormalize,
+        vectorColorMode: r.vectorColorMode,
+        vectorColor: r.vectorColor,
+        vectorMinMagnitudePct: r.vectorMinMagnitudePct,
+        vectorThicknessScale: r.vectorThicknessScale,
+        vectorHeadSize: r.vectorHeadSize,
+        showStreamlines: r.showStreamlines,
+        streamlineDensity: r.streamlineDensity,
+        streamlineMaxLength: r.streamlineMaxLength,
+        streamlineColorMode: r.streamlineColorMode,
+        streamlineColor: r.streamlineColor,
+        streamlineRadius: r.streamlineRadius,
+        streamlineAnimate: r.streamlineAnimate,
+      });
+      scene.setAnsysOverlay(group);
+      scene.setAnsysFlow(flow);
+      scene.setAnsysClip(
+        r.crossSectionEnabled
+          ? {
+              axis: r.crossSectionAxis === "X" ? 0 : r.crossSectionAxis === "Y" ? 1 : 2,
+              position: r.crossSectionPos,
+              invert: false,
+              bothHalves: r.crossSectionShowBothHalves,
+            }
+          : null,
+      );
+    } catch (e) {
+      console.error("ANSYS overlay build failed:", e);
+      scene.clearAnsysOverlay();
+    }
+  }, [
+    activeDs,
+    r.showField, r.colormap, r.colormapReverse, r.fieldOpacity, r.clampMin, r.clampMax,
+    r.scalarLogScale, r.pointSize,
+    r.showVectors, r.vectorDensity, r.vectorScale, r.vectorNormalize,
+    r.vectorColorMode, r.vectorColor, r.vectorMinMagnitudePct,
+    r.vectorThicknessScale, r.vectorHeadSize,
+    r.showStreamlines, r.streamlineDensity, r.streamlineMaxLength,
+    r.streamlineColorMode, r.streamlineColor, r.streamlineRadius, r.streamlineAnimate,
+    r.crossSectionEnabled, r.crossSectionAxis, r.crossSectionPos, r.crossSectionShowBothHalves,
+  ]);
+
+  // Frame the camera on the newly-activated dataset (no-op if a scaffold
+  // model is already loaded — its own framing takes priority).
+  useEffect(() => {
+    const scene = sceneRef.get();
+    if (!scene || !activeDs) return;
+    scene.frameExternalBounds(activeDs.bounds.min, activeDs.bounds.max);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDs?.id]);
+
+  // Fade/hide the scaffold model itself per the "Geometry display" section.
+  useEffect(() => {
+    const scene = sceneRef.get();
+    if (!scene) return;
+    if (!activeDs) return;
+    scene.setModelOpacity(r.showGeometry ? r.geometryOpacity : 0);
+    const edges = scene.getEdgeLines();
+    if (edges) edges.visible = r.showGeometry && r.geometryWireframe;
+  }, [activeDs, r.showGeometry, r.geometryOpacity, r.geometryWireframe]);
+
+  // Clear the overlay + restore model opacity when leaving the tab.
+  useEffect(
+    () => () => {
+      const scene = sceneRef.get();
+      scene?.clearAnsysOverlay();
+      scene?.setAnsysFlow(null);
+      scene?.setAnsysClip(null);
+      scene?.setModelOpacity(1);
+    },
+    [],
+  );
 
   const handleImport = useCallback(async () => {
     setError(null);
@@ -424,6 +551,20 @@ export function ResultsTab() {
                   value={r.fieldOpacity} min={0} max={1} step={0.01} digits={2}
                   onChange={(v) => setR({ fieldOpacity: v })}
                 />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full gap-2"
+                  onClick={() => {
+                    const { min, max } = robustScalarRange(activeDs, 2, 98);
+                    setR({ clampMin: min, clampMax: max });
+                  }}
+                >
+                  {t("results.auto_range_robust")}
+                </Button>
+                <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                  {t("results.auto_range_robust_hint")}
+                </p>
                 <Slider
                   label={t("results.clamp_min")} unit=""
                   value={r.clampMin}
@@ -442,6 +583,22 @@ export function ResultsTab() {
                   digits={4}
                   onChange={(v) => setR({ clampMax: v })}
                 />
+                <Switch
+                  label={t("results.scalar_log_scale")}
+                  hint={t("results.scalar_log_scale_hint")}
+                  checked={r.scalarLogScale}
+                  onChange={(v) => setR({ scalarLogScale: v })}
+                />
+                <Slider
+                  label={t("results.point_size")} unit="×"
+                  value={r.pointSize} min={0.2} max={4} step={0.1} digits={1}
+                  onChange={(v) => setR({ pointSize: v })}
+                />
+                <Switch
+                  label={t("results.show_legend")}
+                  checked={r.showLegend}
+                  onChange={(v) => setR({ showLegend: v })}
+                />
               </>
             )}
           </Section>
@@ -458,10 +615,13 @@ export function ResultsTab() {
               {r.showVectors && (
                 <>
                   <Slider
-                    label={t("results.vector_density")} unit=""
-                    value={r.vectorDensity} min={1} max={20} step={1} digits={0}
+                    label={t("results.vector_density")} unit={t("results.vector_density_unit")}
+                    value={r.vectorDensity} min={20} max={5000} step={20} digits={0}
                     onChange={(v) => setR({ vectorDensity: v })}
                   />
+                  <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                    {t("results.vector_density_hint")}
+                  </p>
                   <Slider
                     label={t("results.vector_scale")} unit=""
                     value={r.vectorScale} min={0.1} max={5.0} step={0.1} digits={1}
@@ -473,6 +633,55 @@ export function ResultsTab() {
                     checked={r.vectorNormalize}
                     onChange={(v) => setR({ vectorNormalize: v })}
                   />
+                  <Slider
+                    label={t("results.vector_thickness")} unit="×"
+                    value={r.vectorThicknessScale} min={0.2} max={4} step={0.1} digits={1}
+                    onChange={(v) => setR({ vectorThicknessScale: v })}
+                  />
+                  <Slider
+                    label={t("results.vector_head_size")} unit=""
+                    value={r.vectorHeadSize} min={0.1} max={0.6} step={0.01} digits={2}
+                    onChange={(v) => setR({ vectorHeadSize: v })}
+                  />
+                  <Slider
+                    label={t("results.vector_min_magnitude")} unit={t("common.percent")}
+                    value={r.vectorMinMagnitudePct} min={0} max={95} step={1} digits={0}
+                    onChange={(v) => setR({ vectorMinMagnitudePct: v })}
+                  />
+                  <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                    {t("results.vector_min_magnitude_hint")}
+                  </p>
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-muted-foreground leading-none">{t("results.vector_color_mode")}</span>
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                      {(["magnitude", "direction", "fixed"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setR({ vectorColorMode: mode })}
+                          className={cn(
+                            "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none",
+                            r.vectorColorMode === mode
+                              ? "bg-primary text-primary-foreground shadow-sm"
+                              : "text-muted-foreground hover:text-foreground hover:bg-secondary/40",
+                          )}
+                        >
+                          {t(`results.vector_color_${mode}`)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {r.vectorColorMode === "fixed" && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[11px] text-muted-foreground">{t("results.vector_fixed_color")}</span>
+                      <input
+                        type="color"
+                        value={r.vectorColor}
+                        onChange={(e) => setR({ vectorColor: e.target.value })}
+                        className="w-8 h-8 rounded-lg border border-border bg-transparent cursor-pointer"
+                      />
+                    </div>
+                  )}
                 </>
               )}
             </Section>
@@ -499,6 +708,48 @@ export function ResultsTab() {
                     value={r.streamlineMaxLength} min={50} max={2000} step={10} digits={0}
                     onChange={(v) => setR({ streamlineMaxLength: v })}
                   />
+                  <Slider
+                    label={t("results.streamline_tube_radius")} unit="×"
+                    value={r.streamlineRadius} min={0.2} max={4} step={0.1} digits={1}
+                    onChange={(v) => setR({ streamlineRadius: v })}
+                  />
+                  <Switch
+                    label={t("results.streamline_animate")}
+                    hint={t("results.streamline_animate_hint")}
+                    checked={r.streamlineAnimate}
+                    onChange={(v) => setR({ streamlineAnimate: v })}
+                  />
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-muted-foreground leading-none">{t("results.streamline_color_mode")}</span>
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
+                      {(["magnitude", "fixed"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setR({ streamlineColorMode: mode })}
+                          className={cn(
+                            "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none",
+                            r.streamlineColorMode === mode
+                              ? "bg-primary text-primary-foreground shadow-sm"
+                              : "text-muted-foreground hover:text-foreground hover:bg-secondary/40",
+                          )}
+                        >
+                          {t(`results.vector_color_${mode}`)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {r.streamlineColorMode === "fixed" && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[11px] text-muted-foreground">{t("results.streamline_fixed_color")}</span>
+                      <input
+                        type="color"
+                        value={r.streamlineColor}
+                        onChange={(e) => setR({ streamlineColor: e.target.value })}
+                        className="w-8 h-8 rounded-lg border border-border bg-transparent cursor-pointer"
+                      />
+                    </div>
+                  )}
                 </>
               )}
             </Section>

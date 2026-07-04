@@ -152,8 +152,10 @@ export interface FemLegendEntry {
 // ── ANSYS FEM Results Viewer ───────────────────────────────────────────────
 
 export type AnsysFieldType = "voltage" | "current_density" | "current_magnitude" | "electric_field";
-export type ColormapPreset = "rainbow" | "viridis" | "plasma" | "coolwarm" | "jet" | "turbo";
+export type ColormapPreset = "rainbow" | "viridis" | "plasma" | "coolwarm" | "jet" | "turbo" | "cividis";
 export type CrossSectionAxis = "X" | "Y" | "Z";
+export type VectorColorMode = "magnitude" | "fixed" | "direction";
+export type StreamlineColorMode = "magnitude" | "fixed";
 
 export interface AnsysFieldDataset {
   id:          string;
@@ -182,13 +184,25 @@ export interface AnsysResultsState {
   colormapReverse:     boolean;
   clampMin:            number;
   clampMax:            number;
+  scalarLogScale:      boolean;
+  pointSize:           number;
+  showLegend:          boolean;
   showVectors:         boolean;
   vectorDensity:       number;
   vectorScale:         number;
   vectorNormalize:     boolean;
+  vectorColorMode:     VectorColorMode;
+  vectorColor:         string;
+  vectorMinMagnitudePct: number;
+  vectorThicknessScale: number;
+  vectorHeadSize:      number;
   showStreamlines:     boolean;
   streamlineDensity:   number;
   streamlineMaxLength: number;
+  streamlineColorMode: StreamlineColorMode;
+  streamlineColor:     string;
+  streamlineRadius:    number;
+  streamlineAnimate:   boolean;
   crossSectionEnabled: boolean;
   crossSectionAxis:    CrossSectionAxis;
   crossSectionPos:     number;
@@ -204,17 +218,29 @@ export const DEFAULT_ANSYS_RESULTS: AnsysResultsState = {
   geometryWireframe:   false,
   showField:           true,
   fieldOpacity:        1.0,
-  colormap:            "rainbow",
+  colormap:            "turbo",
   colormapReverse:     false,
   clampMin:            0,
   clampMax:            1,
+  scalarLogScale:      false,
+  pointSize:           1.0,
+  showLegend:          true,
   showVectors:         false,
-  vectorDensity:       4,
+  vectorDensity:       400,
   vectorScale:         1.0,
   vectorNormalize:     false,
+  vectorColorMode:     "magnitude",
+  vectorColor:         "#38bdf8",
+  vectorMinMagnitudePct: 0,
+  vectorThicknessScale: 1.0,
+  vectorHeadSize:      0.3,
   showStreamlines:     false,
   streamlineDensity:   20,
   streamlineMaxLength: 500,
+  streamlineColorMode: "magnitude",
+  streamlineColor:     "#ffffff",
+  streamlineRadius:    1.0,
+  streamlineAnimate:   false,
   crossSectionEnabled: false,
   crossSectionAxis:    "Y",
   crossSectionPos:     0.5,
