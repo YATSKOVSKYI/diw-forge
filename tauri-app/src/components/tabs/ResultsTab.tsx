@@ -1,7 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
-import { readTextFile } from "@tauri-apps/plugin-fs";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Switch }   from "@/components/ui/Toggle";
@@ -10,7 +9,7 @@ import { useApp }   from "@/store";
 import { cn } from "@/lib/utils";
 import { sceneRef } from "@/lib/sceneRef";
 import { buildAnsysOverlay, robustScalarRange } from "@/lib/ansysViz";
-import { parseAnsysCsv } from "@/lib/ansysImport";
+import { importAnsysField } from "@/lib/ansysImport";
 import {
   FileUp,
   Trash2,
@@ -166,7 +165,7 @@ export function ResultsTab() {
       const path = await open({
         title: t("results.import_dialog_title"),
         filters: [
-          { name: "ANSYS CSV", extensions: ["csv", "txt", "dat"] },
+          { name: "ANSYS field export", extensions: ["fld", "csv", "txt", "dat", "reg"] },
           { name: "All files", extensions: ["*"] },
         ],
         multiple: false,
@@ -175,22 +174,21 @@ export function ResultsTab() {
 
       setImporting(true);
       const filePath = typeof path === "string" ? path : path;
-      const text = await readTextFile(filePath);
-      const name = filePath.split(/[\\/]/).pop() ?? "data.csv";
-      const dataset = parseAnsysCsv(text, name);
+      const budget = Math.round((r.importMaxPointsM ?? 3) * 1_000_000);
+      const result = await importAnsysField(filePath, budget);
 
-      if (!dataset) {
+      if (!result) {
         setError(t("results.parse_error"));
         return;
       }
 
-      addDs(dataset);
+      addDs(result.dataset);
     } catch (err) {
       setError(String(err));
     } finally {
       setImporting(false);
     }
-  }, [t, addDs]);
+  }, [t, addDs, r.importMaxPointsM]);
 
   const hasData = r.datasets.length > 0;
 
@@ -219,6 +217,15 @@ export function ResultsTab() {
         </Button>
         <p className="text-[9px] text-muted-foreground leading-normal">
           {t("results.import_hint")}
+        </p>
+
+        <Slider
+          label={t("results.import_budget")} unit={t("results.import_budget_unit")}
+          value={r.importMaxPointsM} min={0.5} max={50} step={0.5} digits={1}
+          onChange={(v) => setR({ importMaxPointsM: v })}
+        />
+        <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+          {t("results.import_budget_hint")}
         </p>
 
         {error && (
@@ -309,6 +316,11 @@ export function ResultsTab() {
               <div className="rounded-md bg-muted/10 p-2">
                 <span className="text-muted-foreground block text-[9px] uppercase tracking-wider">{t("results.nodes")}</span>
                 <span className="text-foreground font-semibold">{activeDs.nodeCount.toLocaleString()}</span>
+                {activeDs.sourceNodeCount != null && activeDs.sourceNodeCount > activeDs.nodeCount && (
+                  <span className="text-muted-foreground block text-[8px] mt-0.5">
+                    {t("results.decimated_from")} {activeDs.sourceNodeCount.toLocaleString()}
+                  </span>
+                )}
               </div>
               <div className="rounded-md bg-muted/10 p-2">
                 <span className="text-muted-foreground block text-[9px] uppercase tracking-wider">{t("results.field_type")}</span>
@@ -489,7 +501,7 @@ export function ResultsTab() {
                 <>
                   <Slider
                     label={t("results.vector_density")} unit={t("results.vector_density_unit")}
-                    value={r.vectorDensity} min={50} max={20000} step={50} digits={0}
+                    value={r.vectorDensity} min={50} max={200000} step={250} digits={0}
                     onChange={(v) => setR({ vectorDensity: v })}
                   />
                   <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
@@ -596,12 +608,12 @@ export function ResultsTab() {
                   </div>
                   <Slider
                     label={t("results.streamline_density")} unit=""
-                    value={r.streamlineDensity} min={5} max={500} step={5} digits={0}
+                    value={r.streamlineDensity} min={5} max={3000} step={5} digits={0}
                     onChange={(v) => setR({ streamlineDensity: v })}
                   />
                   <Slider
                     label={t("results.streamline_max_length")} unit=""
-                    value={r.streamlineMaxLength} min={50} max={2000} step={10} digits={0}
+                    value={r.streamlineMaxLength} min={50} max={5000} step={10} digits={0}
                     onChange={(v) => setR({ streamlineMaxLength: v })}
                   />
                   <Slider

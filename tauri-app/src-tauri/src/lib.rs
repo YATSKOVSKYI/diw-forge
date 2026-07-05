@@ -3,6 +3,7 @@
 //! All heavy lifting lives in `crates/*` and is exposed to the React frontend
 //! via `#[tauri::command]` thin wrappers in `commands.rs`.
 
+mod ansys;
 mod commands;
 mod fem;
 mod fem_prep;
@@ -73,6 +74,7 @@ pub fn run() {
             fem::fem_export_results,
             fem::fem_import_step_file,
             fem::fem_run_brep_simulation,
+            ansys::import_ansys_field,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DIW Forge");
