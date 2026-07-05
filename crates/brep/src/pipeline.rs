@@ -153,6 +153,13 @@ pub struct BrepParams {
     /// round in a circle") into seamless capless tubes.
     #[serde(default)]
     pub imported_mode: bool,
+    /// Opt-in: fuse imported parts through the industrial cadcore-union engine
+    /// (`fuse_scaffold`) instead of the legacy cadcore-ops union.  Off by
+    /// default — the new engine fully fuses the dense solid caps but does not
+    /// yet resolve woodpile crossings with coincident junctions (cadcore-union
+    /// roadmap P3/P4).  See `build_imported_filaments`.
+    #[serde(default)]
+    pub imported_new_union: bool,
     /// Max distance (mm) between a toolpath's first and last waypoint for it to
     /// be treated as a closed loop in imported mode.  `0` → derive a sensible
     /// default from the filament radius.
@@ -189,6 +196,7 @@ impl Default for BrepParams {
             electrode_width: 0.0,
             electrode_height: 0.0,
             imported_mode: false,
+            imported_new_union: false,
             closed_loop_tolerance: 0.0,
         }
     }
@@ -326,10 +334,23 @@ pub fn write_brep_step(
     // supports).  If the model isn't native-expressible we fall back to the
     // per-path sweep + legacy union below.
     let native_filaments = if params.fuse_layers
-        && params.line_path_radius > 0.0
         && !(params.trim_enabled && !clip_planes.is_empty())
     {
-        build_scaffold_filaments(&capped_tps, params)
+        if params.imported_mode && params.imported_new_union {
+            // Imported G-code via the industrial cadcore-union engine (opt-in).
+            // Builds filaments faithfully from the machine toolpath and fuses
+            // them through `fuse_scaffold` (the same engine the scaffolds use).
+            // GATED OFF by default: the engine cleanly fuses the dense solid
+            // caps (post-split straight crossings) but its arrangement stage
+            // does not yet resolve woodpile crossings whose junction circles
+            // coincide (cadcore-union roadmap P3/P4), so sparse/grid layers can
+            // still emit over-welded edges.  Legacy union remains the default.
+            build_imported_filaments(&capped_tps, params)
+        } else if !params.imported_mode && params.line_path_radius > 0.0 {
+            build_scaffold_filaments(&capped_tps, params)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -1381,6 +1402,144 @@ fn corner_vertices(points: &[Point3], min_leg: f64) -> Option<Vec<Point3>> {
         return None;
     }
     Some(merged)
+}
+
+/// Build `Filament`s from IMPORTED G-code toolpaths for the native
+/// cadcore-union fuse (`fuse_scaffold`).
+///
+/// Unlike [`build_scaffold_filaments`] (clean generated serpentines), imported
+/// machine toolpaths mix gentle corners, sharp hairpins and sampled arcs.  This
+/// converter:
+///   1. collapses collinear sample runs into real corner vertices,
+///   2. fillets EVERY corner with a torus elbow (the arrangement engine's model
+///      requires a joint at every non-straight vertex), clamping the bend radius
+///      so both fillets on a shared leg fit (≤ 0.45 of each adjacent leg),
+///   3. SPLITS into a fresh capped filament at hairpins where no valid
+///      (non-spindle, ρ > r) fillet fits.
+///
+/// The resulting filaments feed the same `fuse_scaffold` path the scaffolds use;
+/// its leg↔leg, self- and elbow↔leg crossing passes then resolve every overlap
+/// into one watertight solid.  `fillet` is the preferred bend radius (clamped
+/// per corner); `min_leg` collapses sub-resolution sample runs.
+fn build_imported_filaments(
+    tps: &[&Toolpath],
+    params: &BrepParams,
+) -> Option<Vec<cadcore::union::arrange::scaffold::Filament>> {
+    use cadcore::geom::{CylSurf, TorusSurf};
+    use cadcore::math::UnitVec3;
+    use cadcore::union::arrange::filament::{ElbowSeg, LegSeg};
+    use cadcore::union::arrange::scaffold::Filament;
+
+    let r = params.radius;
+    let fillet_pref = (r * 1.1).max(r * 1.05);
+    let min_fillet = r * 1.05;
+    let dir = |a: Point3, b: Point3| UnitVec3::try_from_vec(b - a);
+
+    let mut filaments: Vec<Filament> = Vec::new();
+    for tp in tps {
+        match tp.feature {
+            SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
+            _ => {}
+        }
+        // 1. dedupe + collapse collinear runs → real corner vertices.
+        let mut raw: Vec<Point3> = Vec::new();
+        for &pp in &tp.points {
+            let q = point3(pp);
+            if raw.last().map_or(true, |l| (*l - q).length() > 1.0e-6) {
+                raw.push(q);
+            }
+        }
+        let mut v: Vec<Point3> = Vec::new();
+        for (i, &q) in raw.iter().enumerate() {
+            if i == 0 || i + 1 == raw.len() {
+                v.push(q);
+                continue;
+            }
+            match (dir(raw[i - 1], q), dir(q, raw[i + 1])) {
+                (Some(a), Some(b)) if a.dot_vec(b.as_vec()).clamp(-1.0, 1.0) > 0.9999 => continue,
+                _ => v.push(q),
+            }
+        }
+        let n = v.len();
+        if n < 2 {
+            continue;
+        }
+
+        // 2/3. fillet each corner (clamped) or split at hairpins.
+        let mut legs: Vec<LegSeg> = Vec::new();
+        let mut elbows: Vec<ElbowSeg> = Vec::new();
+        let mut cur = v[0];
+        let mut flush = |legs: &mut Vec<LegSeg>, elbows: &mut Vec<ElbowSeg>, out: &mut Vec<Filament>| {
+            if legs.len() == elbows.len() + 1 && !legs.is_empty() {
+                out.push(Filament {
+                    legs: std::mem::take(legs),
+                    elbows: std::mem::take(elbows),
+                });
+            } else {
+                legs.clear();
+                elbows.clear();
+            }
+        };
+        for i in 1..n - 1 {
+            let (Some(din), Some(dout)) = (dir(v[i - 1], v[i]), dir(v[i], v[i + 1])) else {
+                continue;
+            };
+            let cos_t = din.dot_vec(dout.as_vec()).clamp(-1.0, 1.0);
+            if cos_t > 0.999_999 {
+                continue; // collinear
+            }
+            let turn = cos_t.acos();
+            let tan_half = (turn * 0.5).tan();
+            let l_in = (v[i] - v[i - 1]).length();
+            let l_out = (v[i + 1] - v[i]).length();
+            let max_trim = 0.45 * l_in.min(l_out);
+            let fillet_max = if tan_half > 1.0e-9 { max_trim / tan_half } else { 0.0 };
+            let axis = UnitVec3::try_from_vec(din.as_vec().cross(dout.as_vec()));
+
+            if fillet_max < min_fillet || axis.is_none() {
+                if let Some(a) = dir(cur, v[i]) {
+                    legs.push(LegSeg { surf: CylSurf::new(cur, a, r), length: (v[i] - cur).length() });
+                }
+                flush(&mut legs, &mut elbows, &mut filaments);
+                cur = v[i];
+                continue;
+            }
+            let axis = axis.unwrap();
+            let fillet = fillet_pref.clamp(min_fillet, fillet_max);
+            let trim = fillet * tan_half;
+            let pin = v[i] - din.as_vec() * trim;
+            let pout = v[i] + dout.as_vec() * trim;
+            let inward = match UnitVec3::try_from_vec(axis.as_vec().cross(din.as_vec())) {
+                Some(u) => u,
+                None => continue,
+            };
+            let centre = pin + inward.as_vec() * fillet;
+            let torus = TorusSurf::new(centre, axis, fillet, r);
+            let theta = |q: Point3| {
+                let w = q - torus.frame.origin;
+                let rd = w - torus.frame.z.as_vec() * torus.frame.z.dot_vec(w);
+                torus.frame.y.dot_vec(rd).atan2(torus.frame.x.dot_vec(rd))
+            };
+            let lo = theta(pin);
+            let mut d = theta(pout) - lo;
+            while d > std::f64::consts::PI {
+                d -= std::f64::consts::TAU;
+            }
+            while d < -std::f64::consts::PI {
+                d += std::f64::consts::TAU;
+            }
+            if let Some(a) = dir(cur, pin) {
+                legs.push(LegSeg { surf: CylSurf::new(cur, a, r), length: (pin - cur).length() });
+            }
+            elbows.push(ElbowSeg { surf: torus, theta_lo: lo, theta_hi: lo + d });
+            cur = pout;
+        }
+        if let Some(a) = dir(cur, v[n - 1]) {
+            legs.push(LegSeg { surf: CylSurf::new(cur, a, r), length: (v[n - 1] - cur).length() });
+        }
+        flush(&mut legs, &mut elbows, &mut filaments);
+    }
+    (!filaments.is_empty()).then_some(filaments)
 }
 
 /// Build one [`Filament`] per scaffold toolpath for the native cadcore-union
