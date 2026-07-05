@@ -905,7 +905,10 @@
   "results.data_import": "Data import",
   "results.import_ansys": "Import ANSYS data…",
   "results.importing": "Importing…",
-  "results.import_hint": "Load CSV/TXT exported from ANSYS Electronics or Mechanical (node coordinates + field values). Supports voltage, current density J, |J|, and electric field E columns.",
+  "results.import_hint": "Load CSV/TXT exported from ANSYS Electronics or Mechanical (node coordinates + field values). Supports voltage, current density J, |J|, and electric field E columns. Multi-GB files are streamed and parsed in the backend — no size limit.",
+  "results.import_budget": "Import detail",
+  "results.import_budget_unit": "M pts",
+  "results.import_budget_hint": "Max points kept from the file (spatially uniform), in millions. Higher = finer field, more GPU/RAM. 3M ≈ 0.035 mm inside the filaments; a workstation GPU handles 20–50M. Applies to the next import.",
   "results.import_dialog_title": "Import ANSYS simulation results",
   "results.parse_error": "Could not parse the file — expected CSV with X, Y, Z columns and at least one field column (voltage, Jx/Jy/Jz, etc.).",
   "results.loaded_datasets": "Loaded datasets",
@@ -991,5 +994,6 @@
   "results.about_1": "This module imports real ANSYS simulation results and visualizes them on the scaffold geometry inside DIW Forge.",
   "results.about_2": "Supported data: voltage distribution V, current density vectors J, current magnitude |J|, and electric field E exported as CSV from ANSYS Electronics Desktop or ANSYS Mechanical.",
   "results.about_3": "Use the controls to adjust colormaps, vector density, streamlines and cross-sections for publication-quality figures.",
-  "results.clear_all": "Clear all results"
+  "results.clear_all": "Clear all results",
+  "results.decimated_from": "decimated from"
 }

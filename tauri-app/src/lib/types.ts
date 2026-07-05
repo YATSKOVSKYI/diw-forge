@@ -166,15 +166,22 @@ export interface AnsysFieldDataset {
   bounds:      { min: [number, number, number]; max: [number, number, number] };
   scalarRange: { min: number; max: number };
   hasVectors:  boolean;
-  nodes:       Float64Array;
-  scalars:     Float64Array;
-  vectors:     Float64Array | null;
+  // Float32 (not Float64) — half the memory and zero-copy views over the Rust
+  // IPC blob, so multi-hundred-million-node imports stay within webview RAM.
+  // f32 precision is more than enough for field visualization.
+  nodes:       Float32Array;
+  scalars:     Float32Array;
+  vectors:     Float32Array | null;
+  /** Real (non-NaN) nodes in the source file before import decimation.
+   *  When > nodeCount, the point cloud was spatially downsampled to the budget. */
+  sourceNodeCount?: number;
 }
 
 export interface AnsysResultsState {
   datasets:            AnsysFieldDataset[];
   activeDatasetId:     string | null;
   activeFieldType:     AnsysFieldType;
+  importMaxPointsM:    number; // render budget for import, in millions of points
   showGeometry:        boolean;
   geometryOpacity:     number;
   geometryWireframe:   boolean;
@@ -215,6 +222,7 @@ export const DEFAULT_ANSYS_RESULTS: AnsysResultsState = {
   datasets:            [],
   activeDatasetId:     null,
   activeFieldType:     "voltage",
+  importMaxPointsM:    3,
   showGeometry:        true,
   geometryOpacity:     0.35,
   geometryWireframe:   false,
