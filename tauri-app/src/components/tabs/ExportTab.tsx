@@ -38,6 +38,8 @@ export function ExportTab() {
   // closed-loop trajectories into capless tubes).  Kept fully separate from the
   // scaffold settings so the existing scaffold export is untouched.
   const importedMode = useApp((s) => s.importedMode);
+  const fuseBandMm       = useApp((s) => s.importedFuseBandMm);
+  const fuseOnlyCaps     = useApp((s) => s.importedFuseOnlyCaps);
 
   const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -136,6 +138,11 @@ export function ExportTab() {
         fuse_layers:             fuseLayers,
         layer_spacing:       scaffold.layer_spacing,
         imported_mode:           importedMode,
+        // New cadcore-union engine for imported parts (watertight caps + fast).
+        imported_new_union:      true,
+        imported_fuse_band_mm:   fuseBandMm,
+        // Selective fusion: 3 = SolidInfill (the dense caps); empty = fuse all.
+        imported_fuse_sections:  fuseOnlyCaps ? [3] : [],
         closed_loop_tolerance:   0.0, // 0 → kernel derives it from the radius
       };
       const transformedParsed = rebuildAndSortParseResult(parsed, transform);

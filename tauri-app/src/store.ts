@@ -123,6 +123,16 @@ interface AppState {
   importedTouched: boolean;
   setImportedMode: (v: boolean) => void;
 
+  // Imported-part fusion (new cadcore-union engine).  `fuseBandMm` = sequential
+  // Z-band height: filaments are fused band-by-band ("N floors at a time") so a
+  // tall dense part exports in seconds; 0 = one fully-fused solid (slower).
+  // `fuseOnlyCaps` restricts fusion to the dense Solid-Fill caps (the rest is
+  // swept as independent tubes).
+  importedFuseBandMm: number;
+  setImportedFuseBandMm: (v: number) => void;
+  importedFuseOnlyCaps: boolean;
+  setImportedFuseOnlyCaps: (v: boolean) => void;
+
   // Seam-overlap highlighting (opt-in).  Off by default: the wall stays one
   // coherent type / one closed loop per layer.  When on, the file is re-parsed
   // with retrace detection so overlap passes show red and can be hidden /
@@ -409,6 +419,11 @@ export const useApp = create<AppState>((set, get) => ({
       : s.structures;
     return { tube, projectDirty: projectDirty || s.projectDirty, structures };
   }),
+
+  importedFuseBandMm: 1.2,
+  setImportedFuseBandMm: (v) => set({ importedFuseBandMm: v }),
+  importedFuseOnlyCaps: false,
+  setImportedFuseOnlyCaps: (v) => set({ importedFuseOnlyCaps: v }),
 
   importedMode: false,
   importedTouched: false,
