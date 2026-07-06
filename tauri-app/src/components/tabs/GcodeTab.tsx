@@ -52,6 +52,10 @@ export function GcodeTab() {
   const setTube      = useApp((s) => s.setTube);
   const importedMode = useApp((s) => s.importedMode);
   const setImported  = useApp((s) => s.setImportedMode);
+  const fuseBandMm       = useApp((s) => s.importedFuseBandMm);
+  const setFuseBandMm    = useApp((s) => s.setImportedFuseBandMm);
+  const fuseOnlyCaps     = useApp((s) => s.importedFuseOnlyCaps);
+  const setFuseOnlyCaps  = useApp((s) => s.setImportedFuseOnlyCaps);
 
   const gcodePath          = useApp((s) => s.gcodePath);
   const highlightOverlaps  = useApp((s) => s.highlightOverlaps);
@@ -105,13 +109,31 @@ export function GcodeTab() {
             onChange={setImported}
           />
           {importedMode && (
-            <Slider
-              label={t("export.filament_diameter")}
-              unit="mm"
-              value={tube.diameter}
-              min={0.1} max={5} step={0.05} digits={2}
-              onChange={(v) => setTube({ diameter: v })}
-            />
+            <>
+              <Slider
+                label={t("export.filament_diameter")}
+                unit="mm"
+                value={tube.diameter}
+                min={0.1} max={5} step={0.05} digits={2}
+                onChange={(v) => setTube({ diameter: v })}
+              />
+              <Slider
+                label={t("export.fuse_band")}
+                unit="mm"
+                value={fuseBandMm}
+                min={0} max={10} step={0.3} digits={1}
+                onChange={setFuseBandMm}
+              />
+              <p className="text-[11px] text-muted-foreground -mt-1">
+                {t("export.fuse_band_hint")}
+              </p>
+              <Switch
+                label={t("export.fuse_only_caps")}
+                hint={t("export.fuse_only_caps_hint")}
+                checked={fuseOnlyCaps}
+                onChange={setFuseOnlyCaps}
+              />
+            </>
           )}
           {gcodePath && (
             <Switch

@@ -22,9 +22,12 @@ fn gcode_path() -> Option<String> {
 }
 
 fn build(tps: &[brep::toolpath::Toolpath], fuse: bool) -> (usize, Result<String, String>) {
+    let band = std::env::var("DIAG_BAND").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let bp = BrepParams {
         radius: 0.5,
         imported_mode: true,
+        imported_new_union: true,
+        imported_fuse_band_mm: band,
         fuse_layers: fuse,
         ..BrepParams::default()
     };
@@ -33,7 +36,12 @@ fn build(tps: &[brep::toolpath::Toolpath], fuse: bool) -> (usize, Result<String,
     match write_brep_step(&mut buf, tps, &bp, &progress) {
         Ok(_) => {
             let step = String::from_utf8(buf).unwrap();
-            (manifold_violations(&step).len(), Ok(step))
+            // Linear manifold check (common::manifold_violations is O(n²) on the
+            // whole string — hangs on a large model's STEP).
+            (
+                cadcore::union::validate::step_text::manifold_check(&step).len(),
+                Ok(step),
+            )
         }
         Err(e) => (usize::MAX, Err(e.to_string())),
     }
@@ -214,13 +222,76 @@ fn diag_dump_new_layer() {
     cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &filaments);
     let step = cadcore::step::brep_to_step(&brep).unwrap_or_default();
     let v = manifold_violations(&step);
-    eprintln!("layer {layer}: {} filaments, {} violations", filaments.len(), v.len());
-    let out = format!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../diag_new_{}.step"),
-        layer
-    );
-    std::fs::write(&out, &step).ok();
-    eprintln!("wrote {out}");
+    eprintln!("layer {layer}: {} filaments, {} violations, STEP {} bytes", filaments.len(), v.len(), step.len());
+    // entity-type histogram to find what bloats the STEP
+    let mut hist: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::new();
+    for line in step.lines() {
+        if let Some(eq) = line.find('=') {
+            let rhs = line[eq + 1..].trim_start();
+            let name: &str = rhs.split(['(', ' ']).next().unwrap_or("");
+            if !name.is_empty() {
+                let e = hist.entry(Box::leak(name.to_string().into_boxed_str())).or_insert((0, 0));
+                e.0 += 1;
+                e.1 += line.len();
+            }
+        }
+    }
+    let mut items: Vec<_> = hist.into_iter().collect();
+    items.sort_by_key(|(_, (_, b))| std::cmp::Reverse(*b));
+    for (name, (cnt, bytes)) in items.into_iter().take(10) {
+        eprintln!("  ENTITY {name}: {cnt} × ({} KB total)", bytes / 1024);
+    }
+    for line in v.iter().take(6) {
+        eprintln!("  VIOL: {line}");
+    }
+
+    // Walk the in-memory BRep: for every edge used != 2 times, report the geoms
+    // + extents of the faces that reference it (ground truth on what over-welds).
+    use cadcore::topo::{FaceExtent, FaceGeom};
+    use std::collections::HashMap;
+    let geom_tag = |g: &FaceGeom| match g {
+        FaceGeom::Cylinder(_) => "cyl",
+        FaceGeom::Torus(_) => "tor",
+        FaceGeom::Plane(_) => "pln",
+        FaceGeom::Sphere(_) => "sph",
+    };
+    let ext_tag = |e: &FaceExtent| match e {
+        FaceExtent::Cylinder { .. } => "Cylinder",
+        FaceExtent::TorusFillet { .. } => "TorusFillet",
+        FaceExtent::Disk { .. } => "Disk",
+        FaceExtent::Trimmed => "Trimmed",
+        _ => "other",
+    };
+    let mut uses: HashMap<cadcore::topo::EdgeId, Vec<String>> = HashMap::new();
+    for (fid, face) in brep.faces.iter() {
+        let tag = format!("{}/{}", geom_tag(&face.geom), ext_tag(&face.extent));
+        for lp in std::iter::once(face.outer_loop).chain(face.inner_loops.iter().copied()) {
+            if let Some(ces) = brep.loop_coedges(lp) {
+                for ce in ces {
+                    if let Some(coe) = brep.coedges.get(ce) {
+                        uses.entry(coe.edge).or_default().push(format!("{tag}#{:?}", fid));
+                    }
+                }
+            }
+        }
+    }
+    let mut over = 0;
+    for (eid, us) in &uses {
+        if us.len() != 2 {
+            if over < 12 {
+                let g = brep.edges.get(*eid).map(|e| match &e.geom {
+                    cadcore::topo::EdgeGeom::Circle(_) => "Circle",
+                    cadcore::topo::EdgeGeom::Line(_) => "Line",
+                    cadcore::topo::EdgeGeom::Ellipse(_) => "Ellipse",
+                    cadcore::topo::EdgeGeom::Polyline(_) => "Polyline",
+                    _ => "other",
+                }).unwrap_or("?");
+                eprintln!("  edge {:?} [{g}] used {}x by: {:?}", eid, us.len(), us);
+            }
+            over += 1;
+        }
+    }
+    eprintln!("TOTAL over/under-used edges: {over}");
 }
 
 #[test]
@@ -338,6 +409,24 @@ fn diag_per_layer() {
     }
     eprintln!("\nLAYERS BROKEN (fuse):   {bad_fuse:?}");
     eprintln!("LAYERS BROKEN (nofuse): {bad_nofuse:?}");
+}
+
+#[test]
+#[ignore]
+fn diag_time_range() {
+    let Some(path) = gcode_path() else { return };
+    let text = std::fs::read_to_string(&path).unwrap();
+    let parsed = gcode_parser::parse(&text);
+    let lmax: u32 = std::env::var("DIAG_LMAX").ok().and_then(|s| s.parse().ok()).unwrap_or(9);
+    let tps = extract_toolpaths(&parsed.segments, 0, lmax, 0.0, 0, None);
+    let nlegs: usize = 0; // (filaments built inside pipeline; report toolpaths)
+    let t0 = std::time::Instant::now();
+    let (v, _) = build(&tps, true);
+    let ms = t0.elapsed().as_millis();
+    eprintln!(
+        "layers 0..={lmax}: {} toolpaths, {nlegs} legs -> viol={v}  time={ms} ms",
+        tps.len()
+    );
 }
 
 #[test]

@@ -72,6 +72,13 @@ impl Default for BrepCornerMode {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+fn default_fuse_band_mm() -> f64 {
+    1.2
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BrepParams {
     /// Filament cross-section radius (mm).
@@ -158,8 +165,23 @@ pub struct BrepParams {
     /// default — the new engine fully fuses the dense solid caps but does not
     /// yet resolve woodpile crossings with coincident junctions (cadcore-union
     /// roadmap P3/P4).  See `build_imported_filaments`.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub imported_new_union: bool,
+    /// Sequential fusion band height (mm) for the new imported union.  `0` fuses
+    /// ALL filaments in one pass (one solid, but O(N²) crossings over the whole
+    /// model — slow / memory-heavy for tall dense parts).  `> 0` groups
+    /// filaments into consecutive Z-bands of this height and fuses each band on
+    /// its own (many watertight sub-solids, near-linear time) — "two floors at a
+    /// time".  A band ≈ 1–3 layer heights keeps each fuse small and fast.
+    #[serde(default = "default_fuse_band_mm")]
+    pub imported_fuse_band_mm: f64,
+    /// Optional selective fusion: when non-empty, ONLY filaments whose toolpath
+    /// section is in this list are fused through the new engine (e.g. just the
+    /// dense `SolidInfill` caps); every other section is swept as independent
+    /// tubes and left untouched.  Empty = fuse everything.  Section is encoded as
+    /// the `SectionType` discriminant (3 = SolidInfill).
+    #[serde(default)]
+    pub imported_fuse_sections: Vec<u8>,
     /// Max distance (mm) between a toolpath's first and last waypoint for it to
     /// be treated as a closed loop in imported mode.  `0` → derive a sensible
     /// default from the filament radius.
@@ -196,7 +218,16 @@ impl Default for BrepParams {
             electrode_width: 0.0,
             electrode_height: 0.0,
             imported_mode: false,
-            imported_new_union: false,
+            // New industrial cadcore-union engine ON by default for imported
+            // parts: it exports every layer (dense caps, self-overlapping
+            // woodpile, oblique/tangent crossings) as a watertight 0-violation
+            // solid, where the legacy union opened the caps.
+            imported_new_union: true,
+            // Sequential Z-band fusion by default (~2 layers per band) so the
+            // export finishes in seconds instead of minutes; set 0 for a single
+            // fully-fused solid (slower on tall dense parts).
+            imported_fuse_band_mm: 1.2,
+            imported_fuse_sections: Vec::new(),
             closed_loop_tolerance: 0.0,
         }
     }
@@ -358,7 +389,20 @@ pub fn write_brep_step(
 
     for (idx, tp) in capped_tps.iter().enumerate() {
         if use_native_fuse {
-            break; // native scaffold fuse replaces the per-path sweep
+            // Fuse-all: native scaffold fuse replaces the whole per-path sweep.
+            // Selective fuse: the selected sections are fused; every OTHER
+            // toolpath falls through and is swept here as an independent tube
+            // ("dense caps fused, the rest left untouched").
+            if params.imported_fuse_sections.is_empty() {
+                break;
+            }
+            let fused = !matches!(
+                tp.feature,
+                SectionType::Skirt | SectionType::Brim | SectionType::Raft
+            ) && params.imported_fuse_sections.contains(&(tp.feature as u8));
+            if fused {
+                continue;
+            }
         }
         let full_points: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
 
@@ -635,9 +679,36 @@ pub fn write_brep_step(
         // are untouched (fuse_scaffold only assembles the filament faces).
         progress.store(88, Ordering::Relaxed);
         let n_fil = filaments.len();
-        cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &filaments);
+        let band = params.imported_fuse_band_mm;
+        if band <= 0.0 {
+            // One pass over the whole part (one solid; O(N²) crossings — heavy
+            // for tall dense models).
+            cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &filaments);
+            eprintln!("[brep] fuse_layers: native cadcore-union fuse → {n_fil} filaments → 1 solid");
+        } else {
+            // Sequential Z-band fusion ("N floors at a time"): group filaments by
+            // Z-band and fuse each band on its own → many watertight sub-solids,
+            // near-linear time.  Crossings between bands are not welded (the bands
+            // interpenetrate) but every band is a closed manifold shell.
+            use std::collections::BTreeMap;
+            let mut bands: BTreeMap<i64, Vec<_>> = BTreeMap::new();
+            for f in filaments {
+                let z = f
+                    .legs
+                    .first()
+                    .map(|l| l.surf.frame.origin.z)
+                    .unwrap_or(0.0);
+                bands.entry((z / band).floor() as i64).or_default().push(f);
+            }
+            let n_bands = bands.len();
+            for (_, group) in bands {
+                cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &group);
+            }
+            eprintln!(
+                "[brep] fuse_layers: native cadcore-union fuse → {n_fil} filaments → {n_bands} Z-band solids (band={band} mm)"
+            );
+        }
         ok_count += n_fil; // the fused scaffold counts as exported geometry
-        eprintln!("[brep] fuse_layers: native cadcore-union fuse → {n_fil} filaments → 1 scaffold solid");
     } else if params.fuse_layers {
         // ── Legacy fallback (cadcore-ops) ─────────────────────────────────────
         // Used when the model is not expressible as rounded serpentine
@@ -704,8 +775,18 @@ pub fn write_brep_step(
         shared_edge_curves,
     };
 
+    let t_step = std::time::Instant::now();
     let step_text =
         brep_to_step(&brep).map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+    if std::env::var("CADCORE_TIME").is_ok() {
+        eprintln!(
+            "[brep][time] brep_to_step: {} faces, {} solids → {} bytes, {} ms",
+            brep.faces.len(),
+            brep.solids.len(),
+            step_text.len(),
+            t_step.elapsed().as_millis()
+        );
+    }
 
     // In-process gate on the EMITTED text (cadcore-union): the writer dedupes
     // edges geometrically, so the authoritative manifold check for this path
@@ -1435,11 +1516,17 @@ fn build_imported_filaments(
     let min_fillet = r * 1.05;
     let dir = |a: Point3, b: Point3| UnitVec3::try_from_vec(b - a);
 
+    // Selective fusion: when a section list is given, only those sections are
+    // fused; other toolpaths are swept independently by the caller.
+    let sel = &params.imported_fuse_sections;
     let mut filaments: Vec<Filament> = Vec::new();
     for tp in tps {
         match tp.feature {
             SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
             _ => {}
+        }
+        if !sel.is_empty() && !sel.contains(&(tp.feature as u8)) {
+            continue; // not selected for fusion → left for the sweep path
         }
         // 1. dedupe + collapse collinear runs → real corner vertices.
         let mut raw: Vec<Point3> = Vec::new();
