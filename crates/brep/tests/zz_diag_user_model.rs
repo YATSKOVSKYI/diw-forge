@@ -344,6 +344,7 @@ fn diag_dump_new_layer() {
     cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe(&mut brep, &filaments);
     let step = cadcore::step::brep_to_step(&brep).unwrap_or_default();
     let v = manifold_violations(&step);
+    std::fs::write(r"C:\Users\Dmytr\AppData\Local\Temp\claude\C--projects-3DcadCore\44cf56d1-9fd2-4971-8bd0-8b0de47b5b74\scratchpad\diag_layer.step", &step).ok();
     eprintln!("layer {layer}: {} filaments, {} violations, STEP {} bytes", filaments.len(), v.len(), step.len());
     // entity-type histogram to find what bloats the STEP
     let mut hist: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::new();

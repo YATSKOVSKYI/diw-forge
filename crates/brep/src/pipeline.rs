@@ -741,12 +741,13 @@ pub fn write_brep_step(
         for &sh in &native_shells {
             let mut d = cadcore::union::Diagnostics::new();
             let r = cadcore::union::validate_shell(&brep, sh, &cfg, &mut d);
-            // Only INTERSECTING uv wires actually make SpaceClaim drop a face.
-            // The BRep-level "clockwise / counter-clockwise" winding flags are
-            // false positives here: the STEP writer re-derives each loop's
-            // orientation (shared-edge sense flip for full circles, CW hole
-            // winding for windows), so the emitted face is correctly wound.
-            wdz.0 += r.wire_violations.iter().filter(|v| v.contains("INTERSECT")).count();
+            // Count ALL wire violations: a physically clockwise OUTER wire (e.g.
+            // a disk cap wound CW about its outward normal) makes SpaceClaim drop
+            // the face just as surely as an INTERSECTING uv wire — both tear the
+            // part.  Disk caps are wound CCW by `emit_disk_cap` (outward-normal
+            // flip) and window holes CW by `window_hole_loop`, so a clean shell
+            // reports 0 here; any residual count is a real SpaceClaim reject.
+            wdz.0 += r.wire_violations.len();
             wdz.1 += r.distance_violations.len();
             wdz.2 += r.manifold_violations.len();
         }
