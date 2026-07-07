@@ -208,6 +208,66 @@ fn to_filaments(
 
 #[test]
 #[ignore]
+fn diag_validate_cap() {
+    let Some(path) = gcode_path() else { return };
+    let layer: u32 = std::env::var("DIAG_LAYER").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let parsed = gcode_parser::parse(&text);
+    let tps = extract_toolpaths(&parsed.segments, layer, layer, 0.0, 0, None);
+    let mut filaments = Vec::new();
+    for tp in &tps {
+        filaments.extend(to_filaments(&tp.points, 0.5, 0.55));
+    }
+    let mut brep = cadcore::topo::BRep::new();
+    let shell = cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe(&mut brep, &filaments);
+    let mut cfg = cadcore::union::UnionConfig::default();
+    cfg.wires_strict = true;
+    let mut diag = cadcore::union::Diagnostics::new();
+    let report = cadcore::union::validate_shell(&brep, shell, &cfg, &mut diag);
+    eprintln!(
+        "layer {layer} FULL VALIDATION (SpaceClaim proxy): {} filaments",
+        filaments.len()
+    );
+    eprintln!("  manifold_violations: {}", report.manifold_violations.len());
+    eprintln!("  wire_violations:     {}", report.wire_violations.len());
+    eprintln!("  distance_violations: {}", report.distance_violations.len());
+    eprintln!("  max_edge_deviation:  {:.4} µm", report.max_edge_deviation * 1e3);
+    // Classify wire-violation faces by geom + inner-loop count.
+    use std::collections::HashMap;
+    let mut bykind: HashMap<String, usize> = HashMap::new();
+    for s in &report.wire_violations {
+        // extract FaceId(Nv1)
+        if let Some(idx) = s.find("FaceId(") {
+            let rest = &s[idx + 7..];
+            let num: usize = rest.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+            // find the face by slot index
+            let kind = brep.faces.iter().find(|(fid, _)| format!("{fid:?}").contains(&format!("({num}v"))).map(|(_, f)| {
+                let g = match &f.geom {
+                    cadcore::topo::FaceGeom::Cylinder(_) => "cyl",
+                    cadcore::topo::FaceGeom::Torus(_) => "tor",
+                    cadcore::topo::FaceGeom::Plane(_) => "pln",
+                    cadcore::topo::FaceGeom::Sphere(_) => "sph",
+                };
+                format!("{g}(holes={})", f.inner_loops.len())
+            }).unwrap_or_else(|| "?".into());
+            *bykind.entry(kind).or_default() += 1;
+        }
+    }
+    let mut kv: Vec<_> = bykind.into_iter().collect();
+    kv.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    for (k, n) in kv.iter().take(10) {
+        eprintln!("    WIRE-FACE {k}: {n}");
+    }
+    for s in report.wire_violations.iter().take(3) {
+        eprintln!("    WIRE: {s}");
+    }
+    for s in report.distance_violations.iter().take(6) {
+        eprintln!("    DIST: {s}");
+    }
+}
+
+#[test]
+#[ignore]
 fn diag_dump_new_layer() {
     let Some(path) = gcode_path() else { return };
     let layer: u32 = std::env::var("DIAG_LAYER").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -219,7 +279,7 @@ fn diag_dump_new_layer() {
         filaments.extend(to_filaments(&tp.points, 0.5, 0.55));
     }
     let mut brep = cadcore::topo::BRep::new();
-    cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &filaments);
+    cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe(&mut brep, &filaments);
     let step = cadcore::step::brep_to_step(&brep).unwrap_or_default();
     let v = manifold_violations(&step);
     eprintln!("layer {layer}: {} filaments, {} violations, STEP {} bytes", filaments.len(), v.len(), step.len());
@@ -316,7 +376,7 @@ fn diag_new_engine_per_layer() {
         }
         let mut brep = cadcore::topo::BRep::new();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &filaments)
+            cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe(&mut brep, &filaments)
         }));
         match res {
             Ok(_) => {
