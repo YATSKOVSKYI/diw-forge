@@ -251,6 +251,12 @@ pub struct ExportStats {
     pub union: Option<UnionStats>,
     #[serde(default)]
     pub step: Option<StepStats>,
+    /// AP214 edge-sharing violations in the emitted STEP (0 = every solid is a
+    /// watertight closed shell).  This — NOT `solids == 1` — is the success
+    /// criterion: banded / selective fusion intentionally emits many watertight
+    /// solids.
+    #[serde(default)]
+    pub manifold_violations: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -671,6 +677,8 @@ pub fn write_brep_step(
     // в”Ђв”Ђ Fuse (geometric Boolean union) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     let solids_before_fuse = brep.solids.len();
     let mut union_stats = None;
+    // (wire, distance, manifold) violations from the native SpaceClaim gate.
+    let mut native_validation: Option<(usize, usize, usize)> = None;
     if let Some(filaments) = native_filaments {
         // ── Native universal fuse (cadcore-union) ─────────────────────────────
         // BOP-clean: analytic CYLINDRICAL/TOROIDAL surfaces, smooth degree-3
@@ -680,10 +688,22 @@ pub fn write_brep_step(
         progress.store(88, Ordering::Relaxed);
         let n_fil = filaments.len();
         let band = params.imported_fuse_band_mm;
+        let mut native_shells: Vec<cadcore::topo::ShellId> = Vec::new();
+        // Imported parts use the rim-safe fuse (drops crossings that would
+        // overlap a leg-end rim → SpaceClaim-clean dense caps); generated
+        // scaffolds fuse maximally (their crossings never touch a rim).
+        let fuse_fn: fn(
+            &mut BRep,
+            &[cadcore::union::arrange::scaffold::Filament],
+        ) -> cadcore::topo::ShellId = if params.imported_mode {
+            cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe
+        } else {
+            cadcore::union::arrange::scaffold::fuse_scaffold
+        };
         if band <= 0.0 {
             // One pass over the whole part (one solid; O(N²) crossings — heavy
             // for tall dense models).
-            cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &filaments);
+            native_shells.push(fuse_fn(&mut brep, &filaments));
             eprintln!("[brep] fuse_layers: native cadcore-union fuse → {n_fil} filaments → 1 solid");
         } else {
             // Sequential Z-band fusion ("N floors at a time"): group filaments by
@@ -702,13 +722,39 @@ pub fn write_brep_step(
             }
             let n_bands = bands.len();
             for (_, group) in bands {
-                cadcore::union::arrange::scaffold::fuse_scaffold(&mut brep, &group);
+                native_shells.push(fuse_fn(&mut brep, &group));
             }
             eprintln!(
                 "[brep] fuse_layers: native cadcore-union fuse → {n_fil} filaments → {n_bands} Z-band solids (band={band} mm)"
             );
         }
         ok_count += n_fil; // the fused scaffold counts as exported geometry
+
+        // Full SpaceClaim-accept gate on each fused shell (manifold + edge
+        // deviation + uv wire winding/self-intersection).  The STEP-text
+        // manifold check below is necessary but NOT sufficient — SpaceClaim also
+        // drops faces with a clockwise outer wire or intersecting inner wires, so
+        // validate the in-memory shells here and surface any violation.
+        let mut cfg = cadcore::union::UnionConfig::default();
+        cfg.wires_strict = true;
+        let mut wdz = (0usize, 0usize, 0usize);
+        for &sh in &native_shells {
+            let mut d = cadcore::union::Diagnostics::new();
+            let r = cadcore::union::validate_shell(&brep, sh, &cfg, &mut d);
+            // Only INTERSECTING uv wires actually make SpaceClaim drop a face.
+            // The BRep-level "clockwise / counter-clockwise" winding flags are
+            // false positives here: the STEP writer re-derives each loop's
+            // orientation (shared-edge sense flip for full circles, CW hole
+            // winding for windows), so the emitted face is correctly wound.
+            wdz.0 += r.wire_violations.iter().filter(|v| v.contains("INTERSECT")).count();
+            wdz.1 += r.distance_violations.len();
+            wdz.2 += r.manifold_violations.len();
+        }
+        native_validation = Some(wdz);
+        eprintln!(
+            "[brep][union] SpaceClaim gate: wire={} distance={} manifold={} (0/0/0 = opens clean)",
+            wdz.0, wdz.1, wdz.2
+        );
     } else if params.fuse_layers {
         // ── Legacy fallback (cadcore-ops) ─────────────────────────────────────
         // Used when the model is not expressible as rounded serpentine
@@ -792,8 +838,16 @@ pub fn write_brep_step(
     // edges geometrically, so the authoritative manifold check for this path
     // runs on what was actually serialised.  A violation means receiving CADs
     // (SolidWorks/SpaceClaim) will see an open shell — fail loudly.
+    let mut manifold_violations = 0usize;
+    // Fold the native SpaceClaim gate (wire + distance + manifold) into the
+    // reported violation count so the UI's "watertight ✓" reflects true
+    // SpaceClaim acceptance, not just AP214 edge-sharing.
+    if let Some((w, d, m)) = native_validation {
+        manifold_violations += w + d + m;
+    }
     if params.fuse_layers {
         let violations = cadcore::union::validate::step_text::manifold_check(&step_text);
+        manifold_violations += violations.len();
         if violations.is_empty() {
             eprintln!("[brep][union] STEP manifold gate OK (every edge shared 2×, opposite senses)");
         } else {
@@ -835,6 +889,7 @@ pub fn write_brep_step(
         segments: total_segs,
         union: union_stats,
         step: Some(step_stats),
+        manifold_violations,
     })
 }
 

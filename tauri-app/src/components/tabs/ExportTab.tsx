@@ -155,19 +155,22 @@ export function ExportTab() {
         path,
       });
       const step = res.stats.step;
-      // Success = the union produced a single watertight solid (when fusing).
-      // The old "open trims" stat is obsolete (tangent-junction notch trimming
-      // is intentionally disabled — the elbows are exact B-spline patches and
-      // crossings are trimmed as closed holes), so it no longer gates success.
-      const oneSolid = res.stats.solids === 1;
+      // Success = a WATERTIGHT result (0 AP214 edge-sharing violations), NOT
+      // "exactly one solid".  Banded / selective fusion intentionally emits many
+      // watertight solids (one per Z-band / capped tube), so `solids === 1` is no
+      // longer the criterion — a valid part can be 1 or hundreds of closed solids.
+      const viol = res.stats.manifold_violations ?? 0;
+      const watertight = viol === 0;
       const combined = fuseLayers
-        ? ` · ${oneSolid ? "combined ✓" : `NOT combined (${res.stats.solids} solids)`}`
+        ? watertight
+          ? ` · watertight ✓ (${res.stats.solids} solid${res.stats.solids === 1 ? "" : "s"})`
+          : ` · ⚠ ${viol} open edges`
         : "";
       const stepDiag = step
         ? ` · STEP: Cyl ${step.cylindrical_faces} · Tor ${step.toroidal_faces} · Poly ${step.polyline_trim_curves} · Shared ${step.shared_edge_curves}`
         : "";
       setStatus({
-        ok: !fuseLayers || oneSolid,
+        ok: !fuseLayers || watertight,
         msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs${combined}${stepDiag} → ${trimPath(res.path)}`,
       });
     } catch (e) {

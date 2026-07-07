@@ -551,6 +551,8 @@ export interface BrepExportResult {
       polyline_trim_curves: number;
       shared_edge_curves: number;
     } | null;
+    /** AP214 edge-sharing violations in the emitted STEP (0 = watertight). */
+    manifold_violations?: number;
   };
 }
 
