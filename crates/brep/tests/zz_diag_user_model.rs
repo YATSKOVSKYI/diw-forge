@@ -208,6 +208,68 @@ fn to_filaments(
 
 #[test]
 #[ignore]
+fn diag_validate_user_step() {
+    let path = std::env::var("USER_STEP")
+        .unwrap_or_else(|_| r"C:\Users\Dmytr\Desktop\Новая папка (2)\scaffold_brep.step".into());
+    let text = std::fs::read_to_string(&path).expect("read step");
+    let brep = brep::read_step_to_brep(&text).expect("parse step");
+    eprintln!(
+        "read: {} faces, {} shells, {} solids, {} edges",
+        brep.faces.len(),
+        brep.shells.len(),
+        brep.solids.len(),
+        brep.edges.len()
+    );
+    let mut cfg = cadcore::union::UnionConfig::default();
+    cfg.wires_strict = true;
+    let (mut w_int, mut w_wind, mut dist, mut man) = (0usize, 0usize, 0usize, 0usize);
+    use std::collections::HashMap;
+    let mut kinds: HashMap<String, usize> = HashMap::new();
+    for (sid, _) in brep.shells.iter() {
+        let mut d = cadcore::union::Diagnostics::new();
+        let r = cadcore::union::validate_shell(&brep, sid, &cfg, &mut d);
+        for v in &r.wire_violations {
+            if v.contains("INTERSECT") {
+                w_int += 1;
+            } else {
+                w_wind += 1;
+            }
+            // classify by face geom
+            if let Some(idx) = v.find("FaceId(") {
+                let num: usize = v[idx + 7..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0);
+                let kind = brep
+                    .faces
+                    .iter()
+                    .find(|(fid, _)| format!("{fid:?}").contains(&format!("({num}v")))
+                    .map(|(_, f)| match &f.geom {
+                        cadcore::topo::FaceGeom::Cylinder(_) => "cyl",
+                        cadcore::topo::FaceGeom::Torus(_) => "tor",
+                        cadcore::topo::FaceGeom::Plane(_) => "pln",
+                        cadcore::topo::FaceGeom::Sphere(_) => "sph",
+                    })
+                    .unwrap_or("?");
+                let tag = if v.contains("INTERSECT") { "INTERSECT" } else { "WIND" };
+                *kinds.entry(format!("{tag}/{kind}")).or_default() += 1;
+            }
+        }
+        dist += r.distance_violations.len();
+        man += r.manifold_violations.len();
+    }
+    eprintln!("WIRE intersect={w_int}  wire winding={w_wind}  distance={dist}  manifold={man}");
+    let mut kv: Vec<_> = kinds.into_iter().collect();
+    kv.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    for (k, n) in kv.iter().take(12) {
+        eprintln!("  {k}: {n}");
+    }
+}
+
+#[test]
+#[ignore]
 fn diag_validate_cap() {
     let Some(path) = gcode_path() else { return };
     let layer: u32 = std::env::var("DIAG_LAYER").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
