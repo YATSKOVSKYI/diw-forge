@@ -249,6 +249,7 @@ impl Default for PShapeScaffoldParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScaffoldError {
+    MachineProfile { message: String },
     NonPositive { field: &'static str, value: f32 },
     Negative { field: &'static str, value: f32 },
     NoLayers,
@@ -264,6 +265,7 @@ pub enum ScaffoldError {
 impl fmt::Display for ScaffoldError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MachineProfile { message } => write!(f, "machine profile: {message}"),
             Self::NonPositive { field, value } =>
                 write!(f, "{field} must be > 0 (got {value} mm)"),
             Self::Negative { field, value } =>

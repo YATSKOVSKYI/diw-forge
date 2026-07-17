@@ -22,6 +22,39 @@ export interface ParseResult {
   center:      [number, number, number];
 }
 
+// Printer kinematics. Toolpaths always stay in nozzle-relative logical XYZ;
+// this profile is applied only while exporting controller-ready G-code.
+export type ControllerAxis = "x" | "y" | "z";
+export type MotionComponent = "toolhead" | "bed";
+
+export interface PrinterAxisConfig {
+  controller_axis: ControllerAxis;
+  motion: MotionComponent;
+  invert: boolean;
+}
+
+export interface PrinterProfile {
+  name: string;
+  bed_size: [number, number, number];
+  work_offset: [number, number, number];
+  axes: [PrinterAxisConfig, PrinterAxisConfig, PrinterAxisConfig];
+  home_before_print: boolean;
+  disable_motors_after_print: boolean;
+}
+
+export const DEFAULT_PRINTER_PROFILE: PrinterProfile = {
+  name: "Generic Cartesian DIW",
+  bed_size: [200, 200, 200],
+  work_offset: [0, 0, 0],
+  axes: [
+    { controller_axis: "x", motion: "toolhead", invert: false },
+    { controller_axis: "y", motion: "toolhead", invert: false },
+    { controller_axis: "z", motion: "toolhead", invert: false },
+  ],
+  home_before_print: true,
+  disable_motors_after_print: true,
+};
+
 // ── Scaffold generator types ────────────────────────────────────────────────
 
 export type TrimSide = "both" | "left" | "right" | "both_x" | "front" | "back" | "all";
@@ -335,6 +368,7 @@ export interface ProjectSettingsV1 {
   femTargetElementSize?: number;
   femSigma?: number;
   femMeshType?: 'voxel' | 'tetrahedral';
+  printerProfile?: PrinterProfile;
 }
 
 /** Versioned on-disk project format. */

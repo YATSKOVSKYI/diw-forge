@@ -33,6 +33,7 @@ export function ExportTab() {
   const layerMin    = useApp((s) => s.layerMin);
   const layerMax    = useApp((s) => s.layerMax);
   const transform   = useApp((s) => s.transform);
+  const printerProfile = useApp((s) => s.printerProfile);
   // "Imported part" mode now lives in the store and is configured on the G-code
   // tab; the export simply consumes it (seamless welding of continuous
   // closed-loop trajectories into capless tubes).  Kept fully separate from the
@@ -196,6 +197,7 @@ export function ExportTab() {
       const transformedParsed = rebuildAndSortParseResult(parsed, transform);
       const res = await invoke<GcodeExportResult>("export_gcode", {
         parsed: transformedParsed,
+        printerProfile,
         path,
       });
       setStatus({
@@ -306,6 +308,12 @@ export function ExportTab() {
 
       {/* ── G-code export ───────────────────────────────────────────────── */}
       <Section title={t("export.gcode_export")}>
+        <div className="rounded-lg border border-border/50 bg-muted/10 px-2.5 py-2 text-[11px] text-muted-foreground">
+          <span className="font-medium text-foreground/80">{printerProfile.name}</span>
+          <span className="block font-mono mt-0.5">
+            {printerProfile.axes.map((a, i) => `${"XYZ"[i]}→${a.controller_axis.toUpperCase()} ${a.motion === "bed" ? t("settings.bed_motion") : t("settings.toolhead")}`).join(" · ")}
+          </span>
+        </div>
         <Button
           size="lg"
           variant="outline"

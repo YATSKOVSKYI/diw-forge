@@ -76,6 +76,7 @@ export function ScaffoldTab() {
   const setLoaded   = useApp((s) => s.setLoaded);
   const setTube     = useApp((s) => s.setTube);
   const precision   = useApp((s) => s.precision);
+  const printerProfile = useApp((s) => s.printerProfile);
 
   const [layout, setLayout] = useState<LayoutSummary | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -510,7 +511,11 @@ export function ScaffoldTab() {
     });
     if (!path) return;
     try {
-      const res = await invoke<GcodeExportResult>("export_scaffold_gcode", { params, path });
+      const res = await invoke<GcodeExportResult>("export_scaffold_gcode", {
+        params,
+        printerProfile,
+        path,
+      });
       setStatus({
         ok: true,
         msg: `Exported · ${res.extrude_moves} extrusion + ${res.travel_moves} travel moves`,

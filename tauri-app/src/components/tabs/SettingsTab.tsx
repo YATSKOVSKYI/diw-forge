@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ImagePlus, Sun, Moon, Globe } from "lucide-react";
+import { ImagePlus, Sun, Moon, Globe, RotateCcw, Printer } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
@@ -9,7 +9,10 @@ import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import { cn } from "@/lib/utils";
 import { setLanguage } from "@/i18n/config";
-import { type EnvironmentPreset, type ShadowQuality } from "@/lib/types";
+import {
+  type ControllerAxis, type EnvironmentPreset, type PrinterAxisConfig,
+  type ShadowQuality,
+} from "@/lib/types";
 
 const ENVIRONMENTS: { key: EnvironmentPreset; labelKey: string; tipKey: string }[] = [
   { key: "studio",  labelKey: "settings.env_studio",  tipKey: "settings.env_tip_studio" },
@@ -39,6 +42,9 @@ export function SettingsTab() {
   const setTheme       = useApp((s) => s.setTheme);
   const precision      = useApp((s) => s.precision);
   const setPrecision   = useApp((s) => s.setPrecision);
+  const printerProfile = useApp((s) => s.printerProfile);
+  const setPrinterProfile = useApp((s) => s.setPrinterProfile);
+  const resetPrinterProfile = useApp((s) => s.resetPrinterProfile);
 
   const render         = useApp((s) => s.render);
   const setRender      = useApp((s) => s.setRender);
@@ -67,6 +73,21 @@ export function SettingsTab() {
     }
   }
 
+  function patchAxis(index: number, patch: Partial<PrinterAxisConfig>) {
+    const axes = printerProfile.axes.map((axis) => ({ ...axis })) as typeof printerProfile.axes;
+    axes[index] = { ...axes[index], ...patch };
+    setPrinterProfile({ axes });
+  }
+
+  function mapControllerAxis(index: number, controller_axis: ControllerAxis) {
+    const axes = printerProfile.axes.map((axis) => ({ ...axis })) as typeof printerProfile.axes;
+    const previous = axes[index].controller_axis;
+    const occupied = axes.findIndex((axis, i) => i !== index && axis.controller_axis === controller_axis);
+    axes[index].controller_axis = controller_axis;
+    if (occupied >= 0) axes[occupied].controller_axis = previous;
+    setPrinterProfile({ axes });
+  }
+
   return (
     <>
       {/* ── Language ─────────────────────────────────────────────────── */}
@@ -88,6 +109,74 @@ export function SettingsTab() {
             </button>
           ))}
         </div>
+      </Section>
+
+      {/* ── DIW printer kinematics ─────────────────────────────────────── */}
+      <Section title={<span className="flex items-center gap-1.5"><Printer className="w-3.5 h-3.5" /> {t("settings.printer_profile", "DIW printer / kinematics")}</span>}>
+        <label className="space-y-1">
+          <span className="text-[11px] text-muted-foreground">{t("settings.printer_name", "Profile name")}</span>
+          <input value={printerProfile.name} onChange={(e) => setPrinterProfile({ name: e.target.value })}
+            className="w-full h-8 rounded-md border border-border/60 bg-card/40 px-2 text-[12px] outline-none focus:border-primary" />
+        </label>
+        <p className="text-[11px] font-medium text-foreground/80">{t("settings.work_envelope", "Usable work envelope")}</p>
+        {(["X", "Y", "Z"] as const).map((axis, i) => (
+          <Slider key={`size-${axis}`} label={`${axis} ${t("settings.travel", "travel")}`} unit="mm"
+            value={printerProfile.bed_size[i]} min={10} max={1000} step={1} digits={0}
+            onChange={(value) => {
+              const bed_size = [...printerProfile.bed_size] as typeof printerProfile.bed_size;
+              bed_size[i] = value; setPrinterProfile({ bed_size });
+            }} />
+        ))}
+        <p className="text-[11px] font-medium text-foreground/80 pt-1">{t("settings.work_offset", "Work offset")}</p>
+        {(["X", "Y", "Z"] as const).map((axis, i) => (
+          <Slider key={`offset-${axis}`} label={`${axis} ${t("settings.offset", "offset")}`} unit="mm"
+            value={printerProfile.work_offset[i]} min={-printerProfile.bed_size[i]} max={printerProfile.bed_size[i]} step={0.1} digits={1}
+            onChange={(value) => {
+              const work_offset = [...printerProfile.work_offset] as typeof printerProfile.work_offset;
+              work_offset[i] = value; setPrinterProfile({ work_offset });
+            }} />
+        ))}
+        <div className="space-y-2 pt-1">
+          <p className="text-[11px] font-medium text-foreground/80">{t("settings.axis_kinematics", "Logical axis → physical drive")}</p>
+          {(["X", "Y", "Z"] as const).map((logical, i) => {
+            const cfg = printerProfile.axes[i];
+            const reversed = (cfg.motion === "bed") !== cfg.invert;
+            return <div key={logical} className="rounded-lg border border-border/50 bg-muted/10 p-2 space-y-2">
+              <div className="flex items-center gap-2">
+                <span className="w-14 text-[11px] font-mono font-semibold">{t("settings.logical", "Logical")} {logical}</span>
+                <span className="text-muted-foreground">→</span>
+                <select value={cfg.controller_axis} onChange={(e) => mapControllerAxis(i, e.target.value as ControllerAxis)}
+                  className="h-7 flex-1 rounded-md border border-border/60 bg-background px-2 text-[11px] font-mono">
+                  {(["x", "y", "z"] as ControllerAxis[]).map((axis) =>
+                    <option key={axis} value={axis}>{t("settings.controller_axis", "Controller axis")} {axis.toUpperCase()}</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {(["toolhead", "bed"] as const).map((motion) =>
+                  <button key={motion} type="button" onClick={() => patchAxis(i, { motion })}
+                    className={cn("h-7 rounded-md border text-[10px] transition-colors", cfg.motion === motion
+                      ? "bg-primary text-primary-foreground border-primary" : "bg-card/40 border-border/60 text-muted-foreground")}>
+                    {motion === "toolhead" ? t("settings.toolhead", "Toolhead / nozzle") : t("settings.bed_motion", "Moving bed")}
+                  </button>)}
+              </div>
+              <Switch label={t("settings.invert_axis", "Additional direction inversion")} checked={cfg.invert}
+                onChange={(invert) => patchAxis(i, { invert })} />
+              <p className="text-[10px] text-muted-foreground font-mono">
+                {logical} → {cfg.controller_axis.toUpperCase()} · {reversed ? t("settings.reversed", "reversed") : t("settings.same_direction", "same direction")}
+              </p>
+            </div>;
+          })}
+        </div>
+        <p className="text-[10px] leading-relaxed text-muted-foreground">
+          {t("settings.bed_axis_hint", "A moving-bed axis is reversed automatically because bed motion is opposite to nozzle-relative toolpath motion. Additional inversion corrects controller or wiring orientation.")}
+        </p>
+        <Switch label={t("settings.home_before_print", "Home before print (G28)")} checked={printerProfile.home_before_print}
+          onChange={(home_before_print) => setPrinterProfile({ home_before_print })} />
+        <Switch label={t("settings.disable_motors", "Disable motors after print (M84)")} checked={printerProfile.disable_motors_after_print}
+          onChange={(disable_motors_after_print) => setPrinterProfile({ disable_motors_after_print })} />
+        <Button variant="outline" size="sm" full icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={resetPrinterProfile}>
+          {t("settings.reset_printer", "Reset printer profile")}
+        </Button>
       </Section>
 
       {/* ── Theme ──────────────────────────────────────────────────────── */}
