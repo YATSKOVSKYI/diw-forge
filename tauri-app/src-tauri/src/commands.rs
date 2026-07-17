@@ -18,8 +18,8 @@ use mesh_gen::{
     build_tube_mesh_with_progress, TubeParams,
 };
 use scaffold_gen::{
-    compute_layout, generate_p_shape_scaffold, generate_scaffold_gcode, snap_to_clean_tile,
-    LayoutSummary, PShapeScaffoldParams,
+    compute_layout, generate_p_shape_scaffold, generate_scaffold_gcode_for_machine,
+    snap_to_clean_tile, LayoutSummary, MachineProfile, PShapeScaffoldParams,
 };
 use serde::Serialize;
 
@@ -45,7 +45,10 @@ pub fn app_version() -> String {
 #[tauri::command]
 pub fn parse_gcode_file(path: String, detect_overlap: Option<bool>) -> Result<ParseResult, String> {
     let text = fs::read_to_string(PathBuf::from(&path)).map_err(|e| format!("read failed: {e}"))?;
-    Ok(gcode_parser::parse_with(&text, detect_overlap.unwrap_or(false)))
+    Ok(gcode_parser::parse_with(
+        &text,
+        detect_overlap.unwrap_or(false),
+    ))
 }
 
 /// Parse G-code from an in-memory string (used when the file was picked via
@@ -103,9 +106,11 @@ pub fn snap_scaffold_pitch(params: PShapeScaffoldParams) -> PShapeScaffoldParams
 #[tauri::command]
 pub fn export_scaffold_gcode(
     params: PShapeScaffoldParams,
+    printer_profile: MachineProfile,
     path: String,
 ) -> Result<GcodeExportResult, String> {
-    let gcode = generate_scaffold_gcode(&params).map_err(|e| e.to_string())?;
+    let gcode = generate_scaffold_gcode_for_machine(&params, &printer_profile)
+        .map_err(|e| e.to_string())?;
 
     let extrude_moves = gcode
         .lines()
@@ -756,12 +761,17 @@ const DEFAULT_E_PER_MM: f32 = 0.0333;
 /// filament / 0.2 mm layer height); they work fine for re-printing scaffolds
 /// and are close enough for visualisation of imported files.
 #[tauri::command]
-pub fn export_gcode(parsed: ParseResult, path: String) -> Result<GcodeExportResult, String> {
+pub fn export_gcode(
+    parsed: ParseResult,
+    printer_profile: MachineProfile,
+    path: String,
+) -> Result<GcodeExportResult, String> {
+    printer_profile.validate_bounds(parsed.bounds_min, parsed.bounds_max)?;
     let file = fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut w = BufWriter::new(file);
 
     let (extrude_moves, travel_moves) =
-        write_gcode_impl(&mut w, &parsed).map_err(|e| e.to_string())?;
+        write_gcode_impl(&mut w, &parsed, &printer_profile).map_err(|e| e.to_string())?;
 
     Ok(GcodeExportResult {
         path,
@@ -771,8 +781,21 @@ pub fn export_gcode(parsed: ParseResult, path: String) -> Result<GcodeExportResu
     })
 }
 
-fn write_gcode_impl(w: &mut impl Write, parsed: &ParseResult) -> std::io::Result<(u32, u32)> {
+fn write_gcode_impl(
+    w: &mut impl Write,
+    parsed: &ParseResult,
+    machine: &MachineProfile,
+) -> std::io::Result<(u32, u32)> {
     writeln!(w, "; G-code exported by DIW Forge")?;
+    writeln!(w, "; Machine profile: {}", machine.name)?;
+    writeln!(
+        w,
+        "; Work envelope: {:.1} x {:.1} x {:.1} mm",
+        machine.bed_size[0], machine.bed_size[1], machine.bed_size[2]
+    )?;
+    for logical in 0..3 {
+        writeln!(w, "; Axis mapping: {}", machine.mapping_summary(logical))?;
+    }
     writeln!(w, "; Layers  : {}", parsed.layer_count)?;
     writeln!(w, "; Segments: {}", parsed.segments.len())?;
     writeln!(w, ";")?;
@@ -780,6 +803,9 @@ fn write_gcode_impl(w: &mut impl Write, parsed: &ParseResult) -> std::io::Result
     writeln!(w, "G21        ; millimetres")?;
     writeln!(w, "M82        ; absolute E")?;
     writeln!(w, "G92 E0     ; reset extruder")?;
+    if machine.home_before_print {
+        writeln!(w, "G28        ; home all configured axes")?;
+    }
     writeln!(w)?;
 
     let mut current_layer: i64 = -1;
@@ -805,7 +831,8 @@ fn write_gcode_impl(w: &mut impl Write, parsed: &ParseResult) -> std::io::Result
         let needs_reposition =
             (sx - last_x).abs() > 1e-4 || (sy - last_y).abs() > 1e-4 || (sz - last_z).abs() > 1e-4;
         if needs_reposition {
-            writeln!(w, "G0 X{sx:.3} Y{sy:.3} Z{sz:.3} F6000")?;
+            let [mx, my, mz] = machine.map_point([sx, sy, sz]);
+            writeln!(w, "G0 X{mx:.3} Y{my:.3} Z{mz:.3} F6000")?;
             travel_moves += 1;
         }
 
@@ -814,13 +841,14 @@ fn write_gcode_impl(w: &mut impl Write, parsed: &ParseResult) -> std::io::Result
         let dy = ey - sy;
         let dz = ez - sz;
         let len = (dx * dx + dy * dy + dz * dz).sqrt();
+        let [mx, my, mz] = machine.map_point([ex, ey, ez]);
 
         if seg.is_extrusion {
             e += len * DEFAULT_E_PER_MM;
-            writeln!(w, "G1 X{ex:.3} Y{ey:.3} Z{ez:.3} E{e:.4} F3000")?;
+            writeln!(w, "G1 X{mx:.3} Y{my:.3} Z{mz:.3} E{e:.4} F3000")?;
             extrude_moves += 1;
         } else {
-            writeln!(w, "G0 X{ex:.3} Y{ey:.3} Z{ez:.3} F6000")?;
+            writeln!(w, "G0 X{mx:.3} Y{my:.3} Z{mz:.3} F6000")?;
             travel_moves += 1;
         }
 
@@ -831,12 +859,12 @@ fn write_gcode_impl(w: &mut impl Write, parsed: &ParseResult) -> std::io::Result
 
     writeln!(w)?;
     writeln!(w, "; ── End of print ──────────────────────────────────")?;
-    writeln!(
-        w,
-        "G0 Z{:.3} F3000  ; lift nozzle",
-        parsed.bounds_max[2] + 10.0
-    )?;
-    writeln!(w, "M84               ; motors off")?;
+    let safe_lift = (parsed.bounds_max[2] + 10.0).min(machine.bed_size[2] - machine.work_offset[2]);
+    let (lift_axis, lift_value) = machine.axis_word(2, safe_lift);
+    writeln!(w, "G0 {lift_axis}{lift_value:.3} F3000  ; lift nozzle")?;
+    if machine.disable_motors_after_print {
+        writeln!(w, "M84               ; motors off")?;
+    }
 
     Ok((extrude_moves, travel_moves))
 }

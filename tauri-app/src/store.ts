@@ -9,11 +9,13 @@ import {
   type SimState, type SubstrateState, type MaterialPreset,
   type Structure, type ProjectFileV1, type FigureResult, type FemPersisted,
   type FemLegendEntry,
+  type PrinterProfile,
   type DimensionConfig, getDefaultDimensionConfigs,
   type AnsysResultsState, type AnsysFieldDataset, DEFAULT_ANSYS_RESULTS,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
+  DEFAULT_PRINTER_PROFILE,
 } from "@/lib/types";
 import type { FaceMesh } from "@/lib/fem";
 
@@ -67,6 +69,11 @@ interface AppState {
   // Precision
   precision: number;
   setPrecision: (v: number) => void;
+
+  // Controller-ready DIW printer kinematics, shared by every G-code exporter.
+  printerProfile: PrinterProfile;
+  setPrinterProfile: (p: Partial<PrinterProfile>) => void;
+  resetPrinterProfile: () => void;
 
   // File
   fileName: string | null;
@@ -274,6 +281,23 @@ const initialShowGrid = localStorage.getItem("gcode-studio:show-grid") !== "fals
 const initialShowTravel = localStorage.getItem("gcode-studio:show-travel") === "true";
 const initialBrepPreview = localStorage.getItem("gcode-studio:brep-preview") === "true";
 
+let initialPrinterProfile: PrinterProfile = structuredClone(DEFAULT_PRINTER_PROFILE);
+const savedPrinterProfile = localStorage.getItem("diw-forge:printer-profile");
+if (savedPrinterProfile) {
+  try {
+    const value = JSON.parse(savedPrinterProfile) as Partial<PrinterProfile>;
+    initialPrinterProfile = {
+      ...structuredClone(DEFAULT_PRINTER_PROFILE),
+      ...value,
+      bed_size: value.bed_size ?? [...DEFAULT_PRINTER_PROFILE.bed_size],
+      work_offset: value.work_offset ?? [...DEFAULT_PRINTER_PROFILE.work_offset],
+      axes: value.axes ?? structuredClone(DEFAULT_PRINTER_PROFILE.axes),
+    } as PrinterProfile;
+  } catch (e) {
+    console.error("Failed to parse saved printer profile:", e);
+  }
+}
+
 const _initialStructure = makeStructure("Structure 1");
 
 export const useApp = create<AppState>((set, get) => ({
@@ -295,6 +319,18 @@ export const useApp = create<AppState>((set, get) => ({
   setPrecision: (precision) => {
     localStorage.setItem("gcode-studio:precision", String(precision));
     set({ precision });
+  },
+
+  printerProfile: initialPrinterProfile,
+  setPrinterProfile: (patch) => set((s) => {
+    const printerProfile = { ...s.printerProfile, ...patch };
+    localStorage.setItem("diw-forge:printer-profile", JSON.stringify(printerProfile));
+    return { printerProfile, projectDirty: true };
+  }),
+  resetPrinterProfile: () => {
+    const printerProfile = structuredClone(DEFAULT_PRINTER_PROFILE);
+    localStorage.setItem("diw-forge:printer-profile", JSON.stringify(printerProfile));
+    set({ printerProfile, projectDirty: true });
   },
 
   fileName: null,
@@ -732,6 +768,7 @@ export const useApp = create<AppState>((set, get) => ({
       femTargetElementSize: settings?.femTargetElementSize ?? s.femTargetElementSize,
       femSigma: settings?.femSigma ?? s.femSigma,
       femMeshType: settings?.femMeshType ?? s.femMeshType,
+      printerProfile: settings?.printerProfile ?? s.printerProfile,
       projectDirty: false,
     };
   }),
@@ -772,6 +809,7 @@ export const useApp = create<AppState>((set, get) => ({
         femTargetElementSize: s.femTargetElementSize,
         femSigma: s.femSigma,
         femMeshType: s.femMeshType,
+        printerProfile: s.printerProfile,
       },
     };
   },
