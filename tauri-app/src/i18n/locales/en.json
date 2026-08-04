@@ -914,6 +914,7 @@
   "project.click_to_view": "Click to view this structure",
   "project.copy_structure": "Copy this structure",
   "project.symbols_note": "Symbols follow the source figure — L, W, H overall extents; d filament diameter; hₚ in-plane spacing; hₗ layer height. Volume, surface area and mass are derived from the printed centre-line path.",
+  "project.measured_note": "Imported G-code has no generator parameters, so its row values are measured from the loaded toolpath: L, W, H are the centre-line bounds widened by d, hₚ and hₗ are the median measured line and layer spacings, and d is the tube diameter the model is rendered with (set it on the G-code tab). Pattern and Rₚ cannot be recovered and show —.",
   "project.copied": "Copied",
   "project.no_structures": "No structures yet — add one in the bar above.",
   "fem.trimming_diagnostics": "Trimming Diagnostics",

@@ -5,6 +5,7 @@ import { useApp } from "@/store";
 import {
   PROJECT_ROWS, tableToTSV, tableToMarkdown, structureToTSV,
 } from "@/lib/projectTable";
+import { hasImported } from "@/lib/structureMetrics";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 
@@ -185,6 +186,11 @@ export function ProjectView() {
         <p className="text-[11px] text-muted-foreground/70 mt-3">
           {t("project.symbols_note")}
         </p>
+        {hasImported(structures) && (
+          <p className="text-[11px] text-muted-foreground/70 mt-1.5">
+            {t("project.measured_note")}
+          </p>
+        )}
       </div>
     </div>
   );

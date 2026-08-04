@@ -914,6 +914,7 @@
   "project.click_to_view": "点击查看此结构",
   "project.copy_structure": "复制此结构",
   "project.symbols_note": "符号遵循源图 — L、W、H 总体尺寸；d 丝材直径；hₚ 面内间距；hₗ 层高。体积、表面积和质量由打印中心线路径推导。",
+  "project.measured_note": "导入的 G 代码没有生成器参数，因此其数值由载入的走刀路径测量得出：L、W、H 为中心线包围盒并加上 d；hₚ 与 hₗ 为测得的线间距与层高中位数；d 为模型渲染所用的管径（在 G 代码选项卡中设置）。图案与 Rₚ 无法还原，显示为 —。",
   "project.copied": "已复制",
   "project.no_structures": "暂无结构 — 请在上方栏中添加。",
   "fem.trimming_diagnostics": "修剪诊断",
