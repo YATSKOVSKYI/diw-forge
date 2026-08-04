@@ -296,6 +296,11 @@ export interface Structure {
   id:           string;
   name:         string;
   fileName:     string | null;
+  /** Where the geometry came from: generated from `scaffold`, or an imported
+   *  G-code file (in which case `scaffold` describes nothing and every reported
+   *  parameter must be measured from `parsed`).  Optional — projects saved
+   *  before this field existed fall back to a file-name heuristic. */
+  source?:      "generated" | "imported";
   scaffold:     PShapeScaffoldParams;
   material:     MaterialState;
   tubeDiameter: number;

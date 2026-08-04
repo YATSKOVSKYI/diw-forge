@@ -4,7 +4,7 @@ import { Table2, FileText, Check, ArrowRight } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { useApp } from "@/store";
 import { tableToTSV, tableToMarkdown } from "@/lib/projectTable";
-import { scaffoldMetrics } from "@/lib/scaffoldMetrics";
+import { structureMetrics } from "@/lib/structureMetrics";
 import { cn } from "@/lib/utils";
 
 async function copyText(text: string): Promise<boolean> {
@@ -28,7 +28,7 @@ export function ProjectTab() {
 
   // Project-wide totals (sum of per-structure volumes).
   const totalVolume = structures.reduce(
-    (sum, s) => sum + scaffoldMetrics(s.scaffold).volumeCm3, 0,
+    (sum, s) => sum + structureMetrics(s).volumeCm3, 0,
   );
 
   return (
@@ -91,7 +91,7 @@ export function ProjectTab() {
               </span>
               <span className="flex-1 truncate font-medium">{s.name}</span>
               <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-                {scaffoldMetrics(s.scaffold).volumeCm3.toFixed(2)} {t("common.cm3")}
+                {structureMetrics(s).volumeCm3.toFixed(2)} {t("common.cm3")}
               </span>
             </div>
           ))}

@@ -48,6 +48,7 @@ function makeStructure(
     id: genId(),
     name,
     fileName: null,
+    source: "generated",
     scaffold,
     material: cloneMaterial(material),
     tubeDiameter,
@@ -339,26 +340,37 @@ export const useApp = create<AppState>((set, get) => ({
   // Setting a new file also resets the visible layer range to the full extent,
   // and caches the geometry into the active structure so switching back to it
   // is instant (no re-generation needed).
-  setLoaded: (fileName, parsed, path = null) => set((s) => ({
-    fileName, parsed,
-    gcodePath: path,
-    // A freshly loaded file starts with overlap highlighting off (coherent wall).
-    highlightOverlaps: false,
-    projectDirty: true,
-    layerMin: 0,
-    layerMax: Math.max(0, parsed.layer_count - 1),
-    transform: DEFAULT_TRANSFORM,
-    // Auto-enable imported-part handling for genuinely imported G-code (anything
-    // not tagged as a generated "Scaffold…"), unless the user already overrode it.
-    importedMode: s.importedTouched
-      ? s.importedMode
-      : (!!fileName && !fileName.startsWith("Scaffold")),
-    structures: s.structures.map((st) =>
-      st.id === s.activeId
-        ? { ...st, fileName, parsed, tubeDiameter: s.scaffold.filament_diameter, transform: DEFAULT_TRANSFORM, thumbnail: null }
-        : st,
-    ),
-  })),
+  setLoaded: (fileName, parsed, path = null) => set((s) => {
+    // Geometry loaded from a file is "imported": its scaffold parameters
+    // describe nothing, so the Project table measures it from `parsed` instead.
+    const source: Structure["source"] =
+      path || (!!fileName && !fileName.startsWith("Scaffold")) ? "imported" : "generated";
+    return {
+      fileName, parsed,
+      gcodePath: path,
+      // A freshly loaded file starts with overlap highlighting off (coherent wall).
+      highlightOverlaps: false,
+      projectDirty: true,
+      layerMin: 0,
+      layerMax: Math.max(0, parsed.layer_count - 1),
+      transform: DEFAULT_TRANSFORM,
+      // Auto-enable imported-part handling for genuinely imported G-code (anything
+      // not tagged as a generated "Scaffold…"), unless the user already overrode it.
+      importedMode: s.importedTouched ? s.importedMode : source === "imported",
+      structures: s.structures.map((st) =>
+        st.id === s.activeId
+          ? {
+              ...st, fileName, source, parsed,
+              // A generated scaffold prints at its own filament diameter; an
+              // imported file carries none, so it keeps the diameter the
+              // viewport currently draws (and the Project table reports) with.
+              tubeDiameter: source === "imported" ? s.tube.diameter : s.scaffold.filament_diameter,
+              transform: DEFAULT_TRANSFORM, thumbnail: null,
+            }
+          : st,
+      ),
+    };
+  }),
   setParsed: (parsed) => set((s) => ({
     parsed,
     projectDirty: true,
@@ -371,7 +383,9 @@ export const useApp = create<AppState>((set, get) => ({
   clearLoaded: () => set((s) => ({
     fileName: null, parsed: null, layerMin: 0, layerMax: 0, projectDirty: true,
     structures: s.structures.map((st) =>
-      st.id === s.activeId ? { ...st, fileName: null, parsed: null } : st,
+      st.id === s.activeId
+        ? { ...st, fileName: null, source: "generated" as const, parsed: null }
+        : st,
     ),
   })),
 
