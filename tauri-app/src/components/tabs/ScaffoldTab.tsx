@@ -97,6 +97,10 @@ export function ScaffoldTab() {
   // limits mapped through that relation so every reachable H — and only those —
   // can be dialled in.  With a single layer hℓ has nothing to span, so H is
   // pinned to the filament diameter and the field is inert.
+  // Projects saved before the phase control existed carry no field — those
+  // scaffolds were generated with the travel-optimised behaviour, i.e. "auto".
+  const uTurnPhase    = params.u_turn_phase ?? "auto";
+
   const singleLayer   = params.layer_count <= 1;
   const totalHeight   = (params.layer_count - 1) * params.layer_spacing + params.filament_diameter;
   const minTotalHeight = singleLayer ? params.filament_diameter
@@ -782,6 +786,33 @@ export function ScaffoldTab() {
             checked={params.alternate_path_direction}
             onChange={(v) => commitScaffold({ alternate_path_direction: v })}
           />
+
+          {/* Where the П-shaped turns land.  Within a layer they must alternate
+              between the two leg ends; the free choice is which end starts —
+              flipping it mirrors that layer's turns to the opposite side. */}
+          <div className="space-y-1.5 pt-0.5">
+            <p className="text-[11px] text-foreground/80">{t("scaffold.uturn_phase")}</p>
+            <div className="grid grid-cols-3 gap-1">
+              {(["auto", "aligned", "mirrored"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => commitScaffold({ u_turn_phase: mode })}
+                  className={cn(
+                    "py-1 text-[10px] font-medium rounded-md transition-colors border",
+                    uTurnPhase === mode
+                      ? "bg-secondary text-secondary-foreground border-border/80"
+                      : "bg-transparent border-border/30 text-muted-foreground hover:bg-secondary/40 hover:text-foreground",
+                  )}
+                >
+                  {t(`scaffold.uturn_phase_${mode}`)}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t(`scaffold.uturn_phase_${uTurnPhase}_hint`)}
+            </p>
+          </div>
           <Switch
             label={t("scaffold.extend_end_caps")}
             checked={params.extend_leg_ends}
