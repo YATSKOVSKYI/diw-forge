@@ -9,6 +9,7 @@ import { SimBar } from "@/components/SimBar";
 import { ViewCube } from "@/components/ViewCube";
 import { FemLegend } from "@/components/FemLegend";
 import { AnsysLegend } from "@/components/AnsysLegend";
+import { NumberField } from "@/components/ui/NumberField";
 import { useTranslation } from "react-i18next";
 // draggingMaterial is managed by MaterialCard pointer events — no import needed here
 import {
@@ -860,21 +861,14 @@ export function Viewport() {
                         >
                           −
                         </button>
-                        <input
-                          type="number"
+                        <NumberField
                           value={val}
                           min={-180}
                           max={180}
-                          onChange={(e) => {
-                            const parsedVal = parseInt(e.target.value, 10);
-                            if (!isNaN(parsedVal)) {
-                              let clamped = parsedVal;
-                              if (clamped > 180) clamped = 180;
-                              if (clamped < -180) clamped = -180;
-                              setTr({ [axis]: clamped });
-                            }
-                          }}
-                          className="w-8 text-[11px] font-semibold text-center bg-transparent border-0 focus:ring-0 p-0 h-full text-foreground [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          step={5}
+                          digits={0}
+                          onChange={(v) => setTr({ [axis]: v })}
+                          className="w-10 text-[11px] font-semibold text-center border-0 focus:ring-0 p-0 h-full text-foreground"
                         />
                         <span className="text-[10px] text-muted-foreground select-none pr-1">°</span>
                         <button

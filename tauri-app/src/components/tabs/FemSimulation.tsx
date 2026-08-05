@@ -5,6 +5,7 @@ import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
 import { Button } from "@/components/ui/Button";
+import { NumberField } from "@/components/ui/NumberField";
 import { useApp } from "@/store";
 import { sectionVisibilityMask, type FemLegendEntry } from "@/lib/types";
 import { sceneRef } from "@/lib/sceneRef";
@@ -60,30 +61,23 @@ function NumField({
   unit,
   value,
   onChange,
-  step = "any",
+  step = 1,
 }: {
   label: string;
   unit?: string;
   value: number;
   onChange: (v: number) => void;
-  step?: string | number;
+  step?: number;
 }) {
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
   return (
     <label className="flex items-center justify-between gap-2">
       <span className="text-[11px] text-muted-foreground">{label}</span>
       <span className="flex items-center gap-1">
-        <input
-          type="number"
+        <NumberField
+          value={value}
           step={step}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            const v = parseFloat(e.target.value);
-            if (Number.isFinite(v)) onChange(v);
-          }}
-          className="w-24 h-7 px-2 text-right text-[12px] font-mono rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
+          onChange={onChange}
+          className="w-24 h-7 px-2 text-right text-[12px] rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
         />
         {unit && <span className="text-[10px] text-muted-foreground/70 w-8">{unit}</span>}
       </span>

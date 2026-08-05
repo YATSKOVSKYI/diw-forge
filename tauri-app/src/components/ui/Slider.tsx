@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import * as RSlider from "@radix-ui/react-slider";
 import { ChevronUp, ChevronDown, Lock, Unlock } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { NumberField } from "./NumberField";
 
 interface Props {
   label?:   React.ReactNode;
@@ -68,6 +69,9 @@ export function Slider({
   const [active, setActive] = useState(step);
   const [dir,    setDir   ] = useState<1 | -1>(1);
   const [key,    setKey   ] = useState(0);
+  // The readout doubles as a text field — while it has focus the digit-roll
+  // animation steps aside so the caret and selection stay visible.
+  const [editing, setEditing] = useState(false);
   // ref so the scroll handler can always see the latest value / active step
   const stateRef = useRef({ value, active, disabled });
   stateRef.current = { value, active, disabled };
@@ -94,11 +98,20 @@ export function Slider({
     if (next !== v) fire(next, -1);
   }, [fire, min, max]);
 
-  /** Mouse-wheel on the value display — increments/decrements by active step. */
+  /** Mouse-wheel on the value display — increments/decrements by active step.
+   *  Ignored while the readout is being typed into, so a scroll doesn't wipe
+   *  the number under the caret. */
   const onWheel = useCallback((e: React.WheelEvent) => {
+    if (editing) return;
     e.preventDefault();
     if (e.deltaY < 0) inc(); else dec();
-  }, [inc, dec]);
+  }, [inc, dec, editing]);
+
+  /** Typed / pasted value — clamped to the rail, but not snapped to `step`:
+   *  entering 0.35 on a 0.1-step slider is a legitimate CAD input. */
+  const onType = useCallback((v: number) => {
+    onChange(Math.max(min, Math.min(max, v)));
+  }, [onChange, min, max]);
 
   return (
     <div className={cn("space-y-1", className)}>
@@ -150,32 +163,53 @@ export function Slider({
               <ChevronDown className="w-3 h-3" />
             </motion.button>
 
-            {/* Animated digit roll */}
+            {/* Animated digit roll — doubles as an editable field: click it and
+                type or paste a value, Enter/blur commits, Escape reverts. */}
             <div
-              className="relative overflow-hidden h-4 w-[5rem] flex items-center justify-center cursor-ns-resize"
+              className="relative overflow-hidden h-4 w-[5rem] flex items-center justify-center"
               onWheel={onWheel}
             >
-              <AnimatePresence mode="popLayout" initial={false}>
-                <motion.span
-                  key={key}
-                  initial={{
-                    y: dir > 0 ? 11 : -11,
-                    opacity: 0,
-                    filter: "blur(1.5px)",
-                  }}
-                  animate={{ y: 0, opacity: 1, filter: "blur(0px)" }}
-                  exit={{
-                    y: dir > 0 ? -11 : 11,
-                    opacity: 0,
-                    filter: "blur(1.5px)",
-                  }}
-                  transition={SPRING_ROLL}
-                  className="absolute text-[11px] font-mono tabular-nums text-foreground/85
-                             whitespace-nowrap select-none pointer-events-none"
-                >
-                  {value.toFixed(digits)}{unit ? ` ${unit}` : ""}
-                </motion.span>
-              </AnimatePresence>
+              {!editing && (
+                <AnimatePresence mode="popLayout" initial={false}>
+                  <motion.span
+                    key={key}
+                    initial={{
+                      y: dir > 0 ? 11 : -11,
+                      opacity: 0,
+                      filter: "blur(1.5px)",
+                    }}
+                    animate={{ y: 0, opacity: 1, filter: "blur(0px)" }}
+                    exit={{
+                      y: dir > 0 ? -11 : 11,
+                      opacity: 0,
+                      filter: "blur(1.5px)",
+                    }}
+                    transition={SPRING_ROLL}
+                    className="absolute text-[11px] font-mono tabular-nums text-foreground/85
+                               whitespace-nowrap select-none pointer-events-none"
+                  >
+                    {value.toFixed(digits)}{unit ? ` ${unit}` : ""}
+                  </motion.span>
+                </AnimatePresence>
+              )}
+
+              <NumberField
+                value={value}
+                onChange={onType}
+                min={min}
+                max={max}
+                step={active}
+                digits={digits}
+                disabled={disabled}
+                onEditingChange={setEditing}
+                title={`${min} … ${max}${unit ? ` ${unit}` : ""}`}
+                className={cn(
+                  "absolute inset-0 w-full h-full text-center text-[11px] rounded",
+                  editing
+                    ? "text-foreground bg-background/70 ring-1 ring-primary/40 cursor-text"
+                    : "text-transparent caret-transparent cursor-ns-resize",
+                )}
+              />
             </div>
 
             {/* ▲ increment */}
