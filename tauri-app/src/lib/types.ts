@@ -136,7 +136,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   alternate_layer_rotation: true,
   alternate_path_direction: false,
   u_turn_phase:     "auto",
-  edge_fit:         "centred",
+  edge_fit:         "flush",
   fit_to_structure: true,
   extend_leg_ends:  false,
   clean_layer_start: false,

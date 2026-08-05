@@ -39,7 +39,10 @@ pub enum EdgeFit {
 
 impl Default for EdgeFit {
     fn default() -> Self {
-        Self::Centred
+        // The dimensions are entered explicitly, so filling them exactly is the
+        // expected result; a structure that stops short of its own bounding box
+        // on every second layer reads as a defect, not as a setting.
+        Self::Flush
     }
 }
 
@@ -283,7 +286,7 @@ impl Default for PShapeScaffoldParams {
             alternate_layer_rotation: true,
             alternate_path_direction: false,
             u_turn_phase:     UTurnPhase::Auto,
-            edge_fit:         EdgeFit::Centred,
+            edge_fit:         EdgeFit::Flush,
             fit_to_structure: true,
             extend_leg_ends:  false,
             clean_layer_start: false,
