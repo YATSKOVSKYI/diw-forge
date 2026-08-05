@@ -27,25 +27,33 @@ export function parseNumeric(text: string): number | null {
   return Number.isFinite(v) ? v : null;
 }
 
-/** Round to `digits` decimals (when given) and clamp into [min, max]. */
+/** Clamp into [min, max].  `quantize` is the number of decimals the *stored*
+ *  value may keep — pass it only where the value must be whole (or coarser
+ *  than what the user may type).  Display precision lives in `digits` and must
+ *  never round here: a 1-decimal readout still has to keep a typed 14.25. */
 export function clampRound(
   v: number,
   min?: number,
   max?: number,
-  digits?: number,
+  quantize?: number,
 ): number {
-  let r = v;
-  if (digits !== undefined) r = parseFloat(r.toFixed(digits));
+  // 10 decimals: strips float drift (0.1 + 0.2) without touching real input.
+  let r = parseFloat(v.toFixed(quantize ?? 10));
   if (min !== undefined && r < min) r = min;
   if (max !== undefined && r > max) r = max;
   return r;
 }
 
-/** Text shown when the field is idle. `digits` undefined → full precision,
- *  which keeps scientific notation (1e-7) readable. */
+/** Text shown when the field is idle.  Pads to `digits` so a column of
+ *  readouts stays aligned — but when the value carries more precision than
+ *  that (a typed 14.25 in a 1-decimal field), the extra digits win over the
+ *  padding: showing 14.3 for a stored 14.25 would be a lie. */
 export function formatNumeric(v: number, digits?: number): string {
   if (!Number.isFinite(v)) return "";
-  return digits === undefined ? String(v) : v.toFixed(digits);
+  if (digits === undefined) return String(v);
+  const padded = v.toFixed(digits);
+  if (parseFloat(padded) === v) return padded;
+  return String(parseFloat(v.toFixed(10)));
 }
 
 // ── Component ──────────────────────────────────────────────────────────────────
@@ -57,8 +65,11 @@ export interface NumberFieldProps {
   max?: number;
   /** Arrow-key increment. Defaults to 1. */
   step?: number;
-  /** Display precision; also the rounding applied on commit. */
+  /** Display precision — padding only, never rounds what gets stored. */
   digits?: number;
+  /** Decimals the stored value is allowed to keep.  Only for fields that must
+   *  be coarser than free input (0 = whole numbers). Unset = keep what's typed. */
+  quantize?: number;
   disabled?: boolean;
   className?: string;
   placeholder?: string;
@@ -79,7 +90,7 @@ export interface NumberFieldProps {
 export const NumberField = forwardRef<HTMLInputElement, NumberFieldProps>(
   function NumberField(
     {
-      value, onChange, min, max, step = 1, digits, disabled,
+      value, onChange, min, max, step = 1, digits, quantize, disabled,
       className, placeholder, live = false, selectOnFocus = true,
       onEditingChange, title, id, "aria-label": ariaLabel,
     },
@@ -103,7 +114,7 @@ export const NumberField = forwardRef<HTMLInputElement, NumberFieldProps>(
       const parsed = text === null ? null : parseNumeric(text);
       // Unparseable or empty → drop the draft and fall back to the live value.
       if (parsed !== null) {
-        const next = clampRound(parsed, min, max, digits);
+        const next = clampRound(parsed, min, max, quantize);
         if (next !== value) onChange(next);
       }
       putDraft(null);
@@ -113,7 +124,7 @@ export const NumberField = forwardRef<HTMLInputElement, NumberFieldProps>(
       const base = draftRef.current !== null
         ? parseNumeric(draftRef.current) ?? value
         : value;
-      const next = clampRound(base + dir * step, min, max, digits);
+      const next = clampRound(base + dir * step, min, max, quantize);
       putDraft(null);
       if (next !== value) onChange(next);
     };
@@ -136,7 +147,7 @@ export const NumberField = forwardRef<HTMLInputElement, NumberFieldProps>(
           putDraft(t);
           if (live) {
             const p = parseNumeric(t);
-            if (p !== null) onChange(clampRound(p, min, max, digits));
+            if (p !== null) onChange(clampRound(p, min, max, quantize));
           }
         }}
         onFocus={(e) => {

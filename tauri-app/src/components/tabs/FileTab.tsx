@@ -234,6 +234,7 @@ export function FileTab() {
                   max={120}
                   step={1}
                   digits={0}
+                  quantize={0}
                   value={autosaveMinutes}
                   onChange={setAutosaveMinutes}
                   className="w-14 h-7 px-2 text-right text-[12px] rounded-md border border-border/50 bg-card/50 focus:outline-none focus:ring-1 focus:ring-primary/40"
