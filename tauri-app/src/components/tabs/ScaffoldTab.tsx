@@ -19,6 +19,9 @@ type SolveVar = "spacing" | "diameter" | "layers" | "length" | "width";
 
 const SOLVE_KEYS = ["spacing", "diameter", "layers", "length", "width"] as const;
 const PATH_RADIUS_STEP = 0.01;
+/** Layer-height limits — shared by the hℓ slider and the H field that solves it. */
+const LAYER_HEIGHT_MIN = 0.01;
+const LAYER_HEIGHT_MAX = 5;
 
 function clamp(v: number, lo: number, hi: number) {
   return Math.max(lo, Math.min(hi, v));
@@ -87,6 +90,19 @@ export function ScaffoldTab() {
   const isRadiusInvalid = params.line_path_radius > 0
     && (params.line_path_radius < minLinePathRadius - 1e-6
       || params.line_path_radius > maxLinePathRadius + 1e-6);
+
+  // ── Overall height ──────────────────────────────────────────────────────────
+  // H is not stored: the generator's solid spans H = (N−1)·hℓ + d.  Entering H
+  // therefore back-solves the layer height, and its slider bounds are hℓ's own
+  // limits mapped through that relation so every reachable H — and only those —
+  // can be dialled in.  With a single layer hℓ has nothing to span, so H is
+  // pinned to the filament diameter and the field is inert.
+  const singleLayer   = params.layer_count <= 1;
+  const totalHeight   = (params.layer_count - 1) * params.layer_spacing + params.filament_diameter;
+  const minTotalHeight = singleLayer ? params.filament_diameter
+    : params.filament_diameter + (params.layer_count - 1) * LAYER_HEIGHT_MIN;
+  const maxTotalHeight = singleLayer ? params.filament_diameter + 1
+    : params.filament_diameter + (params.layer_count - 1) * LAYER_HEIGHT_MAX;
 
   const [filterMode, setFilterMode] = useState<"all" | "infill">("all");
   const [densityType, setDensityType] = useState<"clay" | "pla" | "water" | "custom">("clay");
@@ -734,9 +750,26 @@ export function ScaffoldTab() {
         <Slider
           label={<SciLabel sym={SYM.hl} desc={t("scaffold.layer_height")} />} unit={t("common.mm")}
           value={params.layer_spacing}
-          min={0.01} max={5} step={0.01} digits={Math.max(2, precision)}
+          min={LAYER_HEIGHT_MIN} max={LAYER_HEIGHT_MAX} step={0.01} digits={Math.max(2, precision)}
           onChange={(v) => commitScaffold({ layer_spacing: v })}
         />
+        <Slider
+          label={<SciLabel sym={SYM.H} desc={t("scaffold.total_height")} />} unit={t("common.mm")}
+          value={totalHeight}
+          min={minTotalHeight} max={maxTotalHeight} step={0.01} digits={Math.max(2, precision)}
+          disabled={singleLayer}
+          onChange={(v) => commitScaffold({
+            layer_spacing: clamp(
+              (v - params.filament_diameter) / (params.layer_count - 1),
+              LAYER_HEIGHT_MIN, LAYER_HEIGHT_MAX,
+            ),
+          })}
+        />
+        <p className="text-[11px] text-muted-foreground">
+          {singleLayer
+            ? t("scaffold.total_height_single")
+            : t("scaffold.total_height_hint")}
+        </p>
 
         <div className="pt-1 space-y-2">
           <Switch
