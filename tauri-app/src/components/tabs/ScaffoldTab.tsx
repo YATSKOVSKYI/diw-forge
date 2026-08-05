@@ -100,7 +100,9 @@ export function ScaffoldTab() {
   // Projects saved before the phase control existed carry no field — those
   // scaffolds were generated with the travel-optimised behaviour, i.e. "auto".
   const uTurnPhase    = params.u_turn_phase ?? "auto";
-  const edgeFit       = params.edge_fit ?? "centred";
+  // Must match the Rust serde default: a project saved before this setting
+  // existed regenerates flush, the same as the backend will build it.
+  const edgeFit       = params.edge_fit ?? "flush";
 
   // How far the two orientations end up offset from each other at the side
   // walls — half the tiling leftover, mirrored on both edges.  This is exactly

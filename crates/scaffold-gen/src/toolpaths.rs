@@ -1360,6 +1360,35 @@ mod tests {
         }
     }
 
+    /// The shipped default must fill the entered bounding box: a scaffold that
+    /// stops short of its own dimensions on every second layer is the bug this
+    /// setting exists to prevent.
+    #[test]
+    fn default_edge_fit_fills_the_entered_dimensions() {
+        assert_eq!(EdgeFit::default(), EdgeFit::Flush);
+        assert_eq!(PShapeScaffoldParams::default().edge_fit, EdgeFit::Flush);
+
+        // Straight off the defaults, only the dimensions/pitch changed.
+        let mut params = PShapeScaffoldParams::default();
+        params.structure_length  = 14.25;
+        params.structure_width   = 14.03;
+        params.filament_diameter = 0.55;
+        params.filament_spacing  = 1.03692;
+        params.layer_count       = 12;
+
+        let half_d = params.filament_diameter * 0.5;
+        for tp in build_p_shape_toolpaths(&params) {
+            let (x_lo, x_hi) = layer_edges(&tp, 0, half_d);
+            let (y_lo, y_hi) = layer_edges(&tp, 1, half_d);
+            assert!(x_lo.abs() < 1e-3 && (x_hi - params.structure_length).abs() < 1e-3,
+                "layer {} spans x [{x_lo} .. {x_hi}], expected [0 .. {}]",
+                tp.layer_index, params.structure_length);
+            assert!(y_lo.abs() < 1e-3 && (y_hi - params.structure_width).abs() < 1e-3,
+                "layer {} spans y [{y_lo} .. {y_hi}], expected [0 .. {}]",
+                tp.layer_index, params.structure_width);
+        }
+    }
+
     /// Non-square structure + one shared pitch = one axis tiles, the other
     /// keeps a margin.  That margin is what makes the side walls ribbed.
     fn ribbed_params() -> PShapeScaffoldParams {
