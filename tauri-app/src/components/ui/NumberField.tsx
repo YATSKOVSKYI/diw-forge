@@ -44,16 +44,26 @@ export function clampRound(
   return r;
 }
 
-/** Text shown when the field is idle.  Pads to `digits` so a column of
- *  readouts stays aligned — but when the value carries more precision than
- *  that (a typed 14.25 in a 1-decimal field), the extra digits win over the
- *  padding: showing 14.3 for a stored 14.25 would be a lie. */
+/** The value exactly as stored, minus float noise — what editing starts from,
+ *  so focusing a field can never truncate what it holds. */
+export function formatExact(v: number): string {
+  return Number.isFinite(v) ? String(parseFloat(v.toFixed(10))) : "";
+}
+
+/** Text shown when a field is idle.  Pads to `digits` so a column of readouts
+ *  stays aligned — but when the value carries more precision than that (a
+ *  typed 14.25 in a 1-decimal field), the extra digits win over the padding:
+ *  showing 14.3 for a stored 14.25 would be a lie.  Capped at two extra
+ *  decimals so a measured 19.9999999 still reads as 20.0, not as noise. */
 export function formatNumeric(v: number, digits?: number): string {
   if (!Number.isFinite(v)) return "";
-  if (digits === undefined) return String(v);
+  if (digits === undefined) return formatExact(v);
   const padded = v.toFixed(digits);
-  if (parseFloat(padded) === v) return padded;
-  return String(parseFloat(v.toFixed(10)));
+  // Below half a unit of the last extra decimal the difference is invisible.
+  if (Math.abs(parseFloat(padded) - v) < 0.5 * Math.pow(10, -(digits + 2))) {
+    return padded;
+  }
+  return String(parseFloat(v.toFixed(digits + 2)));
 }
 
 // ── Component ──────────────────────────────────────────────────────────────────
@@ -151,7 +161,9 @@ export const NumberField = forwardRef<HTMLInputElement, NumberFieldProps>(
           }
         }}
         onFocus={(e) => {
-          putDraft(formatNumeric(value, digits));
+          // Seed from the exact value, not the padded readout — otherwise
+          // clicking in and straight back out would round what's stored.
+          putDraft(formatExact(value));
           onEditingChange?.(true);
           if (selectOnFocus) {
             // Deferred: a click that focuses the field would otherwise place
