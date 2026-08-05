@@ -18,7 +18,7 @@
 use gcode_parser::{ParseResult, Segment, SectionType};
 use serde::{Deserialize, Serialize};
 
-use crate::params::{PShapeScaffoldParams, ScaffoldError, ScaffoldPattern, TrimSide, UTurnPhase};
+use crate::params::{EdgeFit, PShapeScaffoldParams, ScaffoldError, ScaffoldPattern, TrimSide, UTurnPhase};
 
 /// A single generated centre-line: ordered 3-D points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +43,10 @@ pub struct OrientationLayout {
     pub used_extent:    f32,
     /// Perpendicular extent of the structure available for tiling.
     pub usable_extent:  f32,
+    /// Centre-to-centre leg pitch actually built for this orientation.  Equals
+    /// `filament_spacing` unless [`EdgeFit::Flush`] stretched it to close the
+    /// tiling remainder.
+    pub effective_pitch: f32,
     /// True when `used_extent ≈ usable_extent` (filament edges flush with the
     /// structure boundary).
     pub clean_tile:     bool,
@@ -133,11 +137,17 @@ fn orientation_layout(
 
     // Used extent = filament edge-to-edge span of the snake along `perp`.
     // First centre at d/2, last at d/2 + (count-1)·pitch, plus d/2 on either side.
+    // Under EdgeFit::Flush the pitch is stretched to close the remainder, so
+    // report the pitch actually built rather than the one entered.
+    let eff_pitch = match p.pattern {
+        ScaffoldPattern::Orthogonal => leg_layout(p, 0.0, perp).pitch,
+        ScaffoldPattern::Diamond    => p.filament_spacing,
+    };
     let used = if count == 0 {
         0.0
     } else {
         match p.pattern {
-            ScaffoldPattern::Orthogonal => (count as f32 - 1.0) * p.filament_spacing + p.filament_diameter,
+            ScaffoldPattern::Orthogonal => (count as f32 - 1.0) * eff_pitch + p.filament_diameter,
             ScaffoldPattern::Diamond => perp,
         }
     };
@@ -147,6 +157,7 @@ fn orientation_layout(
         u_count: count,                // here: total filament-leg count
         used_extent:   used,
         usable_extent: perp,
+        effective_pitch: eff_pitch,
         clean_tile:    count > 0 && (perp - used).abs() < 0.05,
     }
 }
@@ -863,12 +874,9 @@ fn build_layer_serpentine(
         // both ends instead of leaving the far-side end isolated (which happens
         // when n is odd with flush-left placement: far end lands at y_max with
         // no opposing filament).
-        let usable_x = max_x - inset;
-        let n = legs_that_fit(usable_x, p.filament_diameter, pitch);
-        let span_x = (n.saturating_sub(1)) as f32 * pitch;
-        let remainder_x = (usable_x - p.filament_diameter - span_x).max(0.0);
-        let x_start = inset + half_d + remainder_x * 0.5;
-        build_serpentine_generic(n, |i| x_start + i as f32 * pitch, y_min, y_max, z, reverse, false, p.pattern)
+        let lay = leg_layout(p, inset, max_x - inset);
+        build_serpentine_generic(lay.count, |i| lay.first + i as f32 * lay.pitch,
+                                 y_min, y_max, z, reverse, false, p.pattern)
     } else {
         // Legs along X, snake along Y.
         let leg_x0 = inset + half_d;
@@ -883,12 +891,9 @@ fn build_layer_serpentine(
         let x_max = leg_x0 + leg_len;
 
         // Same symmetric centering along Y for rotated layers.
-        let usable_y = max_y - inset;
-        let n = legs_that_fit(usable_y, p.filament_diameter, pitch);
-        let span_y = (n.saturating_sub(1)) as f32 * pitch;
-        let remainder_y = (usable_y - p.filament_diameter - span_y).max(0.0);
-        let y_start = inset + half_d + remainder_y * 0.5;
-        build_serpentine_generic(n, |i| y_start + i as f32 * pitch, x_min, x_max, z, reverse, true, p.pattern)
+        let lay = leg_layout(p, inset, max_y - inset);
+        build_serpentine_generic(lay.count, |i| lay.first + i as f32 * lay.pitch,
+                                 x_min, x_max, z, reverse, true, p.pattern)
     }
 }
 
@@ -952,6 +957,40 @@ fn build_serpentine_generic(
         }
     }
     pts
+}
+
+/// Where the legs of one layer sit along its perpendicular axis.
+///
+/// `count` always comes from the *entered* pitch, so the density the user
+/// dialled in is what gets built.  Only the leftover — `usable − d − span` —
+/// is treated differently: [`EdgeFit::Centred`] parks it as equal margins at
+/// both ends, [`EdgeFit::Flush`] spreads it across the gaps so the outermost
+/// legs land exactly on the boundary.
+struct LegLayout {
+    count: u32,
+    first: f32,
+    pitch: f32,
+}
+
+fn leg_layout(p: &PShapeScaffoldParams, inset: f32, usable: f32) -> LegLayout {
+    let half_d = p.filament_diameter * 0.5;
+    let count  = legs_that_fit(usable, p.filament_diameter, p.filament_spacing);
+    let span   = (count.saturating_sub(1)) as f32 * p.filament_spacing;
+    let remainder = (usable - p.filament_diameter - span).max(0.0);
+
+    match p.edge_fit {
+        // A single leg has no gap to spread the remainder into — centre it.
+        EdgeFit::Flush if count > 1 => LegLayout {
+            count,
+            first: inset + half_d,
+            pitch: (usable - p.filament_diameter) / (count - 1) as f32,
+        },
+        _ => LegLayout {
+            count,
+            first: inset + half_d + remainder * 0.5,
+            pitch: p.filament_spacing,
+        },
+    }
 }
 
 /// Number of evenly-pitched filament centres that fit inside `usable`
@@ -1293,6 +1332,7 @@ mod tests {
             alternate_layer_rotation: true,
             alternate_path_direction: false,
             u_turn_phase:     UTurnPhase::Auto,
+            edge_fit:         EdgeFit::Centred,
             fit_to_structure: true,
             extend_leg_ends:  false,
             clean_layer_start: false,
@@ -1318,6 +1358,70 @@ mod tests {
             electrode_height:         0.0,
             fuse_layers:              false,
         }
+    }
+
+    /// Non-square structure + one shared pitch = one axis tiles, the other
+    /// keeps a margin.  That margin is what makes the side walls ribbed.
+    fn ribbed_params() -> PShapeScaffoldParams {
+        let mut params = p();
+        params.structure_length  = 14.25;
+        params.structure_width   = 14.03;
+        params.filament_diameter = 0.55;
+        params.filament_spacing  = 1.03692;
+        params.layer_count       = 4;
+        params
+    }
+
+    /// Outer edge of the filament along `axis` across a whole layer.
+    fn layer_edges(tp: &Toolpath, axis: usize, half_d: f32) -> (f32, f32) {
+        let lo = tp.points.iter().map(|q| q[axis]).fold(f32::MAX, f32::min) - half_d;
+        let hi = tp.points.iter().map(|q| q[axis]).fold(f32::MIN, f32::max) + half_d;
+        (lo, hi)
+    }
+
+    /// Centred is the historical behaviour: the mismatched axis stays inset.
+    #[test]
+    fn edge_fit_centred_leaves_the_ribbing() {
+        let params = ribbed_params();
+        let paths  = build_p_shape_toolpaths(&params);
+        let half_d = params.filament_diameter * 0.5;
+        let (lo0, hi0) = layer_edges(&paths[0], 0, half_d);   // legs along Y
+        let (lo1, hi1) = layer_edges(&paths[1], 0, half_d);   // legs along X
+        assert!((lo0 - lo1).abs() > 0.05, "expected an X-offset between orientations, got {lo0} vs {lo1}");
+        assert!((hi0 - hi1).abs() > 0.05, "expected an X-offset between orientations, got {hi0} vs {hi1}");
+    }
+
+    /// Flush closes it: every layer reaches the structure boundary on all sides.
+    #[test]
+    fn edge_fit_flush_makes_all_sides_flush() {
+        let mut params = ribbed_params();
+        params.edge_fit = EdgeFit::Flush;
+        let half_d = params.filament_diameter * 0.5;
+        for tp in build_p_shape_toolpaths(&params) {
+            let (x_lo, x_hi) = layer_edges(&tp, 0, half_d);
+            let (y_lo, y_hi) = layer_edges(&tp, 1, half_d);
+            assert!(x_lo.abs() < 1e-3 && (x_hi - params.structure_length).abs() < 1e-3,
+                "layer {} x [{x_lo} .. {x_hi}] not flush", tp.layer_index);
+            assert!(y_lo.abs() < 1e-3 && (y_hi - params.structure_width).abs() < 1e-3,
+                "layer {} y [{y_lo} .. {y_hi}] not flush", tp.layer_index);
+        }
+    }
+
+    /// Flush must not change how many filaments get printed — only where the
+    /// leftover goes — and it reports the pitch it actually used.
+    #[test]
+    fn edge_fit_flush_keeps_leg_count_and_reports_pitch() {
+        let mut params = ribbed_params();
+        let centred = compute_layout(&params);
+        params.edge_fit = EdgeFit::Flush;
+        let flush = compute_layout(&params);
+
+        assert_eq!(centred.y_oriented.u_count, flush.y_oriented.u_count);
+        assert_eq!(centred.x_oriented.u_count, flush.x_oriented.u_count);
+        assert!(flush.fully_clean, "flush should tile both axes cleanly");
+        // The axis that already tiled keeps its pitch; the mismatched one grows.
+        assert!((flush.x_oriented.effective_pitch - params.filament_spacing).abs() < 1e-4);
+        assert!(flush.y_oriented.effective_pitch > params.filament_spacing + 1e-4);
     }
 
     /// The end at which layer `i`'s first U-turn sits, for an unrotated

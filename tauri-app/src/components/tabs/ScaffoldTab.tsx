@@ -100,6 +100,17 @@ export function ScaffoldTab() {
   // Projects saved before the phase control existed carry no field — those
   // scaffolds were generated with the travel-optimised behaviour, i.e. "auto".
   const uTurnPhase    = params.u_turn_phase ?? "auto";
+  const edgeFit       = params.edge_fit ?? "centred";
+
+  // How far the two orientations end up offset from each other at the side
+  // walls — half the tiling leftover, mirrored on both edges.  This is exactly
+  // the step the user sees as ribbing, so it is worth naming in the warning.
+  const ribStepMm = layout
+    ? Math.max(
+        (layout.y_oriented.usable_extent - layout.y_oriented.used_extent) / 2,
+        (layout.x_oriented.usable_extent - layout.x_oriented.used_extent) / 2,
+      )
+    : 0;
 
   const singleLayer   = params.layer_count <= 1;
   const totalHeight   = (params.layer_count - 1) * params.layer_spacing + params.filament_diameter;
@@ -214,18 +225,21 @@ export function ScaffoldTab() {
     }
   }
 
-  function calculateLayerLength(layoutObj: { u_count: number; u_length: number }) {
+  function calculateLayerLength(layoutObj: { u_count: number; u_length: number; effective_pitch?: number }) {
     const N = layoutObj.u_count;
     if (N === 0) return 0;
-    
+
+    // The generator may stretch the pitch to sit flush with the edges, so the
+    // connector runs are measured with the pitch that was actually built.
+    const pitch = layoutObj.effective_pitch ?? params.filament_spacing;
     const centerlineLegLen = Math.max(0, layoutObj.u_length - params.filament_diameter);
     let len = N * centerlineLegLen;
-    
+
     if (N > 1) {
-      len += (N - 1) * params.filament_spacing;
-      
+      len += (N - 1) * pitch;
+
       if (params.line_path_radius > 1e-6) {
-        const shorterSegment = Math.min(centerlineLegLen, params.filament_spacing);
+        const shorterSegment = Math.min(centerlineLegLen, pitch);
         const R = Math.min(params.line_path_radius, shorterSegment * 0.45);
         const numCorners = 2 * (N - 1);
         const reduction = numCorners * (2 - Math.PI / 2) * R;
@@ -680,6 +694,39 @@ export function ScaffoldTab() {
           min={0} max={20} step={0.1} digits={1}
           onChange={(v) => commitScaffold({ edge_offset: v })}
         />
+
+        {/* Where the tiling leftover goes.  A single pitch can only sit flush
+            on both axes when the structure is square, so on a non-square one
+            the leftover shows up as a step between the two orientations. */}
+        <div className="space-y-1.5 pt-1">
+          <p className="text-[11px] text-foreground/80">{t("scaffold.edge_fit")}</p>
+          <div className="grid grid-cols-2 gap-1">
+            {(["centred", "flush"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => commitScaffold({ edge_fit: mode })}
+                className={cn(
+                  "py-1 text-[10px] font-medium rounded-md transition-colors border",
+                  edgeFit === mode
+                    ? "bg-secondary text-secondary-foreground border-border/80"
+                    : "bg-transparent border-border/30 text-muted-foreground hover:bg-secondary/40 hover:text-foreground",
+                )}
+              >
+                {t(`scaffold.edge_fit_${mode}`)}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            {t(`scaffold.edge_fit_${edgeFit}_hint`)}
+          </p>
+          {edgeFit === "centred" && ribStepMm > 0.005 && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-2.5 text-[11px] flex items-start gap-2">
+              <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>{t("scaffold.edge_fit_rib_warning", { step: ribStepMm.toFixed(3) })}</span>
+            </div>
+          )}
+        </div>
       </Section>
 
       {/* ── Filament ────────────────────────────────────────────────────────── */}

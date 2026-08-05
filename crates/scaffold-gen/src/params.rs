@@ -16,6 +16,33 @@ impl Default for ScaffoldPattern {
     }
 }
 
+/// What to do with the tiling remainder — the gap left over when the pitch
+/// doesn't divide the perpendicular extent a whole number of times.
+///
+/// The two orientations tile *different* axes, so unless the structure is
+/// square only one of them can come out flush under a single pitch.  The
+/// leftover on the other axis is what makes the side walls look ribbed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeFit {
+    /// Keep the pitch exactly as entered and split the remainder into equal
+    /// margins at both ends.  Uniform pore size; outer legs may sit inside the
+    /// structure boundary, so layers of the two orientations end flush at
+    /// different offsets.
+    Centred,
+    /// Stretch each orientation's pitch just enough to put its outermost legs
+    /// on the boundary.  Every side comes out flush, at the cost of the two
+    /// orientations no longer sharing exactly the same pitch.  The leg *count*
+    /// still comes from the entered pitch, so density is preserved.
+    Flush,
+}
+
+impl Default for EdgeFit {
+    fn default() -> Self {
+        Self::Centred
+    }
+}
+
 /// Where the U-turns (the "П" connectors between neighbouring legs) sit.
 ///
 /// Within one layer the turns necessarily alternate between the two ends of
@@ -140,6 +167,11 @@ pub struct PShapeScaffoldParams {
     #[serde(default)]
     pub u_turn_phase: UTurnPhase,
 
+    /// How the tiling remainder is absorbed at the structure edges.
+    /// See [`EdgeFit`].  Orthogonal pattern only.
+    #[serde(default)]
+    pub edge_fit: EdgeFit,
+
     /// When `true` (default), the generator ignores `u_shape_length` and
     /// instead uses the structure extent along the leg axis (per orientation).
     /// This is the right behaviour for "cube" scaffolds where filaments of
@@ -251,6 +283,7 @@ impl Default for PShapeScaffoldParams {
             alternate_layer_rotation: true,
             alternate_path_direction: false,
             u_turn_phase:     UTurnPhase::Auto,
+            edge_fit:         EdgeFit::Centred,
             fit_to_structure: true,
             extend_leg_ends:  false,
             clean_layer_start: false,

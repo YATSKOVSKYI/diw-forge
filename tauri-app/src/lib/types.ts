@@ -66,6 +66,13 @@ export type TrimSide = "both" | "left" | "right" | "both_x" | "front" | "back" |
  *  next layer of that orientation. */
 export type UTurnPhase = "auto" | "aligned" | "mirrored";
 
+/** How the tiling remainder is absorbed at the structure edges.
+ *  `centred` keeps the entered pitch and splits the leftover into equal
+ *  margins (outer legs sit inside the boundary — ribbed side walls when the
+ *  two axes don't tile alike); `flush` stretches each orientation's pitch so
+ *  its outermost legs land on the boundary. */
+export type EdgeFit = "centred" | "flush";
+
 export interface PShapeScaffoldParams {
   structure_length: number;
   structure_width:  number;
@@ -83,6 +90,7 @@ export interface PShapeScaffoldParams {
   alternate_layer_rotation: boolean;
   alternate_path_direction: boolean;
   u_turn_phase:     UTurnPhase;
+  edge_fit:         EdgeFit;
   fit_to_structure: boolean;
   extend_leg_ends:  boolean;
   clean_layer_start: boolean;
@@ -128,6 +136,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   alternate_layer_rotation: true,
   alternate_path_direction: false,
   u_turn_phase:     "auto",
+  edge_fit:         "centred",
   fit_to_structure: true,
   extend_leg_ends:  false,
   clean_layer_start: false,
@@ -411,6 +420,8 @@ export interface OrientationLayout {
   u_count:       number;
   used_extent:   number;
   usable_extent: number;
+  /** Pitch actually built — differs from `filament_spacing` under edge_fit "flush". */
+  effective_pitch: number;
   clean_tile:    boolean;
 }
 
