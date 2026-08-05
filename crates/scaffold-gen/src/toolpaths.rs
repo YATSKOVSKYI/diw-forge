@@ -18,7 +18,7 @@
 use gcode_parser::{ParseResult, Segment, SectionType};
 use serde::{Deserialize, Serialize};
 
-use crate::params::{PShapeScaffoldParams, ScaffoldError, ScaffoldPattern, TrimSide};
+use crate::params::{PShapeScaffoldParams, ScaffoldError, ScaffoldPattern, TrimSide, UTurnPhase};
 
 /// A single generated centre-line: ordered 3-D points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,7 +360,7 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         // Choose the starting corner that minimises travel from the previous
         // layer end.  We evaluate all 4 corners produced by (reverse=false /
         // reverse=true) × (keep / flip the polyline).
-        let mut pts = optimal_serpentine_start(p, rotated, z, prev_end);
+        let mut pts = optimal_serpentine_start(p, rotated, z, prev_end, layer_index);
         if pts.len() < 2 { continue; }
 
         if p.line_path_radius > 1e-6 {
@@ -459,10 +459,11 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
 /// filaments at layer transitions.  If no zero-XY-travel candidate exists
 /// the function falls back to the normal minimum-travel heuristic.
 fn optimal_serpentine_start(
-    p:        &PShapeScaffoldParams,
-    rotated:  bool,
-    z:        f32,
-    prev_end: Option<[f32; 3]>,
+    p:           &PShapeScaffoldParams,
+    rotated:     bool,
+    z:           f32,
+    prev_end:    Option<[f32; 3]>,
+    layer_index: u32,
 ) -> Vec<[f32; 3]> {
     // Honour the user's alternate_path_direction preference as the baseline.
     // Only the bit relevant to *this* layer matters; the two build calls below
@@ -474,19 +475,42 @@ fn optimal_serpentine_start(
 
     if pts_a.is_empty() { return pts_a; }
 
+    // Outside Auto the layer's shape is the user's call, so only one polarity
+    // is offered.  Reversing the *traversal* of that polyline is still free —
+    // it prints the identical geometry backwards — so both traversals stay in
+    // the candidate set and travel is optimised within the chosen shape.
+    let pinned = match p.u_turn_phase {
+        UTurnPhase::Auto => None,
+        UTurnPhase::Aligned => Some(base_rev),
+        UTurnPhase::Mirrored => {
+            // Step per orientation family: with 90° alternation the layers a
+            // user compares are two apart, without it they are adjacent.
+            let stride = if p.alternate_layer_rotation { 2 } else { 1 };
+            Some(base_rev ^ ((layer_index / stride) & 1 == 1))
+        }
+    };
+
     let Some(pe) = prev_end else {
         // No previous position — return the baseline as-is.
-        return pts_a;
+        return match pinned {
+            Some(rev) if rev != base_rev => pts_b,
+            _ => pts_a,
+        };
     };
 
     // Four candidates: two serpentine variants × (start | end).
     struct Cand<'a> { pts: &'a Vec<[f32; 3]>, flip: bool }
-    let candidates = [
+    let all = [
         Cand { pts: &pts_a, flip: false },
         Cand { pts: &pts_a, flip: true  },
         Cand { pts: &pts_b, flip: false },
         Cand { pts: &pts_b, flip: true  },
     ];
+    let candidates: &[Cand] = match pinned {
+        None                              => &all,
+        Some(rev) if rev == base_rev      => &all[..2],
+        Some(_)                           => &all[2..],
+    };
 
     // Helper: XY-only distance (ignores Z).
     let dist_xy = |a: [f32; 3], b: [f32; 3]| -> f32 {
@@ -1268,6 +1292,7 @@ mod tests {
             line_path_radius:  0.0,
             alternate_layer_rotation: true,
             alternate_path_direction: false,
+            u_turn_phase:     UTurnPhase::Auto,
             fit_to_structure: true,
             extend_leg_ends:  false,
             clean_layer_start: false,
@@ -1292,6 +1317,57 @@ mod tests {
             electrode_width:          0.0,
             electrode_height:         0.0,
             fuse_layers:              false,
+        }
+    }
+
+    /// The end at which layer `i`'s first U-turn sits, for an unrotated
+    /// (Y-leg) layer: the `along` coordinate of the point after leg 0.
+    fn first_turn_side(paths: &[Toolpath], rotated_alt: bool) -> Vec<(u32, f32)> {
+        paths.iter().map(|tp| {
+            let rotated = rotated_alt && (tp.layer_index & 1 == 1);
+            let axis = if rotated { 0 } else { 1 };
+            (tp.layer_index, tp.points[1][axis])
+        }).collect()
+    }
+
+    /// Aligned: every layer of one orientation turns at the same end.
+    #[test]
+    fn uturn_phase_aligned_keeps_one_side() {
+        let mut params = p();
+        params.layer_count = 8;
+        params.u_turn_phase = UTurnPhase::Aligned;
+        let sides = first_turn_side(&build_p_shape_toolpaths(&params), true);
+        // Layers 0,2,4,6 share an orientation — all must turn at the same end.
+        let even: Vec<f32> = sides.iter().filter(|(i, _)| i % 2 == 0).map(|(_, s)| *s).collect();
+        let odd:  Vec<f32> = sides.iter().filter(|(i, _)| i % 2 == 1).map(|(_, s)| *s).collect();
+        assert!(even.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-3), "even layers drifted: {even:?}");
+        assert!(odd .windows(2).all(|w| (w[0] - w[1]).abs() < 1e-3), "odd layers drifted: {odd:?}");
+    }
+
+    /// Mirrored: consecutive layers of one orientation swap ends.
+    #[test]
+    fn uturn_phase_mirrored_alternates_sides() {
+        let mut params = p();
+        params.layer_count = 8;
+        params.u_turn_phase = UTurnPhase::Mirrored;
+        let sides = first_turn_side(&build_p_shape_toolpaths(&params), true);
+        let even: Vec<f32> = sides.iter().filter(|(i, _)| i % 2 == 0).map(|(_, s)| *s).collect();
+        assert!(even.windows(2).all(|w| (w[0] - w[1]).abs() > 1e-3), "even layers did not alternate: {even:?}");
+        // …and it is a two-state flip, not a drift: layer 0 and layer 4 match.
+        assert!((even[0] - even[2]).abs() < 1e-3, "phase is not periodic: {even:?}");
+    }
+
+    /// Pinning the phase must not change the geometry the layer covers —
+    /// only which end the turns land on.  Same point count either way.
+    #[test]
+    fn uturn_phase_preserves_layer_extent() {
+        let mut params = p();
+        params.layer_count = 4;
+        let n_auto: Vec<usize> = build_p_shape_toolpaths(&params).iter().map(|t| t.points.len()).collect();
+        for phase in [UTurnPhase::Aligned, UTurnPhase::Mirrored] {
+            params.u_turn_phase = phase;
+            let n: Vec<usize> = build_p_shape_toolpaths(&params).iter().map(|t| t.points.len()).collect();
+            assert_eq!(n_auto, n, "{phase:?} changed the point count");
         }
     }
 

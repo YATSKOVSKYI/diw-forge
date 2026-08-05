@@ -19,7 +19,7 @@ pub mod toolpaths;
 
 pub use gcode::{generate_scaffold_gcode, generate_scaffold_gcode_for_machine};
 pub use machine::{AxisConfig, ControllerAxis, MachineProfile, MotionComponent};
-pub use params::{ElectrodeCornerMode, PShapeScaffoldParams, ScaffoldError, ScaffoldPattern};
+pub use params::{ElectrodeCornerMode, PShapeScaffoldParams, ScaffoldError, ScaffoldPattern, UTurnPhase};
 pub use toolpaths::{
     build_p_shape_toolpaths, compute_layout, generate_p_shape_scaffold, snap_to_clean_tile,
     LayoutSummary, OrientationLayout, Toolpath,

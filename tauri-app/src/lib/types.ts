@@ -59,6 +59,13 @@ export const DEFAULT_PRINTER_PROFILE: PrinterProfile = {
 
 export type TrimSide = "both" | "left" | "right" | "both_x" | "front" | "back" | "all";
 
+/** Which end of the legs holds a layer's U-turns.
+ *  `auto` lets the generator minimise inter-layer travel (the phase then
+ *  depends on where the previous layer ended); `aligned` keeps every layer of
+ *  one orientation turning at the same end; `mirrored` swaps the end on each
+ *  next layer of that orientation. */
+export type UTurnPhase = "auto" | "aligned" | "mirrored";
+
 export interface PShapeScaffoldParams {
   structure_length: number;
   structure_width:  number;
@@ -75,6 +82,7 @@ export interface PShapeScaffoldParams {
   line_path_radius:  number;
   alternate_layer_rotation: boolean;
   alternate_path_direction: boolean;
+  u_turn_phase:     UTurnPhase;
   fit_to_structure: boolean;
   extend_leg_ends:  boolean;
   clean_layer_start: boolean;
@@ -119,6 +127,7 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   line_path_radius:  0.50,
   alternate_layer_rotation: true,
   alternate_path_direction: false,
+  u_turn_phase:     "auto",
   fit_to_structure: true,
   extend_leg_ends:  false,
   clean_layer_start: false,

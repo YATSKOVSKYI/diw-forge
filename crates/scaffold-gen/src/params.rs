@@ -16,6 +16,37 @@ impl Default for ScaffoldPattern {
     }
 }
 
+/// Where the U-turns (the "П" connectors between neighbouring legs) sit.
+///
+/// Within one layer the turns necessarily alternate between the two ends of
+/// the legs — that is what makes the path a serpentine.  What *is* a free
+/// choice is the phase: which end holds the very first turn.  Flipping it
+/// mirrors every turn in that layer to the opposite end.
+///
+/// Layers of the same orientation (every second layer when 90° alternation is
+/// on) are the ones the user compares against each other, so the phase is
+/// stepped per orientation family rather than per layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UTurnPhase {
+    /// Let the generator pick whatever minimises inter-layer travel.  The
+    /// phase then depends on where the previous layer happened to end, so
+    /// same-orientation layers may mirror each other unpredictably.
+    Auto,
+    /// Same end on every layer of the same orientation — turns stack in a
+    /// column above each other.
+    Aligned,
+    /// Opposite end on each next layer of the same orientation — turns
+    /// interleave instead of piling up on one side.
+    Mirrored,
+}
+
+impl Default for UTurnPhase {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrimSide {
@@ -102,7 +133,12 @@ pub struct PShapeScaffoldParams {
     pub alternate_layer_rotation: bool,
     /// Reverse the traversal direction of every second U-shape (within a layer
     /// and across layers) — useful to mimic real slicer infill patterns.
+    /// Also the baseline phase that [`UTurnPhase`] steps from.
     pub alternate_path_direction: bool,
+
+    /// Which end of the legs holds each layer's U-turns.  See [`UTurnPhase`].
+    #[serde(default)]
+    pub u_turn_phase: UTurnPhase,
 
     /// When `true` (default), the generator ignores `u_shape_length` and
     /// instead uses the structure extent along the leg axis (per orientation).
@@ -214,6 +250,7 @@ impl Default for PShapeScaffoldParams {
             line_path_radius:  0.50,  // 0.5 mm — smooth path turns by default
             alternate_layer_rotation: true,
             alternate_path_direction: false,
+            u_turn_phase:     UTurnPhase::Auto,
             fit_to_structure: true,
             extend_leg_ends:  false,
             clean_layer_start: false,
