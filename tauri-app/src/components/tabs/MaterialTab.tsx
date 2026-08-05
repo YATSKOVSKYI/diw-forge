@@ -23,6 +23,7 @@ import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Button } from "@/components/ui/Button";
 import { MaterialBall } from "@/components/ui/MaterialBall";
+import { NumberField } from "@/components/ui/NumberField";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import { materialBallRenderer } from "@/lib/materialBallRenderer";
@@ -357,15 +358,12 @@ export function MaterialTab() {
             <span className="text-[10px] text-muted-foreground">{t("material.conductivity_hint")}</span>
           </div>
           <span className="flex items-center gap-1">
-            <input
-              type="number"
-              step="any"
+            <NumberField
+              step={0.1}
+              min={0}
               value={mat.conductivity ?? 1.0}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                if (Number.isFinite(v)) setMaterial({ conductivity: v });
-              }}
-              className="w-24 h-7 px-2 text-right text-[12px] font-mono rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
+              onChange={(v) => setMaterial({ conductivity: v })}
+              className="w-24 h-7 px-2 text-right text-[12px] rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
             />
             <span className="text-[10px] text-muted-foreground/70 w-10">{t("material.conductivity_unit")}</span>
           </span>

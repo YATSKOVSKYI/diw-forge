@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
+import { NumberField } from "@/components/ui/NumberField";
 import { useApp } from "@/store";
 import { type ParseResult, type PShapeScaffoldParams } from "@/lib/types";
 import {
@@ -228,17 +229,14 @@ export function FileTab() {
             {autosaveEnabled && (
               <label className="flex items-center gap-2 text-[11px] text-muted-foreground pl-5.5">
                 {t("file.autosave_every")}
-                <input
-                  type="number"
+                <NumberField
                   min={1}
                   max={120}
                   step={1}
+                  digits={0}
                   value={autosaveMinutes}
-                  onChange={(e) => {
-                    const v = parseInt(e.target.value, 10);
-                    if (Number.isFinite(v)) setAutosaveMinutes(v);
-                  }}
-                  className="w-14 h-7 px-2 text-right text-[12px] font-mono rounded-md border border-border/50 bg-card/50 focus:outline-none focus:ring-1 focus:ring-primary/40"
+                  onChange={setAutosaveMinutes}
+                  className="w-14 h-7 px-2 text-right text-[12px] rounded-md border border-border/50 bg-card/50 focus:outline-none focus:ring-1 focus:ring-primary/40"
                 />
                 {t("file.autosave_min_suffix")}
               </label>
@@ -376,14 +374,14 @@ export function FileTab() {
 
               {densityType === "custom" && (
                 <div className="flex items-center gap-2 mt-1.5">
-                  <input
-                    type="number"
+                  <NumberField
                     min={0.1}
                     max={10.0}
                     step={0.05}
+                    digits={3}
                     value={customDensity}
-                    onChange={(e) => setCustomDensity(parseFloat(e.target.value) || 1.0)}
-                    className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
+                    onChange={setCustomDensity}
+                    className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground focus:outline-none focus:border-primary/50"
                   />
                   <span className="text-[11px] text-muted-foreground shrink-0">{t("common.g_cm3")}</span>
                 </div>

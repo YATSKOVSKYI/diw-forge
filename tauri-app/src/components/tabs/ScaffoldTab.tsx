@@ -6,6 +6,7 @@ import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Button }   from "@/components/ui/Button";
 import { Switch }   from "@/components/ui/Toggle";
+import { NumberField, sanitizeNumeric } from "@/components/ui/NumberField";
 import { SciLabel, SYM } from "@/lib/sci";
 import { useApp }   from "@/store";
 import {
@@ -895,14 +896,14 @@ export function ScaffoldTab() {
 
             {densityType === "custom" && (
               <div className="flex items-center gap-2 mt-1.5">
-                <input
-                  type="number"
+                <NumberField
                   min={0.1}
                   max={10.0}
                   step={0.05}
+                  digits={3}
                   value={customDensity}
-                  onChange={(e) => setCustomDensity(parseFloat(e.target.value) || 1.0)}
-                  className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
+                  onChange={setCustomDensity}
+                  className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground focus:outline-none focus:border-primary/50"
                 />
                 <span className="text-[11px] text-muted-foreground shrink-0">{t("common.g_cm3")}</span>
               </div>
@@ -972,7 +973,9 @@ export function ScaffoldTab() {
                       <input
                         type="text"
                         value={targetVolumeInput}
-                        onChange={(e) => setTargetVolumeInput(e.target.value)}
+                        inputMode="decimal"
+                        // Sanitised so a pasted "12,5 cm³" doesn't parseFloat to 12.
+                        onChange={(e) => setTargetVolumeInput(sanitizeNumeric(e.target.value))}
                         placeholder={t("scaffold.target_placeholder")}
                         className="w-full h-8 px-2 pr-10 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
                       />
