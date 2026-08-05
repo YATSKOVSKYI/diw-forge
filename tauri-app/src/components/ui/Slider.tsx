@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import * as RSlider from "@radix-ui/react-slider";
 import { ChevronUp, ChevronDown, Lock, Unlock } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { NumberField } from "./NumberField";
+import { NumberField, formatNumeric } from "./NumberField";
 
 interface Props {
   label?:   React.ReactNode;
@@ -188,7 +188,9 @@ export function Slider({
                     className="absolute text-[11px] font-mono tabular-nums text-foreground/85
                                whitespace-nowrap select-none pointer-events-none"
                   >
-                    {value.toFixed(digits)}{unit ? ` ${unit}` : ""}
+                    {/* Same formatter as the field underneath — `toFixed(digits)`
+                        here would show 14.3 for a stored 14.25. */}
+                    {formatNumeric(value, digits)}{unit ? ` ${unit}` : ""}
                   </motion.span>
                 </AnimatePresence>
               )}

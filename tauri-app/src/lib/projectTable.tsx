@@ -10,6 +10,7 @@ import { type ReactNode } from "react";
 import { type Structure } from "@/lib/types";
 import { SYM, SYM_PLAIN } from "@/lib/sci";
 import { structureMetrics, structureSource } from "@/lib/structureMetrics";
+import { formatNumeric } from "@/components/ui/NumberField";
 import { useApp } from "@/store";
 
 export interface TableRow {
@@ -26,9 +27,11 @@ export interface TableRow {
 /** Em-dash placeholder for a quantity that doesn't exist for this structure. */
 const NONE = "—";
 
-/** Format a nullable measurement; `null` (not recoverable) renders as "—". */
+/** Format a nullable measurement; `null` (not recoverable) renders as "—".
+ *  Uses the same padding-with-honesty rule as the parameter fields, so a
+ *  user-entered 14.25 isn't reported here as 14.3. */
 function fmt(v: number | null, digits: number): string {
-  return v === null || !Number.isFinite(v) ? NONE : v.toFixed(digits);
+  return v === null || !Number.isFinite(v) ? NONE : formatNumeric(v, digits);
 }
 
 /** At least `min` decimals, more if the user raised the precision setting. */
