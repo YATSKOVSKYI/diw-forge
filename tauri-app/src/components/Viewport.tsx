@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { AnimatePresence, motion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
-import { FileText, Loader2, Move3d, RotateCcw } from "lucide-react";
+import { ChevronUp, FileText, Loader2, Move3d, RotateCcw, Ruler } from "lucide-react";
 import { ThreeScene } from "@/lib/threeScene";
 import { sceneRef } from "@/lib/sceneRef";
+import { DIM_SYMBOLS, type DimId } from "@/lib/dimensions3d";
 import { SimBar } from "@/components/SimBar";
 import { ViewCube } from "@/components/ViewCube";
 import { FemLegend } from "@/components/FemLegend";
@@ -13,7 +14,7 @@ import { NumberField } from "@/components/ui/NumberField";
 import { useTranslation } from "react-i18next";
 // draggingMaterial is managed by MaterialCard pointer events — no import needed here
 import {
-  sectionVisibilityMask, type MeshData,
+  sectionVisibilityMask, type Dim3dState, type MeshData,
 } from "@/lib/types";
 import { useApp } from "@/store";
 import { rebuildAndSortParseResult } from "@/lib/transform";
@@ -61,6 +62,150 @@ const PANEL_W = 60 + 320; // 380 px
  * • Zustand selectors are identity-checked, so only genuinely changed slices
  *   trigger re-renders.
  */
+
+/** Which callouts a dimension row drives, grouped the way a reader thinks. */
+const DIM_ROWS: { group: "part" | "detail" | "plate"; ids: DimId[] }[] = [
+  { group: "part", ids: ["L", "W", "H"] },
+  { group: "detail", ids: ["hl", "hp", "d"] },
+  { group: "plate", ids: ["plate_t", "plate_w", "plate_h", "plate_gap"] },
+];
+
+/**
+ * Dimension overlay control in the floating view panel: a toggle, plus a
+ * popover to pick exactly which callouts are drawn and how far their leaders
+ * stand off the part.
+ */
+function DimensionsControl({
+  dim3d,
+  setDim3d,
+  toggleItem,
+  electrodesOn,
+}: {
+  dim3d: Dim3dState;
+  setDim3d: (p: Partial<Dim3dState>) => void;
+  toggleItem: (id: string) => void;
+  electrodesOn: boolean;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="relative flex items-center gap-0.5">
+      <button
+        type="button"
+        onClick={() => setDim3d({ enabled: !dim3d.enabled })}
+        title={t("dim3d.toggle_hint")}
+        className={cn(
+          "flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-[11px] font-medium transition-colors",
+          dim3d.enabled
+            ? "bg-primary/15 text-primary"
+            : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
+        )}
+      >
+        <Ruler className="h-3.5 w-3.5" />
+        <span>{t("dim3d.toggle")}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title={t("dim3d.options")}
+        aria-expanded={open}
+        className={cn(
+          "rounded-md p-1 transition-colors",
+          open ? "bg-accent/50 text-foreground" : "text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <ChevronUp className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+      </button>
+
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: 6, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 4, scale: 0.98 }}
+            transition={{ duration: 0.14 }}
+            className="glass absolute bottom-[calc(100%+10px)] left-1/2 w-[248px] -translate-x-1/2 rounded-xl border border-white/10 p-2.5 shadow-2xl dark:border-white/5"
+          >
+            <div className="space-y-2">
+              {DIM_ROWS.map(({ group, ids }) => {
+                const dimmed = group === "plate" && !electrodesOn;
+                return (
+                  <div key={group} className={cn("space-y-1", dimmed && "opacity-40")}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/60">
+                        {t(`dim3d.group_${group}`)}
+                      </span>
+                      {dimmed && (
+                        <span className="text-[8px] text-muted-foreground/60">
+                          {t("dim3d.needs_electrodes")}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {ids.map((id) => {
+                        const active = dim3d.items[id] ?? false;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            disabled={dimmed}
+                            onClick={() => toggleItem(id)}
+                            title={t(`dim3d.item_${id}`)}
+                            className={cn(
+                              "rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition-colors",
+                              active
+                                ? "border-primary bg-primary text-primary-foreground"
+                                : "border-border/50 bg-card/30 text-muted-foreground hover:text-foreground",
+                              dimmed && "cursor-not-allowed",
+                            )}
+                          >
+                            {DIM_SYMBOLS[id]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              <div className="h-[1px] bg-border/50" />
+
+              <label className="flex cursor-pointer select-none items-center gap-2 text-[10px] text-muted-foreground hover:text-foreground">
+                <input
+                  type="checkbox"
+                  checked={dim3d.sides}
+                  onChange={(e) => setDim3d({ sides: e.target.checked })}
+                  className="h-3 w-3 rounded border-border/80 bg-background/40 text-primary focus:ring-primary/20"
+                />
+                <span>{t("dim3d.side_badges")}</span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                <span className="w-[52px] shrink-0 text-[10px] text-muted-foreground">
+                  {t("dim3d.spread")}
+                </span>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={2.5}
+                  step={0.1}
+                  value={dim3d.spread}
+                  onChange={(e) => setDim3d({ spread: Number(e.target.value) })}
+                  className="h-1 flex-1 cursor-pointer accent-primary"
+                />
+                <span className="w-[26px] text-right font-mono text-[10px] text-foreground/80">
+                  {dim3d.spread.toFixed(1)}
+                </span>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 export function Viewport() {
   const { t } = useTranslation();
   const canvasRef  = useRef<HTMLCanvasElement>(null);
@@ -68,6 +213,7 @@ export function Viewport() {
   const cubeRef    = useRef<HTMLDivElement | null>(null);
   const axisRefs   = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
   const lineRefs   = useRef<Array<SVGLineElement | null>>(Array(6).fill(null));
+  const dimHostRef = useRef<HTMLDivElement | null>(null);
 
   // ── Local state: mesh build progress (two transitions per build, no RAF cost)
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
@@ -93,6 +239,10 @@ export function Viewport() {
   const ansysActiveDatasetId = useApp((s) => s.ansysResults.activeDatasetId);
   const setStats   = useApp((s) => s.setRenderStats);
   const femProgressActive = useApp((s) => s.femProgress.active);
+  const dim3d      = useApp((s) => s.dim3d);
+  const setDim3d   = useApp((s) => s.setDim3d);
+  const toggleDim  = useApp((s) => s.toggleDim3dItem);
+  const precision  = useApp((s) => s.precision);
 
   const sim      = useApp((s) => s.sim);
   const setSim   = useApp((s) => s.setSim);
@@ -153,6 +303,7 @@ export function Viewport() {
     scene.setViewCubeEl(cubeRef.current);
     scene.setCubeAxisEls(axisRefs.current);
     scene.setCubeLineEls(lineRefs.current);
+    scene.setDimensionLabelHost(dimHostRef.current);
     localScene.current = scene;
     sceneRef.set(scene);
     return () => {
@@ -188,6 +339,14 @@ export function Viewport() {
   useEffect(() => { localScene.current?.setShowGrid(showGrid);  }, [showGrid]);
   useEffect(() => { localScene.current?.setSubstrate(substrate);}, [substrate]);
   useEffect(() => { localScene.current?.setTheme(theme);        }, [theme]);
+  // Dimension annotations: the scene owns the geometry and the label DOM, so
+  // this only forwards the options — no per-frame React work.
+  useEffect(() => {
+    localScene.current?.setDimensions(
+      { ...dim3d, digits: Math.max(2, precision) },
+      (m) => t(m.labelKey),
+    );
+  }, [dim3d, precision, t]);
   useEffect(() => {
     localScene.current?.setTab(tab);
     localScene.current?.setViewCubeEl(tab === "figures" ? null : cubeRef.current);
@@ -746,6 +905,19 @@ export function Viewport() {
         )}
       </AnimatePresence>
 
+      {/* ── 3-D dimension labels ──────────────────────────────────────────
+          Owned imperatively by ThreeScene: it creates one node per callout and
+          rewrites its transform in the render loop, so orbiting never touches
+          React. */}
+      {/* Spans the canvas exactly (label positions are canvas coordinates) and
+          is clipped so nothing bleeds under the inspector panel. */}
+      <div
+        ref={dimHostRef}
+        className="dim3d-layer"
+        style={{ clipPath: `inset(0 0 0 ${PANEL_W}px)` }}
+        aria-hidden
+      />
+
       {/* ── CAD ViewCube — camera-locked orientation widget (top-right) ──── */}
       {tab !== "figures" && (
         <ViewCube
@@ -795,6 +967,16 @@ export function Viewport() {
               </button>
 
 
+
+              <div className="w-[1px] h-5 bg-border/60" />
+
+              {/* Dimensions — toggle + what-to-show popover */}
+              <DimensionsControl
+                dim3d={dim3d}
+                setDim3d={setDim3d}
+                toggleItem={toggleDim}
+                electrodesOn={scaffold.electrodes_enabled}
+              />
 
               <div className="w-[1px] h-5 bg-border/60" />
 

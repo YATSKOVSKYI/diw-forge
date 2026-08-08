@@ -9,6 +9,7 @@
  * one-to-one counterpart in `electrodes.rs`.
  */
 
+import { dimVar, formatMultiplier } from "./dimensionVars";
 import type { ElectrodeAlign, ElectrodeAxis, PShapeScaffoldParams } from "./types";
 
 /** World axis indices: 0 = X, 1 = Y, 2 = Z. */
@@ -215,10 +216,49 @@ export function autoFootprint(s: PShapeScaffoldParams): {
   return { width: size(widthIndex(axis)), height: size(heightIndex(axis)) };
 }
 
+// ── Size bound to a part dimension ────────────────────────────────────────────
+
+/**
+ * Resolve the plate's size bindings into plain millimetres.
+ *
+ * A bound footprint follows a named part dimension (`electrode_width_var` ×
+ * `electrode_width_k`), so re-sizing the scaffold re-sizes the plate with it.
+ * Rather than teach every consumer about bindings, this collapses them back
+ * into `electrode_width` / `electrode_height` — the fields the preview, the
+ * export and the figures already read.  Call it wherever a parameter set is
+ * produced: the store does it on every edit, `parseProject` on load.
+ *
+ * Idempotent, so calling it twice is harmless.
+ */
+export function applyElectrodeBindings(s: PShapeScaffoldParams): PShapeScaffoldParams {
+  const w = dimVar(s.electrode_width_var);
+  const h = dimVar(s.electrode_height_var);
+  if (!w && !h) return s;
+
+  const round = (v: number) => Math.max(0, Math.round(v * 1e4) / 1e4);
+  const next = { ...s };
+  if (w) next.electrode_width = round(w.value(s) * (s.electrode_width_k ?? 1));
+  if (h) next.electrode_height = round(h.value(s) * (s.electrode_height_k ?? 1));
+  return next;
+}
+
+/** `0.5·L` — how a binding reads in the UI.  Empty when nothing is bound. */
+export function bindingLabel(
+  varId: string | undefined | null,
+  k: number | undefined,
+): string {
+  const v = dimVar(varId);
+  return v ? `${formatMultiplier(k ?? 1)}${v.symbol}` : "";
+}
+
 /** Everything the "reset fit" button puts back to its default. */
 export const ELECTRODE_FIT_DEFAULTS = {
   electrode_width: 0,
   electrode_height: 0,
+  electrode_width_var: "",
+  electrode_width_k: 1,
+  electrode_height_var: "",
+  electrode_height_k: 1,
   electrode_margin: 0,
   electrode_gap: 0,
   electrode_align_width: "center",

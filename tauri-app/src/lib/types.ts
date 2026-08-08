@@ -1,6 +1,9 @@
 // TypeScript mirror of the Rust types exposed via Tauri IPC.
 // Hand-maintained for now; if the contract drifts, switch to `ts-rs` codegen.
 
+import type { DimVarId } from "@/lib/dimensionVars";
+import { DIM_DEFAULT_ITEMS } from "@/lib/dimensions3d";
+
 export type SectionType =
   | "perimeter" | "inner_perimeter" | "infill" | "solid_infill"
   | "support" | "skirt" | "brim" | "bridge" | "raft" | "travel" | "unknown"
@@ -124,10 +127,21 @@ export interface PShapeScaffoldParams {
   electrode_thickness:     number;
   electrode_corner_radius: number;
   electrode_corner_mode:   "corners" | "full";
-  /** Footprint width (mm), measured face-on. 0 = follow the scaffold (flush). */
+  /** Footprint width (mm), measured face-on. 0 = follow the scaffold (flush).
+   *  When `electrode_width_var` is set this field is *derived* — the store
+   *  recomputes it from the bound part dimension on every edit. */
   electrode_width:         number;
-  /** Footprint height (mm), measured face-on. 0 = follow the scaffold (flush). */
+  /** Footprint height (mm), measured face-on. 0 = follow the scaffold (flush).
+   *  Derived when `electrode_height_var` is set. */
   electrode_height:        number;
+  /** Part dimension the width follows (`""` = plain manual number). */
+  electrode_width_var:     DimVarId | "";
+  /** Multiplier applied to the bound width variable. */
+  electrode_width_k:       number;
+  /** Part dimension the height follows (`""` = plain manual number). */
+  electrode_height_var:    DimVarId | "";
+  /** Multiplier applied to the bound height variable. */
+  electrode_height_k:      number;
   /** Which pair of scaffold faces carries the plates. */
   electrode_axis:          ElectrodeAxis;
   /** Which of those two faces get a plate. */
@@ -187,6 +201,10 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   electrode_corner_mode:   "corners",
   electrode_width:         0.0,
   electrode_height:        0.0,
+  electrode_width_var:     "",
+  electrode_width_k:       1.0,
+  electrode_height_var:    "",
+  electrode_height_k:      1.0,
   electrode_axis:          "y",
   electrode_sides:         "both",
   electrode_margin:        0.0,
@@ -394,6 +412,25 @@ export function getDefaultDimensionConfigs(): Record<string, DimensionConfig> {
   };
 }
 
+/** Viewport dimension-annotation settings. */
+export interface Dim3dState {
+  /** Master toggle for the whole overlay. */
+  enabled: boolean;
+  /** Per-dimension visibility, keyed by `DimId`. */
+  items: Record<string, boolean>;
+  /** Show the FRONT / BACK / … face badges. */
+  sides: boolean;
+  /** Leader stand-off multiplier (1 = the tuned default). */
+  spread: number;
+}
+
+export const DEFAULT_DIM3D: Dim3dState = {
+  enabled: false,
+  items: { ...DIM_DEFAULT_ITEMS },
+  sides: true,
+  spread: 1,
+};
+
 export interface ProjectSettingsV1 {
   projectName: string;
   material: MaterialState;
@@ -413,6 +450,7 @@ export interface ProjectSettingsV1 {
   figure: FigureResult | null;
   customDimensions?: Record<string, DimensionConfig>;
   selectedDimIds?: string[];
+  dim3d?: Dim3dState;
   autosaveEnabled?: boolean;
   autosaveMinutes?: number;
   femMode?: 'scaffold' | 'brep';
