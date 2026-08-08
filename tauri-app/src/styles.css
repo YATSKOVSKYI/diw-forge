@@ -127,6 +127,71 @@
     box-shadow: 4px 0 36px var(--gp-shadow);
   }
 
+  /* ── 3-D dimension annotations ───────────────────────────────────────────
+     Labels are DOM nodes positioned each frame by `DimensionLayer` (crisp at
+     any zoom, unlike canvas-texture text).  `--dim-accent` is set per label
+     from the annotation palette so the pill matches its leader colour. */
+  .dim3d-layer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    /* Above the canvas, below the floating panels and the view cube. */
+    z-index: 5;
+  }
+
+  .dim3d-label {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 0.28em;
+    padding: 2px 7px;
+    border-radius: 7px;
+    white-space: nowrap;
+    font-size: 10.5px;
+    line-height: 1.35;
+    letter-spacing: 0.01em;
+    color: hsl(var(--foreground) / 0.92);
+    background-color: hsl(var(--card) / 0.72);
+    border: 1px solid var(--dim-accent, hsl(var(--border)));
+    box-shadow: 0 1px 6px hsl(240 10% 3% / 0.18);
+    backdrop-filter: blur(10px) saturate(1.6);
+    -webkit-backdrop-filter: blur(10px) saturate(1.6);
+    will-change: transform, opacity;
+    /* No transition: the position is rewritten every frame, and easing it
+       would smear the label behind the geometry it belongs to. */
+  }
+
+  .dim3d-sym {
+    font-style: italic;
+    font-weight: 600;
+    color: var(--dim-accent, hsl(var(--primary)));
+  }
+
+  .dim3d-val {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: 10px;
+    opacity: 0.92;
+  }
+
+  /* Face badges: quieter than a dimension, and uppercase so they never read
+     as a measured value. */
+  .dim3d-side {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    padding: 1.5px 6px;
+    color: hsl(var(--muted-foreground));
+    background-color: hsl(var(--card) / 0.55);
+    border-color: hsl(var(--border) / 0.7);
+    box-shadow: none;
+  }
+
   /* Inline figure SVG — scale to fit the paper card while keeping aspect */
   .figure-host svg {
     display: block;

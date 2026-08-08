@@ -11,12 +11,14 @@ import {
   type FemLegendEntry,
   type PrinterProfile,
   type DimensionConfig, getDefaultDimensionConfigs,
+  type Dim3dState, DEFAULT_DIM3D,
   type AnsysResultsState, type AnsysFieldDataset, DEFAULT_ANSYS_RESULTS,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
   DEFAULT_PRINTER_PROFILE,
 } from "@/lib/types";
+import { applyElectrodeBindings } from "@/lib/electrodes";
 import type { FaceMesh } from "@/lib/fem";
 
 // ── Structure / project helpers ──────────────────────────────────────────────
@@ -232,6 +234,11 @@ interface AppState {
   // Custom dimension configurations
   customDimensions: Record<string, DimensionConfig>;
   setCustomDimensions: (config: Record<string, Partial<DimensionConfig>>) => void;
+
+  // Viewport 3-D dimension annotations
+  dim3d: Dim3dState;
+  setDim3d: (p: Partial<Dim3dState>) => void;
+  toggleDim3dItem: (id: string) => void;
 
   // ANSYS FEM results viewer
   ansysResults:        AnsysResultsState;
@@ -509,7 +516,10 @@ export const useApp = create<AppState>((set, get) => ({
   // Edits flow into BOTH the live mirror and the active structure so they
   // persist when the user switches between structures.
   setScaffold: (p) => set((s) => {
-    const scaffold = { ...s.scaffold, ...p };
+    // A plate size bound to a part dimension is resolved here, once, so every
+    // consumer downstream keeps reading a plain millimetre value — and a change
+    // to the scaffold itself pulls the plate along with it.
+    const scaffold = applyElectrodeBindings({ ...s.scaffold, ...p });
     return {
       scaffold,
       projectDirty: true,
@@ -772,6 +782,15 @@ export const useApp = create<AppState>((set, get) => ({
       figure: settings?.figure ?? null,
       customDimensions: settings?.customDimensions ?? getDefaultDimensionConfigs(),
       selectedDimIds: settings?.selectedDimIds ?? [],
+      // Merge rather than replace: a project saved before a dimension existed
+      // must still get a sane default for it.
+      dim3d: settings?.dim3d
+        ? {
+            ...DEFAULT_DIM3D,
+            ...settings.dim3d,
+            items: { ...DEFAULT_DIM3D.items, ...(settings.dim3d.items ?? {}) },
+          }
+        : s.dim3d,
       autosaveEnabled: settings?.autosaveEnabled ?? s.autosaveEnabled,
       autosaveMinutes: settings?.autosaveMinutes ?? s.autosaveMinutes,
       femMode: settings?.femMode ?? s.femMode,
@@ -813,6 +832,7 @@ export const useApp = create<AppState>((set, get) => ({
         figure: s.figure,
         customDimensions: s.customDimensions,
         selectedDimIds: s.selectedDimIds,
+        dim3d: s.dim3d,
         autosaveEnabled: s.autosaveEnabled,
         autosaveMinutes: s.autosaveMinutes,
         femMode: s.femMode,
@@ -865,6 +885,19 @@ export const useApp = create<AppState>((set, get) => ({
     }
     return { customDimensions: next, projectDirty: true };
   }),
+
+  dim3d: { ...DEFAULT_DIM3D, items: { ...DEFAULT_DIM3D.items } },
+  setDim3d: (p) => set((s) => ({
+    dim3d: { ...s.dim3d, ...p },
+    projectDirty: true,
+  })),
+  toggleDim3dItem: (id) => set((s) => ({
+    dim3d: {
+      ...s.dim3d,
+      items: { ...s.dim3d.items, [id]: !(s.dim3d.items[id] ?? false) },
+    },
+    projectDirty: true,
+  })),
 
   ansysResults: { ...DEFAULT_ANSYS_RESULTS },
   setAnsysResults: (r) => set((s) => ({

@@ -36,7 +36,14 @@ import {
   type TransformState,
 } from "./types";
 
-import { filletAxis, planElectrodePlates } from "./electrodes";
+import { DimensionLayer } from "./dimensionLayer";
+import {
+  buildDimensions,
+  buildSideMarkers,
+  type Dim3dOptions,
+  type SideMarker,
+} from "./dimensions3d";
+import { filletAxis, planElectrodePlates, type Box3Tuple } from "./electrodes";
 
 type View = "iso" | "top" | "front" | "right";
 import type { FaceMesh } from "./fem";
@@ -77,6 +84,11 @@ export class ThreeScene {
   private cleanYBounds: [number, number] | null = null;
   private cleanXBounds: [number, number] | null = null;
   private currentScaffold: PShapeScaffoldParams | null = null;
+
+  // ── Dimension annotations ─────────────────────────────────────────────────
+  private readonly dimLayer = new DimensionLayer();
+  private dimOpts: (Dim3dOptions & { enabled: boolean; digits: number }) | null = null;
+  private dimSideLabel: (m: SideMarker) => string = (m) => m.id;
   // MeshPhysicalMaterial extends MeshStandardMaterial with clearcoat, sheen,
   // transmission, iridescence etc. — required for realistic ceramic + glaze.
   private material: THREE.MeshPhysicalMaterial;
@@ -221,6 +233,10 @@ export class ThreeScene {
     this.modelGroup = new THREE.Group();
     this.modelGroup.matrixAutoUpdate = false;
     this.scene.add(this.modelGroup);
+    // Annotations ride with the model so they stay attached through rotation
+    // and bed placement.
+    this.modelGroup.add(this.dimLayer.group);
+    this.dimLayer.setTheme(theme);
 
     // Orthographic = "pure CAD": parallel projection, zero perspective warp.
     // Frustum is set from the canvas aspect + orthoHalfH in resize(); near/far
@@ -384,6 +400,9 @@ export class ThreeScene {
       this.controls?.update();
       this.updateClipPlanes();
       this.renderer.render(this.scene, this.camera);
+      if (this.dimLayer.visible && this.canvas) {
+        this.dimLayer.project(this.camera, this.canvas.clientWidth, this.canvas.clientHeight);
+      }
       this.updateGizmoAxesDom();
       this.updateViewCube();
       this.updateStats(now);
@@ -1590,6 +1609,54 @@ export class ThreeScene {
     (this.grid.material as THREE.Material).opacity     = 0.55;
     this.grid.rotation.x = Math.PI / 2;
     this.gridGroup.add(this.grid);
+    this.dimLayer.setTheme(theme);
+    this.refreshDimensions();
+  }
+
+  // ── 3-D dimension annotations ──────────────────────────────────────────────
+
+  /** DOM element the dimension labels are rendered into (`null` on unmount). */
+  setDimensionLabelHost(el: HTMLElement | null) {
+    this.dimLayer.setLabelHost(el);
+    this.refreshDimensions();
+  }
+
+  /**
+   * Visibility + options for the dimension overlay.  `sideLabel` translates a
+   * face badge; keeping it a callback leaves i18n in the React layer.
+   */
+  setDimensions(
+    opts: Dim3dOptions & { enabled: boolean; digits: number },
+    sideLabel: (m: SideMarker) => string,
+  ) {
+    this.dimOpts = opts;
+    this.dimSideLabel = sideLabel;
+    this.dimLayer.setDigits(opts.digits);
+    this.refreshDimensions();
+  }
+
+  /**
+   * Rebuild the annotation set from the current scaffold and model bounds.
+   *
+   * Called whenever an input changes — parameters, options, theme, or a fresh
+   * mesh — never from the render loop.
+   */
+  private refreshDimensions() {
+    const s = this.currentScaffold;
+    const opts = this.dimOpts;
+    if (!opts?.enabled || !s || !this.baseBounds) {
+      this.dimLayer.update([], [], () => "", false);
+      return;
+    }
+    // The physical envelope: the mesh bounds already are the swept surface.
+    const env: Box3Tuple = {
+      lo: [this.baseBounds.min.x, this.baseBounds.min.y, this.baseBounds.min.z],
+      hi: [this.baseBounds.max.x, this.baseBounds.max.y, this.baseBounds.max.z],
+    };
+    const plates = s.electrodes_enabled ? planElectrodePlates(s, env) : [];
+    const specs = buildDimensions(s, env, plates, opts);
+    const sides = opts.sides ? buildSideMarkers(env) : [];
+    this.dimLayer.update(specs, sides, this.dimSideLabel, true);
   }
 
   getMesh(): THREE.Mesh | null { return this.mesh; }
@@ -2719,6 +2786,7 @@ export class ThreeScene {
     this.cubeAxisEls = [];
     this.cubeLineEls = [];
     this.clearSim();
+    this.dimLayer.dispose();
     this.normalMap?.dispose();
     this.substrateNormalMap?.dispose();
     this.customNormalMap?.dispose();
@@ -3231,6 +3299,9 @@ export class ThreeScene {
 
   setScaffold(s: PShapeScaffoldParams) {
     this.currentScaffold = s;
+    // Dimensions depend only on the parameters and the model bounds, so they
+    // are refreshed up front — the electrode section below has early returns.
+    this.refreshDimensions();
 
     // 1. ── Tear down previous trim planes ─────────────────────────────────────
     if (this.trimPlanesGroup) {

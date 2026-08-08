@@ -7,6 +7,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save, open } from "@tauri-apps/plugin-dialog";
+import { applyElectrodeBindings } from "@/lib/electrodes";
 import {
   SCAFFOLD_DEFAULTS,
   type ElectrodeSides,
@@ -98,11 +99,11 @@ function migrateScaffold(s: PShapeScaffoldParams): PShapeScaffoldParams {
     : s.trim_side === "right" ? "max"
     : s.trim_side === "both" || s.trim_side === "all" || s.trim_side === undefined ? "both"
     : "none";
-  return {
+  return applyElectrodeBindings({
     ...SCAFFOLD_DEFAULTS,
     ...s,
     electrode_sides: s.electrode_sides ?? legacySides,
-  };
+  });
 }
 
 /** Validate + migrate a raw JSON string into a `ProjectFileV1`. */

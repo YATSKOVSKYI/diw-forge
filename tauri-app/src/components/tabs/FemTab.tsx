@@ -23,11 +23,13 @@ import {
   Copy,
   Check,
 } from "lucide-react";
+import { DIM_VARS, dimVar, type DimVarId } from "@/lib/dimensionVars";
 import {
   sectionVisibilityMask,
   type ElectrodeAlign,
   type ElectrodeAxis,
   type ElectrodeSides,
+  type PShapeScaffoldParams,
   type TrimSide,
   type TrimDiagnostics,
   type TrimPlanesInfo,
@@ -38,6 +40,7 @@ import { cn } from "@/lib/utils";
 import {
   autoFootprint as computeAutoFootprint,
   axisLetters,
+  bindingLabel,
   electrodeBrepParams,
   ELECTRODE_FIT_DEFAULTS,
   isElectrodeFitTouched,
@@ -359,6 +362,147 @@ function ToolpathTable({ details }: { details: ToolpathClipDetail[] }) {
 }
 
 // ── Main component ────────────────────────────────────────────────────────────
+
+/**
+ * One footprint dimension of the silver plate: auto-fit, a manual millimetre
+ * value, or **bound to a part dimension** (`0.5·L`, `hℓ`, …) so it re-sizes with
+ * the scaffold.  The bound value is resolved centrally in the store, so what is
+ * shown here is exactly what gets exported.
+ */
+function PlateSizeControl({
+  which,
+  scaffold,
+  setScaffold,
+  axisLabel,
+  autoValue,
+  precision,
+  stepVal,
+  alignOptions,
+}: {
+  which: "width" | "height";
+  scaffold: PShapeScaffoldParams;
+  setScaffold: (p: Partial<PShapeScaffoldParams>) => void;
+  axisLabel: string;
+  autoValue: number;
+  precision: number;
+  stepVal: number;
+  alignOptions: { value: ElectrodeAlign; label: string }[];
+}) {
+  const { t } = useTranslation();
+  const isWidth = which === "width";
+  const size = isWidth ? scaffold.electrode_width : scaffold.electrode_height;
+  const varId = (isWidth ? scaffold.electrode_width_var : scaffold.electrode_height_var) ?? "";
+  const k = (isWidth ? scaffold.electrode_width_k : scaffold.electrode_height_k) ?? 1;
+  const align =
+    (isWidth ? scaffold.electrode_align_width : scaffold.electrode_align_height) ?? "center";
+
+  // Field names are static per instance — no dynamic-key indexing downstream.
+  const patch = (p: {
+    size?: number;
+    varId?: DimVarId | "";
+    k?: number;
+    align?: ElectrodeAlign;
+  }): Partial<PShapeScaffoldParams> =>
+    isWidth
+      ? {
+          ...(p.size !== undefined && { electrode_width: p.size }),
+          ...(p.varId !== undefined && { electrode_width_var: p.varId }),
+          ...(p.k !== undefined && { electrode_width_k: p.k }),
+          ...(p.align !== undefined && { electrode_align_width: p.align }),
+        }
+      : {
+          ...(p.size !== undefined && { electrode_height: p.size }),
+          ...(p.varId !== undefined && { electrode_height_var: p.varId }),
+          ...(p.k !== undefined && { electrode_height_k: p.k }),
+          ...(p.align !== undefined && { electrode_align_height: p.align }),
+        };
+
+  const enabled = size > 0;
+  return (
+    <>
+      <Switch
+        label={t(isWidth ? "fem.custom_electrode_width" : "fem.custom_electrode_height")}
+        hint={t(
+          isWidth ? "fem.custom_electrode_width_hint" : "fem.custom_electrode_height_hint",
+          { axis: axisLabel },
+        )}
+        checked={enabled}
+        // Turning it off also drops the binding: an invisible binding that
+        // silently re-arms the next time the switch is flipped is a trap.
+        onChange={(v) => setScaffold(patch(v ? { size: autoValue } : { size: 0, varId: "", k: 1 }))}
+      />
+      {enabled && (
+        <>
+          {/* Source: a plain number, or a part dimension to follow. */}
+          <Segmented
+            label={t("fem.electrode_size_source")}
+            hint={t("fem.electrode_size_source_hint")}
+            columns={5}
+            value={varId === "" ? "manual" : varId}
+            options={[
+              { value: "manual", label: t("fem.electrode_size_manual") },
+              ...DIM_VARS.map((v) => ({
+                value: v.id as string,
+                label: v.symbol,
+                hint: t(v.labelKey),
+              })),
+            ]}
+            onChange={(v) =>
+              setScaffold(
+                v === "manual"
+                  ? patch({ varId: "", size: size || autoValue })
+                  : patch({ varId: v as DimVarId }),
+              )
+            }
+          />
+
+          {varId === "" ? (
+            <Slider
+              label={t(isWidth ? "fem.electrode_width" : "fem.electrode_height")}
+              unit={t("common.mm")}
+              value={size}
+              min={0.5}
+              max={200.0}
+              step={stepVal}
+              digits={precision}
+              onChange={(v) => setScaffold(patch({ size: v }))}
+            />
+          ) : (
+            <>
+              <Slider
+                label={t("fem.electrode_size_factor", { symbol: dimVar(varId)?.symbol ?? "" })}
+                value={k}
+                min={0.05}
+                max={4.0}
+                step={0.05}
+                digits={2}
+                onChange={(v) => setScaffold(patch({ k: v }))}
+              />
+              <div className="flex items-center justify-between rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5">
+                <span className="text-[10px] font-medium text-primary/80">
+                  {bindingLabel(varId, k)}
+                </span>
+                <span className="font-mono text-[11px] text-foreground/90">
+                  {size.toFixed(Math.max(2, precision))} {t("common.mm")}
+                </span>
+              </div>
+              <p className="-mt-1 text-[9px] leading-normal text-muted-foreground">
+                {t("fem.electrode_size_bound_hint", { symbol: dimVar(varId)?.symbol ?? "" })}
+              </p>
+            </>
+          )}
+
+          <Segmented
+            label={t(isWidth ? "fem.electrode_align_width" : "fem.electrode_align_height")}
+            value={align}
+            options={alignOptions}
+            onChange={(v) => setScaffold(patch({ align: v as ElectrodeAlign }))}
+          />
+        </>
+      )}
+    </>
+  );
+}
 
 export function FemTab() {
   const { t } = useTranslation();
@@ -775,59 +919,26 @@ export function FemTab() {
               {t("fem.electrode_margin_hint")}
             </p>
 
-            <Switch
-              label={t("fem.custom_electrode_width")}
-              hint={t("fem.custom_electrode_width_hint", { axis: axisLabels.width })}
-              checked={scaffold.electrode_width > 0}
-              onChange={(v) =>
-                setScaffold({ electrode_width: v ? autoFootprint.width : 0 })
-              }
+            <PlateSizeControl
+              which="width"
+              scaffold={scaffold}
+              setScaffold={setScaffold}
+              axisLabel={axisLabels.width}
+              autoValue={autoFootprint.width}
+              precision={precision}
+              stepVal={stepVal}
+              alignOptions={alignOptions("width")}
             />
-            {scaffold.electrode_width > 0 && (
-              <>
-                <Slider
-                  label={t("fem.electrode_width")} unit={t("common.mm")}
-                  value={scaffold.electrode_width}
-                  min={0.5} max={200.0} step={stepVal} digits={precision}
-                  onChange={(v) => setScaffold({ electrode_width: v })}
-                />
-                <Segmented
-                  label={t("fem.electrode_align_width")}
-                  value={scaffold.electrode_align_width ?? "center"}
-                  options={alignOptions("width")}
-                  onChange={(v) =>
-                    setScaffold({ electrode_align_width: v as ElectrodeAlign })
-                  }
-                />
-              </>
-            )}
-
-            <Switch
-              label={t("fem.custom_electrode_height")}
-              hint={t("fem.custom_electrode_height_hint", { axis: axisLabels.height })}
-              checked={scaffold.electrode_height > 0}
-              onChange={(v) =>
-                setScaffold({ electrode_height: v ? autoFootprint.height : 0 })
-              }
+            <PlateSizeControl
+              which="height"
+              scaffold={scaffold}
+              setScaffold={setScaffold}
+              axisLabel={axisLabels.height}
+              autoValue={autoFootprint.height}
+              precision={precision}
+              stepVal={stepVal}
+              alignOptions={alignOptions("height")}
             />
-            {scaffold.electrode_height > 0 && (
-              <>
-                <Slider
-                  label={t("fem.electrode_height")} unit={t("common.mm")}
-                  value={scaffold.electrode_height}
-                  min={0.5} max={200.0} step={stepVal} digits={precision}
-                  onChange={(v) => setScaffold({ electrode_height: v })}
-                />
-                <Segmented
-                  label={t("fem.electrode_align_height")}
-                  value={scaffold.electrode_align_height ?? "center"}
-                  options={alignOptions("height")}
-                  onChange={(v) =>
-                    setScaffold({ electrode_align_height: v as ElectrodeAlign })
-                  }
-                />
-              </>
-            )}
 
             {/* ── Manual nudge ─────────────────────────────────────────────── */}
             <Slider
