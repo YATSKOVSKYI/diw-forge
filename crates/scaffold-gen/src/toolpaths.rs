@@ -130,19 +130,24 @@ fn orientation_layout(
 ) -> OrientationLayout {
     let u_length = if p.fit_to_structure { along } else { p.u_shape_length };
 
-    let count = match p.pattern {
-        ScaffoldPattern::Orthogonal => legs_that_fit(perp, p.filament_diameter, p.filament_spacing),
-        ScaffoldPattern::Diamond => legs_that_fit_diamond(perp, u_length, p.filament_diameter, p.filament_spacing),
+    // Count and pitch must come from the *same* source as the generator, or the
+    // preview (and the volume estimate built on it) describes a scaffold that
+    // is not the one being printed.  Under EdgeFit::Flush the pitch is adjusted
+    // to close the tiling remainder, so report the pitch actually built rather
+    // than the one entered.
+    let (count, eff_pitch) = match p.pattern {
+        ScaffoldPattern::Orthogonal => {
+            let lay = leg_layout(p, 0.0, perp);
+            (lay.count, lay.pitch)
+        }
+        ScaffoldPattern::Diamond => (
+            legs_that_fit_diamond(perp, u_length, p.filament_diameter, p.filament_spacing),
+            p.filament_spacing,
+        ),
     };
 
     // Used extent = filament edge-to-edge span of the snake along `perp`.
     // First centre at d/2, last at d/2 + (count-1)·pitch, plus d/2 on either side.
-    // Under EdgeFit::Flush the pitch is stretched to close the remainder, so
-    // report the pitch actually built rather than the one entered.
-    let eff_pitch = match p.pattern {
-        ScaffoldPattern::Orthogonal => leg_layout(p, 0.0, perp).pitch,
-        ScaffoldPattern::Diamond    => p.filament_spacing,
-    };
     let used = if count == 0 {
         0.0
     } else {
@@ -250,14 +255,60 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
     candidates.sort_by(|a, b| (a - target).abs().partial_cmp(&(b - target).abs()).unwrap_or(std::cmp::Ordering::Equal));
     candidates.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
 
+    // What each axis would actually be built at if `c` were the entered pitch.
+    // Under Flush that is not `c` itself — the generator moves it to the
+    // nearest value that reaches the boundary (see `flush_gap_count`).
+    let built = |extent: f32, c: f32| -> f32 {
+        match (p.pattern, p.edge_fit) {
+            (ScaffoldPattern::Orthogonal, EdgeFit::Flush) => {
+                let span = (extent - p.filament_diameter).max(0.0);
+                match flush_gap_count(span, p.filament_diameter, c) {
+                    0 => c,
+                    gaps => span / gaps as f32,
+                }
+            }
+            _ => c,
+        }
+    };
+
+    // What this button exists to remove.  Under Centred that is the tiling
+    // leftover, which shows up as ribbed side walls.  Flush has no leftover —
+    // there the defect is the two orientations building at different pitches.
+    let unevenness = |c: f32| -> f32 {
+        if !p.alternate_layer_rotation {
+            return match (p.pattern, p.edge_fit) {
+                (ScaffoldPattern::Orthogonal, EdgeFit::Flush) => 0.0,
+                _ => residual(usable_x, usable_y, c),
+            };
+        }
+        match (p.pattern, p.edge_fit) {
+            (ScaffoldPattern::Orthogonal, EdgeFit::Flush) =>
+                (built(usable_x, c) - built(usable_y, c)).abs(),
+            _ => residual(usable_x, usable_y, c) + residual(usable_y, usable_x, c),
+        }
+    };
+
+    // ⚠️ HISTORICAL BUG (do not reintroduce): this used to minimise the tiling
+    // leftover alone, with no term for how far the pitch moved.  The leftover
+    // is bounded by one pitch, so halving the pitch halves the worst case —
+    // finer always scored better, and the search collapsed onto the finest
+    // candidate the band allowed.  An entered 1.20 mm came back as 0.583 mm:
+    // twice the filaments, half the pore.  Whatever else it optimises, the
+    // suggestion has to stay near the pitch the user asked for.
+    let cost = |c: f32| -> f32 {
+        let shift = if p.alternate_layer_rotation {
+            (built(usable_x, c) - target).abs() + (built(usable_y, c) - target).abs()
+        } else {
+            2.0 * (built(usable_x, c) - target).abs()
+        };
+        shift + unevenness(c)
+    };
+
     let pitch = if usable_x > 1e-6 && usable_y > 1e-6 {
-        // Find the candidate that minimises combined residual on both axes.
         candidates.iter().copied()
             .filter(|&c| c >= p.filament_diameter)
             .min_by(|&a, &b| {
-                let ra = residual(usable_x, usable_y, a) + residual(usable_y, usable_x, a);
-                let rb = residual(usable_x, usable_y, b) + residual(usable_y, usable_x, b);
-                ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
+                cost(a).partial_cmp(&cost(b)).unwrap_or(std::cmp::Ordering::Equal)
             })
             .unwrap_or(match p.pattern {
                 ScaffoldPattern::Orthogonal => suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target),
@@ -961,35 +1012,75 @@ fn build_serpentine_generic(
 
 /// Where the legs of one layer sit along its perpendicular axis.
 ///
-/// `count` always comes from the *entered* pitch, so the density the user
-/// dialled in is what gets built.  Only the leftover — `usable − d − span` —
-/// is treated differently: [`EdgeFit::Centred`] parks it as equal margins at
-/// both ends, [`EdgeFit::Flush`] spreads it across the gaps so the outermost
-/// legs land exactly on the boundary.
+/// The leftover — `usable − d − span` — is what the two [`EdgeFit`] modes
+/// disagree about: [`EdgeFit::Centred`] keeps the entered pitch exactly and
+/// parks the leftover as equal margins at both ends, [`EdgeFit::Flush`] absorbs
+/// it into the pitch so the outermost legs land exactly on the boundary.
 struct LegLayout {
     count: u32,
     first: f32,
     pitch: f32,
 }
 
+/// How many gaps between legs [`EdgeFit::Flush`] should build across `span`
+/// (= `usable − d`) when the user entered `pitch`.
+///
+/// Flush divides `span` evenly over the gaps, so the gap *count* is what
+/// decides how far the built pitch ends up from the entered one.  Taking the
+/// count from [`legs_that_fit`] — the largest that fits *without* stretching —
+/// biases the result upward by up to a whole gap's worth: on a 14.55 mm width
+/// an entered 1.20 mm gets built at 1.27 mm (+6 %), because 11 gaps fit and the
+/// 0.8 mm of leftover is then spread over those same 11 gaps.
+///
+/// Both neighbouring counts are flush; only one of them is the *minimal* change
+/// to what the user asked for.  So compare them and take the closer — which
+/// also lets the pitch tighten, not just widen (14.55 mm now builds 12 gaps at
+/// 1.167 mm, −2.8 %).
+///
+/// The tighter option is rejected when it would put filament centres closer
+/// than one diameter apart, since those legs would fuse into a solid wall.
+fn flush_gap_count(span: f32, diameter: f32, pitch: f32) -> u32 {
+    if pitch <= 1e-6 || span <= 1e-6 { return 0; }
+
+    let lo = (span / pitch).floor() as u32;
+    // Not even one full pitch fits: a single leg, with no gap to stretch.
+    if lo == 0 { return 0; }
+    let hi = lo + 1;
+
+    let widened  = span / lo as f32;          // ≥ pitch
+    let tightened = span / hi as f32;         // ≤ pitch, may overlap
+    if tightened >= diameter && (pitch - tightened) < (widened - pitch) { hi } else { lo }
+}
+
 fn leg_layout(p: &PShapeScaffoldParams, inset: f32, usable: f32) -> LegLayout {
     let half_d = p.filament_diameter * 0.5;
-    let count  = legs_that_fit(usable, p.filament_diameter, p.filament_spacing);
-    let span   = (count.saturating_sub(1)) as f32 * p.filament_spacing;
-    let remainder = (usable - p.filament_diameter - span).max(0.0);
+    let span_avail = (usable - p.filament_diameter).max(0.0);
+    let entered = legs_that_fit(usable, p.filament_diameter, p.filament_spacing);
+
+    // Diamond derives its count from the diagonal pitch elsewhere; leave it on
+    // the entered-pitch count so this only changes the orthogonal grid.
+    let flush_count = match p.pattern {
+        ScaffoldPattern::Orthogonal =>
+            flush_gap_count(span_avail, p.filament_diameter, p.filament_spacing) + 1,
+        ScaffoldPattern::Diamond => entered,
+    };
 
     match p.edge_fit {
         // A single leg has no gap to spread the remainder into — centre it.
-        EdgeFit::Flush if count > 1 => LegLayout {
-            count,
+        EdgeFit::Flush if flush_count > 1 => LegLayout {
+            count: flush_count,
             first: inset + half_d,
-            pitch: (usable - p.filament_diameter) / (count - 1) as f32,
+            pitch: span_avail / (flush_count - 1) as f32,
         },
-        _ => LegLayout {
-            count,
-            first: inset + half_d + remainder * 0.5,
-            pitch: p.filament_spacing,
-        },
+        _ => {
+            let span = (entered.saturating_sub(1)) as f32 * p.filament_spacing;
+            let remainder = (span_avail - span).max(0.0);
+            LegLayout {
+                count: entered,
+                first: inset + half_d + remainder * 0.5,
+                pitch: p.filament_spacing,
+            }
+        }
     }
 }
 
@@ -1453,6 +1544,87 @@ mod tests {
         assert!(flush.y_oriented.effective_pitch > params.filament_spacing + 1e-4);
     }
 
+    /// Flush closes the remainder by moving the pitch — and the move has to be
+    /// the *smallest* one the dimensions allow, in whichever direction that is.
+    ///
+    /// ⚠️ HISTORICAL BUG (do not reintroduce): the leg count came from
+    /// `legs_that_fit`, i.e. the most legs that fit *without* stretching.  The
+    /// leftover was then spread over those same gaps, so the pitch could only
+    /// ever widen — by up to a whole gap's worth.  This config built 1.27 mm
+    /// for an entered 1.20 mm (+6 %) when 1.167 mm (−2.8 %) was available and
+    /// equally flush.  Pore size is the whole point of a scaffold, so a silent
+    /// 6 % is a defect, not a rounding detail.
+    #[test]
+    fn edge_fit_flush_picks_the_closest_pitch_not_the_widest() {
+        let mut params = p();
+        params.structure_length  = 14.22;
+        params.structure_width   = 14.55;
+        params.filament_diameter = 0.55;
+        params.filament_spacing  = 1.20;
+        params.edge_fit          = EdgeFit::Flush;
+
+        let s = compute_layout(&params);
+
+        // Tiled along Y: 14.55 − 0.55 = 14.00 mm of span.
+        // 12 gaps → 1.1667 (−2.8 %) beats 11 gaps → 1.2727 (+6.1 %).
+        assert_eq!(s.x_oriented.u_count, 13);
+        assert!((s.x_oriented.effective_pitch - 14.0 / 12.0).abs() < 1e-4,
+            "expected the tighter 1.1667, got {}", s.x_oriented.effective_pitch);
+
+        // Tiled along X: 13.67 mm of span — here widening wins.
+        // 11 gaps → 1.2427 (+3.6 %) beats 12 gaps → 1.1392 (−5.1 %).
+        assert_eq!(s.y_oriented.u_count, 12);
+        assert!((s.y_oriented.effective_pitch - 13.67 / 11.0).abs() < 1e-4,
+            "expected the wider 1.2427, got {}", s.y_oriented.effective_pitch);
+
+        // Neither neighbouring count may sit closer to what the user entered.
+        for lay in [s.x_oriented, s.y_oriented] {
+            assert!(lay.clean_tile, "still has to be flush: {lay:?}");
+            let span  = lay.usable_extent - params.filament_diameter;
+            let gaps  = (lay.u_count - 1) as f32;
+            let built = (lay.effective_pitch - params.filament_spacing).abs();
+            for alt_gaps in [gaps - 1.0, gaps + 1.0] {
+                if alt_gaps < 1.0 { continue; }
+                let alt = span / alt_gaps;
+                if alt < params.filament_diameter { continue; }  // would fuse
+                assert!((alt - params.filament_spacing).abs() >= built - 1e-6,
+                    "{alt} is closer to the entered pitch than the built {}",
+                    lay.effective_pitch);
+            }
+        }
+    }
+
+    /// The preview's leg count is what the mass/volume readout multiplies, so
+    /// it has to be the count the generator actually lays down.  Flush derives
+    /// its count differently from the entered pitch, and the two used to be
+    /// computed in separate places.
+    #[test]
+    fn layout_leg_count_matches_the_built_layer() {
+        let mut params = p();
+        params.structure_length  = 14.22;
+        params.structure_width   = 14.55;
+        params.filament_diameter = 0.55;
+        params.filament_spacing  = 1.20;
+        params.layer_count       = 2;
+
+        for fit in [EdgeFit::Centred, EdgeFit::Flush] {
+            params.edge_fit = fit;
+            let s = compute_layout(&params);
+            let paths = build_p_shape_toolpaths(&params);
+            // Layer 0 tiles along X (legs along Y), layer 1 the other way.
+            for (tp, expect) in [(&paths[0], s.y_oriented), (&paths[1], s.x_oriented)] {
+                let axis = if tp.layer_index & 1 == 1 { 1 } else { 0 };
+                let mut perp: Vec<i32> = tp.points.iter()
+                    .map(|q| (q[axis] * 1000.0).round() as i32).collect();
+                perp.sort_unstable();
+                perp.dedup();
+                assert_eq!(perp.len() as u32, expect.u_count,
+                    "{fit:?} layer {} built {} legs, layout says {}",
+                    tp.layer_index, perp.len(), expect.u_count);
+            }
+        }
+    }
+
     /// The end at which layer `i`'s first U-turn sits, for an unrotated
     /// (Y-leg) layer: the `along` coordinate of the point after leg 0.
     fn first_turn_side(paths: &[Toolpath], rotated_alt: bool) -> Vec<(u32, f32)> {
@@ -1638,6 +1810,36 @@ mod tests {
         for i in 1..pts_off.len()-1 {
             assert!((pts_off[i][1] - pts_on[i][1]).abs() < 1e-4);
             assert!((pts_off[i][0] - pts_on[i][0]).abs() < 1e-4);
+        }
+    }
+
+    /// Suggest may move the pitch, but it is a *suggestion* for the pitch the
+    /// user entered — not licence to redesign the scaffold.
+    ///
+    /// ⚠️ HISTORICAL BUG (do not reintroduce): the search minimised the tiling
+    /// leftover alone.  That leftover is bounded by one pitch, so a finer pitch
+    /// mechanically scores better and the search ran to the finest candidate in
+    /// the band — 1.20 mm came back as 0.583 mm, twice the filaments at half
+    /// the pore size.  Any objective added here must keep a term for the
+    /// distance from the entered pitch.
+    #[test]
+    fn snap_stays_near_the_entered_pitch() {
+        let mut params = p();
+        params.structure_length  = 14.22;
+        params.structure_width   = 14.55;
+        params.filament_diameter = 0.55;
+        params.filament_spacing  = 1.20;
+        params.u_shape_width     = 1.20;
+
+        for fit in [EdgeFit::Centred, EdgeFit::Flush] {
+            let mut q = params;
+            q.edge_fit = fit;
+            snap_to_clean_tile(&mut q);
+            let shift = (q.filament_spacing - params.filament_spacing).abs();
+            assert!(shift < 0.15,
+                "{fit:?}: suggested {} for an entered {} — moved {shift:.3} mm",
+                q.filament_spacing, params.filament_spacing);
+            assert_eq!(q.u_shape_width, q.filament_spacing, "{fit:?}: legacy field out of sync");
         }
     }
 

@@ -1,4 +1,5 @@
 pub mod toolpath;
+pub mod electrodes;
 pub mod pipeline;
 pub mod step_reader;
 pub mod tessellate;
@@ -8,6 +9,10 @@ pub use pipeline::{
     BrepParams, BrepFuseMode, ExportStats, write_brep_step,
     TrimDiagnostics, TrimErrorDiag, LongitudinalDiag, run_trim_diagnostics,
     TrimPlanesInfo, ClipStats, ToolpathClipDetail,
+};
+pub use electrodes::{
+    plan_electrodes, scaffold_envelope, Align, CornerStyle, ElectrodeAxis, ElectrodeSides,
+    ElectrodeSpec, Envelope, Plate,
 };
 pub use toolpath::extract_toolpaths;
 pub use step_reader::read_step_to_brep;

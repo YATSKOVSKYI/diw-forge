@@ -99,6 +99,8 @@ fn scaffold_params(hl: f32) -> PShapeScaffoldParams {
         line_path_radius: 0.0, // sharp corners → cylinders + miter ellipses, no torus
         alternate_layer_rotation: true,
         alternate_path_direction: false,
+        u_turn_phase: scaffold_gen::UTurnPhase::Auto,
+        edge_fit: scaffold_gen::EdgeFit::Centred,
         fit_to_structure: true,
         extend_leg_ends: false,
         clean_layer_start: false,

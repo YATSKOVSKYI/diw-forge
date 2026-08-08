@@ -29,6 +29,40 @@ export const DEFAULT_DENSITY = 1.8;
 interface LayerLayout {
   uLength: number;
   uCount: number;
+  /** Pitch this orientation is actually built at — see [`legLayout`]. */
+  pitch: number;
+}
+
+/**
+ * Leg count and the pitch actually built along one axis — a mirror of the Rust
+ * `leg_layout` in scaffold-gen/src/toolpaths.rs.  Keep the two in step: every
+ * volume, mass and count this app shows is only trustworthy while this
+ * describes the same scaffold the backend generates.
+ *
+ * Under Flush the tiling leftover is absorbed into the pitch, so the gap count
+ * is whichever of the two neighbours lands closest to the entered pitch — not
+ * simply the most gaps that fit, which can only ever widen it (by up to a whole
+ * gap's worth: an entered 1.20 mm coming out as 1.27 mm).
+ */
+export function legLayout(usable: number, d: number, pitch: number, flush: boolean) {
+  const span = Math.max(0, usable - d);
+  if (pitch <= 1e-6 || span <= 1e-6) return { count: 1, pitch };
+  const gaps = Math.floor(span / pitch);
+  if (!flush || gaps === 0) return { count: gaps + 1, pitch };
+
+  const widened = span / gaps;
+  const tightened = span / (gaps + 1);
+  // The tighter option is out when it would put centres under one diameter
+  // apart — those legs fuse into a wall instead of leaving a pore.
+  const built = tightened >= d && pitch - tightened < widened - pitch ? gaps + 1 : gaps;
+  return { count: built + 1, pitch: span / built };
+}
+
+/** True when the generator will flush-fit this parameter set.  Matches the Rust
+ *  serde default, so a project saved before the setting existed reads the same
+ *  way here as it does in the backend. */
+export function fitsFlush(p: PShapeScaffoldParams): boolean {
+  return (p.edge_fit ?? "flush") === "flush" && p.pattern === "orthogonal";
 }
 
 function layerLength(l: LayerLayout, p: PShapeScaffoldParams): number {
@@ -38,9 +72,9 @@ function layerLength(l: LayerLayout, p: PShapeScaffoldParams): number {
   const legLen = Math.max(0, l.uLength - d);
   let len = N * legLen;
   if (N > 1) {
-    len += (N - 1) * p.filament_spacing;
+    len += (N - 1) * l.pitch;
     if (p.line_path_radius > 1e-6) {
-      const R = Math.min(p.line_path_radius, Math.min(legLen, p.filament_spacing) * 0.45);
+      const R = Math.min(p.line_path_radius, Math.min(legLen, l.pitch) * 0.45);
       len -= 2 * (N - 1) * (2 - Math.PI / 2) * R;
     }
   }
@@ -62,14 +96,20 @@ export function scaffoldMetrics(
   const usableX = Math.max(0, p.structure_length - 2 * p.edge_offset);
   const usableY = Math.max(0, p.structure_width - 2 * p.edge_offset);
 
+  const flush = fitsFlush(p);
+  const yAxis = legLayout(usableX, d, spacing, flush);
+  const xAxis = legLayout(usableY, d, spacing, flush);
+
   const yLay: LayerLayout = {
     uLength: p.fit_to_structure ? usableY : p.u_shape_length,
-    uCount: Math.floor(Math.max(0, usableX - d) / spacing) + 1,
+    uCount: yAxis.count,
+    pitch: yAxis.pitch,
   };
   const xLay: LayerLayout = p.alternate_layer_rotation
     ? {
         uLength: p.fit_to_structure ? usableX : p.u_shape_length,
-        uCount: Math.floor(Math.max(0, usableY - d) / spacing) + 1,
+        uCount: xAxis.count,
+        pitch: xAxis.pitch,
       }
     : yLay;
 

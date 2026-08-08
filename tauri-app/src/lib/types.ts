@@ -73,6 +73,16 @@ export type UTurnPhase = "auto" | "aligned" | "mirrored";
  *  its outermost legs land on the boundary. */
 export type EdgeFit = "centred" | "flush";
 
+/** Which pair of scaffold faces the silver plates attach to.
+ *  `y` = the front/back terminals (default), `x` = left/right, `z` = bottom/top. */
+export type ElectrodeAxis = "x" | "y" | "z";
+
+/** Which of the two faces along {@link ElectrodeAxis} get a plate. */
+export type ElectrodeSides = "both" | "min" | "max" | "none";
+
+/** Where a plate sits inside the scaffold face when it is smaller than it. */
+export type ElectrodeAlign = "min" | "center" | "max";
+
 export interface PShapeScaffoldParams {
   structure_length: number;
   structure_width:  number;
@@ -114,8 +124,22 @@ export interface PShapeScaffoldParams {
   electrode_thickness:     number;
   electrode_corner_radius: number;
   electrode_corner_mode:   "corners" | "full";
+  /** Footprint width (mm), measured face-on. 0 = follow the scaffold (flush). */
   electrode_width:         number;
+  /** Footprint height (mm), measured face-on. 0 = follow the scaffold (flush). */
   electrode_height:        number;
+  /** Which pair of scaffold faces carries the plates. */
+  electrode_axis:          ElectrodeAxis;
+  /** Which of those two faces get a plate. */
+  electrode_sides:         ElectrodeSides;
+  /** Uniform in-plane grow (+) / shrink (−) of the flush footprint, mm. */
+  electrode_margin:        number;
+  electrode_align_width:   ElectrodeAlign;
+  electrode_align_height:  ElectrodeAlign;
+  electrode_offset_width:  number;
+  electrode_offset_height: number;
+  /** Stand-off along the plate normal: 0 = flush, >0 = air gap, <0 = pressed in. */
+  electrode_gap:           number;
   fuse_layers:             boolean;
 }
 
@@ -163,6 +187,14 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   electrode_corner_mode:   "corners",
   electrode_width:         0.0,
   electrode_height:        0.0,
+  electrode_axis:          "y",
+  electrode_sides:         "both",
+  electrode_margin:        0.0,
+  electrode_align_width:   "center",
+  electrode_align_height:  "center",
+  electrode_offset_width:  0.0,
+  electrode_offset_height: 0.0,
+  electrode_gap:           0.0,
   fuse_layers:             false,
 };
 

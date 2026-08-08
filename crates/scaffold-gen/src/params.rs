@@ -30,10 +30,11 @@ pub enum EdgeFit {
     /// structure boundary, so layers of the two orientations end flush at
     /// different offsets.
     Centred,
-    /// Stretch each orientation's pitch just enough to put its outermost legs
-    /// on the boundary.  Every side comes out flush, at the cost of the two
-    /// orientations no longer sharing exactly the same pitch.  The leg *count*
-    /// still comes from the entered pitch, so density is preserved.
+    /// Move each orientation's pitch to the nearest value that puts its
+    /// outermost legs on the boundary — widening or tightening, whichever is
+    /// the smaller departure from what was entered.  Every side comes out
+    /// flush, at the cost of the two orientations no longer sharing exactly the
+    /// same pitch.
     Flush,
 }
 

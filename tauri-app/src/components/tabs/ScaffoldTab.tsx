@@ -7,7 +7,8 @@ import { Slider }   from "@/components/ui/Slider";
 import { Button }   from "@/components/ui/Button";
 import { Switch }   from "@/components/ui/Toggle";
 import { NumberField, sanitizeNumeric } from "@/components/ui/NumberField";
-import { SciLabel, SYM } from "@/lib/sci";
+import { SciLabel, SYM, SYM_PLAIN } from "@/lib/sci";
+import { fitsFlush, legLayout } from "@/lib/scaffoldMetrics";
 import { useApp }   from "@/store";
 import {
   type GcodeExportResult, type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
@@ -34,6 +35,7 @@ function floorToStep(v: number, step: number) {
 function ceilToStep(v: number, step: number) {
   return Math.ceil((v - 1e-9) / step) * step;
 }
+
 
 const OrthogonalIcon = ({ className }: { className?: string }) => (
   <svg
@@ -113,6 +115,18 @@ export function ScaffoldTab() {
         (layout.x_oriented.usable_extent - layout.x_oriented.used_extent) / 2,
       )
     : 0;
+
+  // Flush reaches the boundary by moving the pitch off the entered hₚ, and the
+  // two orientations tile different axes, so they land on different pitches.
+  // The readout keeps showing what was entered, which would otherwise make the
+  // adjustment invisible — on a scaffold the pitch *is* the pore size.
+  const builtPitchL = layout?.y_oriented.effective_pitch ?? params.filament_spacing;
+  const builtPitchW = params.alternate_layer_rotation
+    ? (layout?.x_oriented.effective_pitch ?? params.filament_spacing)
+    : builtPitchL;
+  const pitchWasAdjusted = !!layout && (
+    Math.abs(builtPitchL - params.filament_spacing) > 5e-4 ||
+    Math.abs(builtPitchW - params.filament_spacing) > 5e-4);
 
   const singleLayer   = params.layer_count <= 1;
   const totalHeight   = (params.layer_count - 1) * params.layer_spacing + params.filament_diameter;
@@ -313,26 +327,34 @@ export function ScaffoldTab() {
     const usableY = Math.max(0, width  - 2 * sanitized.edge_offset);
 
     // Build lightweight layout objects (mirrors Rust orientation_layout).
+    // Flush moves the pitch off the entered one, so each orientation carries
+    // the pitch it is actually built at — that is what the connector runs cost.
+    const flush = fitsFlush(sanitized);
+    const yAxis = legLayout(usableX, d, spacing, flush);
+    const xAxis = legLayout(usableY, d, spacing, flush);
+
     const yLay = {
       u_length: sanitized.fit_to_structure ? usableY : sanitized.u_shape_length,
-      u_count:  Math.floor(Math.max(0, usableX - d) / spacing) + 1,
+      u_count:  yAxis.count,
+      pitch:    yAxis.pitch,
     };
     const xLay = sanitized.alternate_layer_rotation ? {
       u_length: sanitized.fit_to_structure ? usableX : sanitized.u_shape_length,
-      u_count:  Math.floor(Math.max(0, usableY - d) / spacing) + 1,
+      u_count:  xAxis.count,
+      pitch:    xAxis.pitch,
     } : yLay;
 
     // Reuse the same calculateLayerLength that drives the live display,
     // but with overridden diameter/spacing injected via a thin wrapper.
-    const layerLen = (lObj: { u_count: number; u_length: number }): number => {
+    const layerLen = (lObj: { u_count: number; u_length: number; pitch: number }): number => {
       const N = lObj.u_count;
       if (N === 0) return 0;
       const legLen = Math.max(0, lObj.u_length - d);
       let len = N * legLen;
       if (N > 1) {
-        len += (N - 1) * spacing;
+        len += (N - 1) * lObj.pitch;
         if (sanitized.line_path_radius > 1e-6) {
-          const R = Math.min(sanitized.line_path_radius, Math.min(legLen, spacing) * 0.45);
+          const R = Math.min(sanitized.line_path_radius, Math.min(legLen, lObj.pitch) * 0.45);
           len -= 2 * (N - 1) * (2 - Math.PI / 2) * R;
         }
       }
@@ -528,7 +550,18 @@ export function ScaffoldTab() {
 
       const updated = await invoke<PShapeScaffoldParams>("snap_scaffold_pitch", { params });
       setScaffold(sanitizeScaffold(updated));
-      setStatus({ ok: true, msg: "Suggested clean-tile spacing and clamped dependent radii" });
+      // Name every field it moved.  Suggest rewrites the pitch *and* the layer
+      // height, and a value changing under you with no explanation reads as a
+      // bug in the app rather than as the button doing its job.
+      const moved = [
+        [SYM_PLAIN.hp, params.filament_spacing, updated.filament_spacing],
+        [SYM_PLAIN.hl, params.layer_spacing, updated.layer_spacing],
+      ] as const;
+      const msg = moved
+        .filter(([, from, to]) => Math.abs(from - to) > 5e-4)
+        .map(([sym, from, to]) => `${sym} ${from.toFixed(3)} → ${to.toFixed(3)} mm`)
+        .join(" · ");
+      setStatus({ ok: true, msg: msg ? `Suggested · ${msg}` : "Already the closest fit — nothing to change" });
     } catch (e) {
       console.error(e);
       setStatus({ ok: false, msg: String(e) });
@@ -749,6 +782,20 @@ export function ScaffoldTab() {
           onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, spacing: locked }))}
           onChange={(v) => commitScaffold({ filament_spacing: v, u_shape_width: v })}
         />
+        {pitchWasAdjusted && (
+          <p className="text-[11px] text-muted-foreground -mt-0.5">
+            {/* At least 3 decimals: at 1 the readout would show the built pitch
+                as the entered one and the line would read as nonsense. */}
+            {params.alternate_layer_rotation
+              ? t("scaffold.built_pitch_both", {
+                  l: builtPitchL.toFixed(Math.max(3, precision)),
+                  w: builtPitchW.toFixed(Math.max(3, precision)),
+                })
+              : t("scaffold.built_pitch_one", {
+                  value: builtPitchL.toFixed(Math.max(3, precision)),
+                })}
+          </p>
+        )}
         <Switch
           label={t("scaffold.line_path_radius")}
           hint={t("scaffold.line_path_radius_hint", { min: minLinePathRadius.toFixed(2), max: maxLinePathRadius.toFixed(2) })}

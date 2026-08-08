@@ -13,6 +13,7 @@ import {
   assembleFigureSvg, imagePanel, panelLabel, leaderWithShelf, labelWidth,
   drawHandle,
 } from "@/lib/figureSvg";
+import { planElectrodePlates } from "@/lib/electrodes";
 import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
 import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -870,36 +871,38 @@ export function FiguresTab() {
         "ptr_trimmed"
       );
 
+      // Electrode pointers follow the plates wherever they are placed: the same
+      // planner the kernel and the viewport use gives their real centres, so a
+      // left/right or top/bottom pair is labelled as correctly as the default
+      // front/back pair.
       const boundsMinY = params.trim_enabled ? yMin : lYStart;
       const boundsMaxY = params.trim_enabled ? yMax : lYEnd;
 
       const cfgElectrode = customDimensions["ptr_electrode"] || getDefaultDimensionConfigs()["ptr_electrode"];
       const electrodeX = cfgElectrode.ptrX;
       const electrodeY = cfgElectrode.ptrY;
-      if (hasLeftY) {
-        const elecCenterLocal = [cx, boundsMinY - params.electrode_thickness / 2, cz] as [number, number, number];
+      const platesForFig = planElectrodePlates(params, {
+        lo: [lXStart, boundsMinY, z0],
+        hi: [lXEnd, boundsMaxY, z1],
+      });
+      platesForFig.forEach((plate, i) => {
+        const elecCenterLocal = [
+          (plate.lo[0] + plate.hi[0]) / 2,
+          (plate.lo[1] + plate.hi[1]) / 2,
+          (plate.lo[2] + plate.hi[2]) / 2,
+        ] as [number, number, number];
+        // Fan the leaders out to opposite sides so a pair does not overlap.
+        const dir = i === 0 && platesForFig.length > 1 ? -1 : 1;
         const pElec = projC(elecCenterLocal);
         body += drawPointer(
           pElec,
-          { x: pElec.x - electrodeX * st.k, y: pElec.y - electrodeY * st.k },
+          { x: pElec.x + dir * electrodeX * st.k, y: pElec.y + dir * electrodeY * st.k },
           cfgElectrode.labelText,
-          -electrodeX < 0 ? "end" : -electrodeX > 0 ? "start" : "middle",
+          dir * electrodeX < 0 ? "end" : dir * electrodeX > 0 ? "start" : "middle",
           stIso,
           "ptr_electrode"
         );
-      }
-      if (hasRightY) {
-        const elecCenterLocal = [cx, boundsMaxY + params.electrode_thickness / 2, cz] as [number, number, number];
-        const pElec = projC(elecCenterLocal);
-        body += drawPointer(
-          pElec,
-          { x: pElec.x + electrodeX * st.k, y: pElec.y + electrodeY * st.k },
-          cfgElectrode.labelText,
-          electrodeX < 0 ? "end" : electrodeX > 0 ? "start" : "middle",
-          stIso,
-          "ptr_electrode"
-        );
-      }
+      });
 
       const activeTitle = customTitle || "";
       const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
