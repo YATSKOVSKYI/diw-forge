@@ -16,6 +16,7 @@ import {
   type ExportResult,
   type GcodeExportResult,
 } from "@/lib/types";
+import { electrodeBrepParams } from "@/lib/electrodes";
 import { rebuildAndSortParseResult } from "@/lib/transform";
 import { cn } from "@/lib/utils";
 
@@ -130,12 +131,7 @@ export function ExportTab() {
         trim_enabled:        false,
         trim_offset:         scaffold.applied_trim_offset ?? scaffold.trim_offset,
         trim_side:           scaffold.trim_side,
-        electrodes_enabled:      scaffold.electrodes_enabled,
-        electrode_thickness:     scaffold.electrode_thickness,
-        electrode_corner_radius: scaffold.electrode_corner_radius ?? 0,
-        electrode_corner_mode:   scaffold.electrode_corner_mode ?? "vertical",
-        electrode_width:         scaffold.electrode_width,
-        electrode_height:        scaffold.electrode_height,
+        ...electrodeBrepParams(scaffold),
         fuse_layers:             fuseLayers,
         layer_spacing:       scaffold.layer_spacing,
         imported_mode:           importedMode,

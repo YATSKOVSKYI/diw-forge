@@ -2,7 +2,7 @@ use slotmap::Key;
 use cadcore::{
     math::{Point3, Vec3, UnitVec3, Frame3},
     geom::{Plane3, CylSurf, SphereSurf, TorusSurf},
-    topo::{BRep, Face, FaceGeom, FaceNormal, FaceExtent, EdgeGeom},
+    topo::{BRep, Face, FaceGeom, FaceNormal, FaceExtent, EdgeGeom, PrismAxis},
 };
 use serde::{Serialize, Deserialize};
 
@@ -78,9 +78,9 @@ pub fn tessellate_brep(brep: &BRep) -> Vec<FaceMesh> {
                     tessellate_cylinder(cyl, *length, z_offset, *arc_start_angle, *arc_end_angle, *arc_ref_dir, normal_scale, &mut positions, &mut normals, &mut indices);
                 }
             }
-            FaceExtent::RoundedRectCap { xmin, xmax, zmin, zmax, radius, y, plus_y } => {
+            FaceExtent::RoundedRectCap { axis, umin, umax, vmin, vmax, radius, w, plus } => {
                 if let FaceGeom::Plane(plane) = &face.geom {
-                    tessellate_rounded_rect_cap(plane, *xmin, *xmax, *zmin, *zmax, *radius, *y, *plus_y, normal_scale, &mut positions, &mut normals, &mut indices);
+                    tessellate_rounded_rect_cap(plane, *axis, *umin, *umax, *vmin, *vmax, *radius, *w, *plus, normal_scale, &mut positions, &mut normals, &mut indices);
                 }
             }
             FaceExtent::TorusFillet { start_circle, end_circle } => {
@@ -362,32 +362,55 @@ fn tessellate_polygon(
     }
 }
 
+/// Cap face of a rounded plate (electrode).  The outline is built directly in
+/// world space from the prism's own `(u, v, w)` basis, so it is exact for X-,
+/// Y- and Z-normal plates alike, and the fillets are drawn as real arcs instead
+/// of being squared off.
+#[allow(clippy::too_many_arguments)]
 fn tessellate_rounded_rect_cap(
     plane: &Plane3,
-    xmin: f64,
-    xmax: f64,
-    zmin: f64,
-    zmax: f64,
-    _radius: f64,
-    y: f64,
-    plus_y: bool,
+    axis: PrismAxis,
+    umin: f64,
+    umax: f64,
+    vmin: f64,
+    vmax: f64,
+    radius: f64,
+    w: f64,
+    plus: bool,
     n_scale: f32,
     positions: &mut Vec<f32>,
     normals: &mut Vec<f32>,
     indices: &mut Vec<u32>,
 ) {
-    // Round rectangle cap acts as a plain flat box face for rendering convenience
-    let norm_dir = if plus_y { plane.frame.y } else { -plane.frame.y };
-    let n = to_f32_3(norm_dir.as_vec() * n_scale as f64);
+    let r = radius.max(0.0).min(((umax - umin) * 0.5).min((vmax - vmin) * 0.5));
+    let p = |u: f64, v: f64| axis.point(u, v, w);
 
-    // The face lies in XZ plane (relative to parent frame) at Y = y
-    // Compute 4 corner points
-    let p00 = plane.frame.origin + plane.frame.x.as_vec() * xmin + plane.frame.y.as_vec() * y + plane.frame.z.as_vec() * zmin;
-    let p10 = plane.frame.origin + plane.frame.x.as_vec() * xmax + plane.frame.y.as_vec() * y + plane.frame.z.as_vec() * zmin;
-    let p11 = plane.frame.origin + plane.frame.x.as_vec() * xmax + plane.frame.y.as_vec() * y + plane.frame.z.as_vec() * zmax;
-    let p01 = plane.frame.origin + plane.frame.x.as_vec() * xmin + plane.frame.y.as_vec() * y + plane.frame.z.as_vec() * zmax;
+    let mut pts: Vec<Point3> = Vec::new();
+    if r <= 1.0e-9 {
+        pts.extend([p(umin, vmin), p(umax, vmin), p(umax, vmax), p(umin, vmax)]);
+    } else {
+        // Corner centres in CCW order with the arc's start angle, matching the
+        // quarter-cylinder fillets of the solid.
+        const SEGS: usize = 6;
+        let corners = [
+            (umax - r, vmin + r, -std::f64::consts::FRAC_PI_2), // bottom-right
+            (umax - r, vmax - r, 0.0),                          // top-right
+            (umin + r, vmax - r, std::f64::consts::FRAC_PI_2),  // top-left
+            (umin + r, vmin + r, std::f64::consts::PI),         // bottom-left
+        ];
+        for (cu, cv, a0) in corners {
+            for i in 0..=SEGS {
+                let a = a0 + (i as f64 / SEGS as f64) * std::f64::consts::FRAC_PI_2;
+                pts.push(p(cu + r * a.cos(), cv + r * a.sin()));
+            }
+        }
+    }
 
-    let pts = vec![p00, p10, p11, p01];
+    // The profile above is CCW in the uv-plane as seen from −axis; the +axis cap
+    // needs the opposite traversal so its triangles keep facing outward.
+    if plus {
+        pts.reverse();
+    }
     tessellate_polygon(plane, &pts, n_scale, positions, normals, indices);
 }
 

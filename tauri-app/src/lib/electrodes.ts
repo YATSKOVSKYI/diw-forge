@@ -1,0 +1,235 @@
+/**
+ * Silver-plate electrode placement — the TypeScript mirror of
+ * `crates/brep/src/electrodes.rs`.
+ *
+ * The kernel is the authority: it is what the exported STEP contains.  This
+ * module exists so the viewport preview and the export agree exactly, and so the
+ * electrode half of `BrepParams` is built in one place instead of being retyped
+ * at every `invoke` site.  **Keep the two files in step** — every rule here has a
+ * one-to-one counterpart in `electrodes.rs`.
+ */
+
+import type { ElectrodeAlign, ElectrodeAxis, PShapeScaffoldParams } from "./types";
+
+/** World axis indices: 0 = X, 1 = Y, 2 = Z. */
+export type AxisIndex = 0 | 1 | 2;
+
+/** An axis-aligned box in world space. */
+export interface Box3Tuple {
+  lo: [number, number, number];
+  hi: [number, number, number];
+}
+
+/** One planned plate: its world AABB plus the name the kernel gives its solid. */
+export interface ElectrodePlate extends Box3Tuple {
+  label: string;
+}
+
+/** World axis the plates' normal runs along. */
+export function normalIndex(axis: ElectrodeAxis): AxisIndex {
+  return axis === "x" ? 0 : axis === "z" ? 2 : 1;
+}
+
+/** World axis the plate's *width* runs along — horizontal when seen face-on. */
+export function widthIndex(axis: ElectrodeAxis): AxisIndex {
+  return axis === "x" ? 1 : 0;
+}
+
+/** World axis the plate's *height* runs along — vertical when seen face-on
+ *  (depth, for a top/bottom plate). */
+export function heightIndex(axis: ElectrodeAxis): AxisIndex {
+  return axis === "z" ? 1 : 2;
+}
+
+/** Which world axis the corner fillets run parallel to, i.e. which edges get
+ *  rounded.  `corners` rounds the plate outline; the legacy `vertical` mode
+ *  always rounds the world-Z edges. */
+export function filletAxis(axis: ElectrodeAxis, mode: string): AxisIndex {
+  return mode === "vertical" ? 2 : normalIndex(axis);
+}
+
+function place(
+  lo: number,
+  hi: number,
+  size: number,
+  align: ElectrodeAlign,
+): [number, number] {
+  if (align === "min") return [lo, lo + size];
+  if (align === "max") return [hi - size, hi];
+  const c = (lo + hi) / 2;
+  return [c - size / 2, c + size / 2];
+}
+
+/**
+ * Work out where the plates go, given the scaffold's physical envelope (the
+ * surface bounding box the plates must be flush with).
+ *
+ * Returns one AABB per requested side — empty when the electrodes are off, the
+ * sides are `none`, or the footprint would collapse to nothing.
+ */
+export function planElectrodePlates(
+  s: PShapeScaffoldParams,
+  env: Box3Tuple,
+): ElectrodePlate[] {
+  const thickness = s.electrode_thickness;
+  const sides = s.electrode_sides ?? "both";
+  if (!s.electrodes_enabled || thickness <= 0 || sides === "none") return [];
+
+  const axis = s.electrode_axis ?? "y";
+  const na = normalIndex(axis);
+  const wa = widthIndex(axis);
+  const ha = heightIndex(axis);
+  const margin = s.electrode_margin ?? 0;
+
+  const span = (
+    ax: AxisIndex,
+    explicit: number,
+    align: ElectrodeAlign,
+    offset: number,
+  ): [number, number] | null => {
+    const refLo = env.lo[ax] - margin;
+    const refHi = env.hi[ax] + margin;
+    const size = explicit > 0 ? explicit : refHi - refLo;
+    if (size <= 0) return null;
+    const [lo, hi] = place(refLo, refHi, size, align);
+    return [lo + offset, hi + offset];
+  };
+
+  const w = span(
+    wa,
+    s.electrode_width,
+    s.electrode_align_width ?? "center",
+    s.electrode_offset_width ?? 0,
+  );
+  const h = span(
+    ha,
+    s.electrode_height,
+    s.electrode_align_height ?? "center",
+    s.electrode_offset_height ?? 0,
+  );
+  if (!w || !h) return [];
+
+  const gap = s.electrode_gap ?? 0;
+  const plates: ElectrodePlate[] = [];
+  const push = (maxSide: boolean) => {
+    const inner = maxSide ? env.hi[na] + gap : env.lo[na] - gap;
+    const [nLo, nHi] = maxSide
+      ? [inner, inner + thickness]
+      : [inner - thickness, inner];
+    const lo: [number, number, number] = [0, 0, 0];
+    const hi: [number, number, number] = [0, 0, 0];
+    lo[na] = nLo;
+    hi[na] = nHi;
+    lo[wa] = w[0];
+    hi[wa] = w[1];
+    lo[ha] = h[0];
+    hi[ha] = h[1];
+    plates.push({ lo, hi, label: plateLabel(axis, maxSide) });
+  };
+
+  if (sides === "min" || sides === "both") push(false);
+  if (sides === "max" || sides === "both") push(true);
+  return plates;
+}
+
+/** Solid name the kernel writes into the STEP file. */
+export function plateLabel(axis: ElectrodeAxis, maxSide: boolean): string {
+  if (axis === "y") return maxSide ? "electrode_right" : "electrode_left";
+  if (axis === "x") return maxSide ? "electrode_back" : "electrode_front";
+  return maxSide ? "electrode_top" : "electrode_bottom";
+}
+
+/**
+ * The electrode half of `BrepParams`, exactly as the kernel expects it.
+ *
+ * Every `invoke` that builds B-Rep geometry must spread this in — the placement
+ * fields are `#[serde(default)]` on the Rust side, so a missing one silently
+ * falls back to legacy behaviour instead of erroring.
+ */
+export function electrodeBrepParams(s: PShapeScaffoldParams) {
+  return {
+    electrodes_enabled: s.electrodes_enabled,
+    electrode_thickness: s.electrode_thickness,
+    electrode_corner_radius: s.electrode_corner_radius ?? 0,
+    electrode_corner_mode: s.electrode_corner_mode ?? "corners",
+    electrode_width: s.electrode_width,
+    electrode_height: s.electrode_height,
+    electrode_axis: s.electrode_axis ?? "y",
+    electrode_sides: s.electrode_sides ?? "both",
+    electrode_margin: s.electrode_margin ?? 0,
+    electrode_align_width: s.electrode_align_width ?? "center",
+    electrode_align_height: s.electrode_align_height ?? "center",
+    electrode_offset_width: s.electrode_offset_width ?? 0,
+    electrode_offset_height: s.electrode_offset_height ?? 0,
+    electrode_gap: s.electrode_gap ?? 0,
+  };
+}
+
+/** i18n key suffixes for the two sides of an axis, used to label the buttons. */
+export const SIDE_LABEL_KEYS: Record<ElectrodeAxis, [string, string]> = {
+  x: ["front", "back"],
+  y: ["left", "right"],
+  z: ["bottom", "top"],
+};
+
+/** World-axis letters, for labelling the width/height controls. */
+export const AXIS_LETTERS = ["X", "Y", "Z"] as const;
+
+/** The letters of the two in-plane axes of a plate, e.g. `{width:"X",height:"Z"}`
+ *  for the default front/back terminals. */
+export function axisLetters(axis: ElectrodeAxis): { width: string; height: string } {
+  return {
+    width: AXIS_LETTERS[widthIndex(axis)],
+    height: AXIS_LETTERS[heightIndex(axis)],
+  };
+}
+
+/**
+ * Envelope estimated from the scaffold parameters alone.
+ *
+ * The kernel and the viewport use the *real* swept envelope; this is only for
+ * seeding the manual size fields before any geometry exists, so a parametric
+ * approximation is the right amount of precision.
+ */
+export function estimatedEnvelope(s: PShapeScaffoldParams): Box3Tuple {
+  const zTop = s.layer_spacing * Math.max(0, s.layer_count - 1) + s.filament_diameter;
+  return {
+    lo: [0, 0, 0],
+    hi: [s.structure_length, s.structure_width, zTop],
+  };
+}
+
+/** Flush footprint of a plate (mm), rounded to 0.01 mm — the value the manual
+ *  width/height fields start from so switching to manual changes nothing. */
+export function autoFootprint(s: PShapeScaffoldParams): {
+  width: number;
+  height: number;
+} {
+  const axis = s.electrode_axis ?? "y";
+  const env = estimatedEnvelope(s);
+  const margin = s.electrode_margin ?? 0;
+  const size = (ax: AxisIndex) => {
+    const v = env.hi[ax] - env.lo[ax] + 2 * margin;
+    return Math.max(0.5, Math.round(v * 100) / 100);
+  };
+  return { width: size(widthIndex(axis)), height: size(heightIndex(axis)) };
+}
+
+/** Everything the "reset fit" button puts back to its default. */
+export const ELECTRODE_FIT_DEFAULTS = {
+  electrode_width: 0,
+  electrode_height: 0,
+  electrode_margin: 0,
+  electrode_gap: 0,
+  electrode_align_width: "center",
+  electrode_align_height: "center",
+  electrode_offset_width: 0,
+  electrode_offset_height: 0,
+} satisfies Partial<PShapeScaffoldParams>;
+
+/** True when any fit/placement knob has been moved off its default — drives the
+ *  visibility of the reset button. */
+export function isElectrodeFitTouched(s: PShapeScaffoldParams): boolean {
+  return (Object.keys(ELECTRODE_FIT_DEFAULTS) as (keyof typeof ELECTRODE_FIT_DEFAULTS)[])
+    .some((k) => (s[k] ?? ELECTRODE_FIT_DEFAULTS[k]) !== ELECTRODE_FIT_DEFAULTS[k]);
+}

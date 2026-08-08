@@ -47,6 +47,8 @@ fn base_params(hl: f32) -> PShapeScaffoldParams {
         line_path_radius: 0.0, // sharp U-turns: isolate the inter-layer junction geometry
         alternate_layer_rotation: true,
         alternate_path_direction: false,
+        u_turn_phase: scaffold_gen::UTurnPhase::Auto,
+        edge_fit: scaffold_gen::EdgeFit::Centred,
         fit_to_structure: true,
         extend_leg_ends: false,
         clean_layer_start: false,

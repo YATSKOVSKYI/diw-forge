@@ -123,17 +123,18 @@ fn is_point_on_face(q: Point3, face: &Face) -> bool {
                 }
             }
         }
-        FaceExtent::RoundedRectCap { xmin, xmax, zmin, zmax, radius: _, y, plus_y: _ } => {
-            if let FaceGeom::Plane(plane) = &face.geom {
-                // Approximate rounded cap as a plain bounding box face
-                let proj_x = plane.frame.x.dot_vec(q - plane.frame.origin);
-                let proj_z = plane.frame.z.dot_vec(q - plane.frame.origin);
-                let proj_y = plane.frame.y.dot_vec(q - plane.frame.origin);
-                return (proj_y - *y).abs() <= 1.0e-4
-                    && proj_x >= *xmin - 1.0e-4
-                    && proj_x <= *xmax + 1.0e-4
-                    && proj_z >= *zmin - 1.0e-4
-                    && proj_z <= *zmax + 1.0e-4;
+        FaceExtent::RoundedRectCap { axis, umin, umax, vmin, vmax, radius: _, w, plus: _ } => {
+            if let FaceGeom::Plane(_) = &face.geom {
+                // The cap's extents live in the prism's own (u, v, w) basis, so
+                // the test is a plain world-space split — valid for X-, Y- and
+                // Z-normal plates.  The corner fillets are ignored (the cap is
+                // treated as its bounding rectangle), as before.
+                let (u, v, wq) = axis.split(q);
+                return (wq - *w).abs() <= 1.0e-4
+                    && u >= *umin - 1.0e-4
+                    && u <= *umax + 1.0e-4
+                    && v >= *vmin - 1.0e-4
+                    && v <= *vmax + 1.0e-4;
             }
         }
         _ => {

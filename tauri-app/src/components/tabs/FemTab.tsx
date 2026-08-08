@@ -1,11 +1,12 @@
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
-import { Section }  from "@/components/ui/Section";
-import { Slider }   from "@/components/ui/Slider";
-import { Switch }   from "@/components/ui/Toggle";
-import { Button }   from "@/components/ui/Button";
-import { useApp }   from "@/store";
+import { Section }   from "@/components/ui/Section";
+import { Segmented } from "@/components/ui/Segmented";
+import { Slider }    from "@/components/ui/Slider";
+import { Switch }    from "@/components/ui/Toggle";
+import { Button }    from "@/components/ui/Button";
+import { useApp }    from "@/store";
 import {
   ShieldCheck,
   Info,
@@ -24,6 +25,9 @@ import {
 } from "lucide-react";
 import {
   sectionVisibilityMask,
+  type ElectrodeAlign,
+  type ElectrodeAxis,
+  type ElectrodeSides,
   type TrimSide,
   type TrimDiagnostics,
   type TrimPlanesInfo,
@@ -31,6 +35,14 @@ import {
   type ToolpathClipDetail,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  autoFootprint as computeAutoFootprint,
+  axisLetters,
+  electrodeBrepParams,
+  ELECTRODE_FIT_DEFAULTS,
+  isElectrodeFitTouched,
+  SIDE_LABEL_KEYS,
+} from "@/lib/electrodes";
 import { sceneRef } from "@/lib/sceneRef";
 import { FemSimulation } from "@/components/tabs/FemSimulation";
 
@@ -363,6 +375,26 @@ export function FemTab() {
 
   const stepVal = precision === 4 ? 0.0001 : precision === 3 ? 0.001 : precision === 2 ? 0.01 : 0.1;
 
+  // ── Electrode placement, derived from the chosen plate axis ───────────────
+  // The width/height controls are labelled with the world axis they actually
+  // move along, which changes as soon as the plates move to another face.
+  const electrodeAxis  = scaffold.electrode_axis ?? "y";
+  const sideKeys       = SIDE_LABEL_KEYS[electrodeAxis];
+  const axisLabels     = axisLetters(electrodeAxis);
+  const autoFootprint  = computeAutoFootprint(scaffold);
+  const electrodeFitTouched = isElectrodeFitTouched(scaffold);
+  /** min / centre / max choices, named after the axis they slide along. */
+  const alignOptions = (
+    which: "width" | "height",
+  ): { value: ElectrodeAlign; label: string }[] => {
+    const axis = which === "width" ? axisLabels.width : axisLabels.height;
+    return [
+      { value: "min",    label: t("fem.align_min", { axis }) },
+      { value: "center", label: t("fem.align_center") },
+      { value: "max",    label: t("fem.align_max", { axis }) },
+    ];
+  };
+
   // ── Trim Diagnostics State ────────────────────────────────────────────────
   const fileName = useApp((s) => s.fileName);
   const [diagnostics, setDiagnostics] = useState<TrimDiagnostics | null>(null);
@@ -479,12 +511,7 @@ export function FemTab() {
           trim_enabled: trimActive,
           trim_offset: scaffold.applied_trim_offset ?? scaffold.trim_offset,
           trim_side: scaffold.trim_side,
-          electrodes_enabled:      scaffold.electrodes_enabled,
-          electrode_thickness:     scaffold.electrode_thickness,
-          electrode_corner_radius: scaffold.electrode_corner_radius ?? 0,
-          electrode_corner_mode:   scaffold.electrode_corner_mode ?? "vertical",
-          electrode_width:         scaffold.electrode_width,
-          electrode_height:        scaffold.electrode_height,
+          ...electrodeBrepParams(scaffold),
           fuse_layers: false,
           layer_spacing: scaffold.layer_spacing,
         };
@@ -695,87 +722,167 @@ export function FemTab() {
           onChange={(v) => setScaffold({ electrodes_enabled: v })}
         />
         {scaffold.electrodes_enabled && (
-          <Slider
-            label={t("fem.electrode_thickness")} unit={t("common.mm")}
-            value={scaffold.electrode_thickness}
-            min={0.05} max={5.0} step={stepVal} digits={Math.max(2, precision)}
-            onChange={(v) => setScaffold({ electrode_thickness: v })}
-          />
-        )}
-        {scaffold.electrodes_enabled && (
-          <Switch
-            label={t("fem.custom_electrode_width")}
-            hint={t("fem.custom_electrode_width_hint")}
-            checked={scaffold.electrode_width > 0}
-            onChange={(v) => setScaffold({ electrode_width: v ? Math.round(scaffold.structure_length) : 0 })}
-          />
-        )}
-        {scaffold.electrodes_enabled && scaffold.electrode_width > 0 && (
-          <Slider
-            label={t("fem.electrode_width")} unit={t("common.mm")}
-            value={scaffold.electrode_width}
-            min={1.0} max={100.0} step={stepVal} digits={precision}
-            onChange={(v) => setScaffold({ electrode_width: v })}
-          />
-        )}
-        {scaffold.electrodes_enabled && (
-          <Switch
-            label={t("fem.custom_electrode_height")}
-            hint={t("fem.custom_electrode_height_hint")}
-            checked={scaffold.electrode_height > 0}
-            onChange={(v) => setScaffold({ electrode_height: v ? Math.round(scaffold.layer_spacing * (scaffold.layer_count - 1) + scaffold.filament_diameter) : 0 })}
-          />
-        )}
-        {scaffold.electrodes_enabled && scaffold.electrode_height > 0 && (
-          <Slider
-            label={t("fem.electrode_height")} unit={t("common.mm")}
-            value={scaffold.electrode_height}
-            min={1.0} max={100.0} step={stepVal} digits={precision}
-            onChange={(v) => setScaffold({ electrode_height: v })}
-          />
-        )}
-        {scaffold.electrodes_enabled && (
-          <Slider
-            label={t("fem.corner_fillet_radius")} unit={t("common.mm")}
-            value={scaffold.electrode_corner_radius ?? 0}
-            min={0.0} max={5.0} step={stepVal} digits={Math.max(2, precision)}
-            onChange={(v) => setScaffold({ electrode_corner_radius: v })}
-          />
-        )}
-        {scaffold.electrodes_enabled && (scaffold.electrode_corner_radius ?? 0) > 0 && (
-          <div className="space-y-1.5">
-            <span className="text-[11px] text-muted-foreground leading-none">{t("fem.corner_rounding_mode")}</span>
-            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10">
-              {(["corners", "full"] as const).map((mode) => {
-                const label = mode === "corners" ? t("fem.corner_4_corners") : t("fem.corner_all_edges");
-                const hint  = mode === "corners"
-                  ? t("fem.corner_4_hint")
-                  : t("fem.corner_all_hint");
-                const active = (scaffold.electrode_corner_mode ?? "corners") === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    title={hint}
-                    onClick={() => setScaffold({ electrode_corner_mode: mode })}
-                    className={cn(
-                      "py-1 px-1.5 text-[9px] font-semibold rounded-md transition-all text-center focus:outline-none leading-snug",
-                      active
-                        ? "bg-primary text-primary-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
-                    )}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-[9px] text-muted-foreground leading-normal">
-              {(scaffold.electrode_corner_mode ?? "corners") === "corners"
-                ? t("fem.corner_4_desc")
-                : t("fem.corner_all_desc")}
+          <>
+            {/* ── Placement: which faces carry the plates ───────────────────── */}
+            <Segmented
+              label={t("fem.electrode_axis")}
+              hint={t("fem.electrode_axis_hint")}
+              value={electrodeAxis}
+              options={(["y", "x", "z"] as ElectrodeAxis[]).map((a) => ({
+                value: a,
+                label: t("fem.electrode_axis_" + a),
+              }))}
+              onChange={(v) => setScaffold({ electrode_axis: v as ElectrodeAxis })}
+            />
+            <Segmented
+              label={t("fem.electrode_sides")}
+              hint={t("fem.electrode_sides_hint")}
+              value={scaffold.electrode_sides ?? "both"}
+              options={[
+                { value: "both", label: t("fem.electrode_sides_both") },
+                { value: "min",  label: t("fem.side_" + sideKeys[0]) },
+                { value: "max",  label: t("fem.side_" + sideKeys[1]) },
+                { value: "none", label: t("fem.electrode_sides_none") },
+              ]}
+              onChange={(v) => setScaffold({ electrode_sides: v as ElectrodeSides })}
+            />
+
+            {/* ── Thickness and stand-off along the plate normal ────────────── */}
+            <Slider
+              label={t("fem.electrode_thickness")} unit={t("common.mm")}
+              value={scaffold.electrode_thickness}
+              min={0.05} max={5.0} step={stepVal} digits={Math.max(2, precision)}
+              onChange={(v) => setScaffold({ electrode_thickness: v })}
+            />
+            <Slider
+              label={t("fem.electrode_gap")} unit={t("common.mm")}
+              value={scaffold.electrode_gap ?? 0}
+              min={-2.0} max={5.0} step={stepVal} digits={Math.max(2, precision)}
+              onChange={(v) => setScaffold({ electrode_gap: v })}
+            />
+            <p className="-mt-1 text-[9px] leading-normal text-muted-foreground">
+              {t("fem.electrode_gap_hint")}
             </p>
-          </div>
+
+            {/* ── Fit: flush by default, manual size on demand ──────────────── */}
+            <Slider
+              label={t("fem.electrode_margin")} unit={t("common.mm")}
+              value={scaffold.electrode_margin ?? 0}
+              min={-5.0} max={10.0} step={stepVal} digits={Math.max(2, precision)}
+              onChange={(v) => setScaffold({ electrode_margin: v })}
+            />
+            <p className="-mt-1 text-[9px] leading-normal text-muted-foreground">
+              {t("fem.electrode_margin_hint")}
+            </p>
+
+            <Switch
+              label={t("fem.custom_electrode_width")}
+              hint={t("fem.custom_electrode_width_hint", { axis: axisLabels.width })}
+              checked={scaffold.electrode_width > 0}
+              onChange={(v) =>
+                setScaffold({ electrode_width: v ? autoFootprint.width : 0 })
+              }
+            />
+            {scaffold.electrode_width > 0 && (
+              <>
+                <Slider
+                  label={t("fem.electrode_width")} unit={t("common.mm")}
+                  value={scaffold.electrode_width}
+                  min={0.5} max={200.0} step={stepVal} digits={precision}
+                  onChange={(v) => setScaffold({ electrode_width: v })}
+                />
+                <Segmented
+                  label={t("fem.electrode_align_width")}
+                  value={scaffold.electrode_align_width ?? "center"}
+                  options={alignOptions("width")}
+                  onChange={(v) =>
+                    setScaffold({ electrode_align_width: v as ElectrodeAlign })
+                  }
+                />
+              </>
+            )}
+
+            <Switch
+              label={t("fem.custom_electrode_height")}
+              hint={t("fem.custom_electrode_height_hint", { axis: axisLabels.height })}
+              checked={scaffold.electrode_height > 0}
+              onChange={(v) =>
+                setScaffold({ electrode_height: v ? autoFootprint.height : 0 })
+              }
+            />
+            {scaffold.electrode_height > 0 && (
+              <>
+                <Slider
+                  label={t("fem.electrode_height")} unit={t("common.mm")}
+                  value={scaffold.electrode_height}
+                  min={0.5} max={200.0} step={stepVal} digits={precision}
+                  onChange={(v) => setScaffold({ electrode_height: v })}
+                />
+                <Segmented
+                  label={t("fem.electrode_align_height")}
+                  value={scaffold.electrode_align_height ?? "center"}
+                  options={alignOptions("height")}
+                  onChange={(v) =>
+                    setScaffold({ electrode_align_height: v as ElectrodeAlign })
+                  }
+                />
+              </>
+            )}
+
+            {/* ── Manual nudge ─────────────────────────────────────────────── */}
+            <Slider
+              label={t("fem.electrode_offset_width", { axis: axisLabels.width })}
+              unit={t("common.mm")}
+              value={scaffold.electrode_offset_width ?? 0}
+              min={-50.0} max={50.0} step={stepVal} digits={Math.max(2, precision)}
+              onChange={(v) => setScaffold({ electrode_offset_width: v })}
+            />
+            <Slider
+              label={t("fem.electrode_offset_height", { axis: axisLabels.height })}
+              unit={t("common.mm")}
+              value={scaffold.electrode_offset_height ?? 0}
+              min={-50.0} max={50.0} step={stepVal} digits={Math.max(2, precision)}
+              onChange={(v) => setScaffold({ electrode_offset_height: v })}
+            />
+            {electrodeFitTouched && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setScaffold(ELECTRODE_FIT_DEFAULTS)}
+                className="h-6 w-full gap-1 px-2 text-[9px] font-medium uppercase tracking-wider text-muted-foreground hover:text-foreground"
+              >
+                {t("fem.electrode_reset_fit")}
+              </Button>
+            )}
+
+            {/* ── Corners ──────────────────────────────────────────────────── */}
+            <Slider
+              label={t("fem.corner_fillet_radius")} unit={t("common.mm")}
+              value={scaffold.electrode_corner_radius ?? 0}
+              min={0.0} max={5.0} step={stepVal} digits={Math.max(2, precision)}
+              onChange={(v) => setScaffold({ electrode_corner_radius: v })}
+            />
+            {(scaffold.electrode_corner_radius ?? 0) > 0 && (
+              <div className="space-y-1.5">
+                <Segmented
+                  label={t("fem.corner_rounding_mode")}
+                  value={scaffold.electrode_corner_mode ?? "corners"}
+                  options={[
+                    { value: "corners", label: t("fem.corner_4_corners"), hint: t("fem.corner_4_hint") },
+                    { value: "full",    label: t("fem.corner_all_edges"), hint: t("fem.corner_all_hint") },
+                  ]}
+                  onChange={(v) =>
+                    setScaffold({ electrode_corner_mode: v as "corners" | "full" })
+                  }
+                />
+                <p className="text-[9px] leading-normal text-muted-foreground">
+                  {(scaffold.electrode_corner_mode ?? "corners") === "corners"
+                    ? t("fem.corner_4_desc")
+                    : t("fem.corner_all_desc")}
+                </p>
+              </div>
+            )}
+          </>
         )}
         <Switch
           label={t("fem.fuse_layers")}

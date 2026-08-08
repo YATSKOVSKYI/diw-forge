@@ -36,6 +36,8 @@ import {
   type TransformState,
 } from "./types";
 
+import { filletAxis, planElectrodePlates } from "./electrodes";
+
 type View = "iso" | "top" | "front" | "right";
 import type { FaceMesh } from "./fem";
 
@@ -43,6 +45,13 @@ const SCENE_BACKGROUND: Record<"light" | "dark", number> = {
   light: 0xf8f8fa,
   dark:  0x1b1c22,   // softened — pure-black viewport read too harsh
 };
+
+/** World basis vectors indexed the same way as the electrode axis helpers. */
+const AXIS_BASIS = [
+  new THREE.Vector3(1, 0, 0),
+  new THREE.Vector3(0, 1, 0),
+  new THREE.Vector3(0, 0, 1),
+] as const;
 
 const SHADOW_MAP_SIZE: Record<ShadowQuality, number> = {
   low: 1024,
@@ -3436,41 +3445,31 @@ export class ThreeScene {
     // Create the group
     this.electrodesGroup = new THREE.Group();
 
-    const r = s.filament_diameter / 2;
+    // The scaffold envelope the plates snap to — the same box the kernel builds
+    // in `crates/brep/src/electrodes.rs`.  `cleanXBounds` / `cleanYBounds` are
+    // already PHYSICAL faces, not centrelines: the backend anchors them to the
+    // structural box when the scaffold extents are known and expands the
+    // centreline bbox by one filament radius when they aren't (see `apply_trim`
+    // in commands.rs).  Adding `r` here a second time is what once made the
+    // auto-sized plate a diameter too long and left it floating off the
+    // terminal faces.
+    const envLoY = (s.trim_enabled && s.trim_applied && hasLeftY) ? yMin : yStart;
+    const envHiY = (s.trim_enabled && s.trim_applied && hasRightY) ? yMax : yEnd;
+    const envLoX = (s.trim_enabled && s.trim_applied && hasFrontX) ? xMin : xStart;
+    const envHiX = (s.trim_enabled && s.trim_applied && hasBackX) ? xMax : xEnd;
+    const fallbackH = s.layer_spacing * (s.layer_count - 1) + s.filament_diameter;
+    const envLoZ = this.baseBounds ? this.baseBounds.min.z : 0;
+    const envHiZ = this.baseBounds ? this.baseBounds.max.z : fallbackH;
 
-    const cleanXIsCenterline = !!(s.structure_length && this.cleanXBounds);
-    const cleanYIsCenterline = !!(s.structure_width && this.cleanYBounds);
-
-    // Compute dimensions dynamically based on yMin/yMax or untrimmed boundaries to align perfectly with boundaries
-    const boundsMinY = (s.trim_enabled && s.trim_applied && hasLeftY)
-      ? yMin
-      : (cleanYIsCenterline ? yStart - r : yStart);
-    const boundsMaxY = (s.trim_enabled && s.trim_applied && hasRightY)
-      ? yMax
-      : (cleanYIsCenterline ? yEnd + r : yEnd);
-
-    // Use clean boundaries in X to determine the electrode's bounds, supporting X trimming
-    // If not trimmed, the electrode extends one filament radius past the centerline boundary.
-    const electrodeXMin = (s.trim_enabled && s.trim_applied && hasFrontX)
-      ? xMin
-      : (cleanXIsCenterline ? xStart - r : xStart);
-
-    const electrodeXMax = (s.trim_enabled && s.trim_applied && hasBackX)
-      ? xMax
-      : (cleanXIsCenterline ? xEnd + r : xEnd);
-
-    const autoLength = electrodeXMax - electrodeXMin;
-    const length = s.electrode_width > 0 ? s.electrode_width : autoLength;
-    const thickness = s.electrode_thickness;
-    const autoHeight = this.baseBounds
-      ? (this.baseBounds.max.z - this.baseBounds.min.z)
-      : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter;
-    const height = s.electrode_height > 0 ? s.electrode_height : autoHeight;
-
-    const centerX = (electrodeXMin + electrodeXMax) / 2;
-    const centerZ = this.baseBounds
-      ? (this.baseBounds.min.z + this.baseBounds.max.z) / 2
-      : autoHeight / 2;
+    const plates = planElectrodePlates(s, {
+      lo: [envLoX, envLoY, envLoZ],
+      hi: [envHiX, envHiY, envHiZ],
+    });
+    if (plates.length === 0) {
+      this.modelGroup.add(this.electrodesGroup);
+      this.setFemMode(this.currentFemMode);
+      return;
+    }
 
     // We use a high-fidelity physical material for wowed metallic silver electrodes
     const electrodeMat = new THREE.MeshPhysicalMaterial({
@@ -3486,105 +3485,86 @@ export class ThreeScene {
       electrodeMat.envMap = this.envTarget.texture;
     }
 
-    // Geometry for left and right electrode plates (rounded corners if requested).
+    // Plate geometry, mirroring `build_solid_rounded_plate` / the "full"
+    // Minkowski variant in the kernel:
     //
-    // Two modes:
-    //  "vertical" — only the 4 Z-parallel edges rounded. Top/bottom stay flat.
-    //               Projection: Minkowski in XY only (z is kept unchanged).
-    //  "full"     — all 12 edges and 8 corners rounded (Minkowski sphere sum).
-    //               Projection: Minkowski in all 3 axes.
+    //  "corners" — the four edges parallel to the plate normal are filleted, so
+    //              the plate outline is rounded and its faces stay flat.  Built
+    //              as a 2-D rounded-rect profile extruded along the fillet axis
+    //              (exact arcs, correct per-face normals).
+    //  "full"    — every edge and corner rounded (Minkowski sphere sum).
     //
-    // Both use the same vertex-projection technique on a full-size BoxGeometry
-    // with 10 subdivisions per face for a smooth preview.  The STEP export is
-    // authoritative for the true analytic geometry.
-    const cr   = (s as any).electrode_corner_radius ?? 0;
-    const mode = (s as any).electrode_corner_mode   ?? "corners";
+    // The STEP export remains authoritative for the true analytic geometry.
+    const cr = s.electrode_corner_radius ?? 0;
+    const mode = s.electrode_corner_mode ?? "corners";
+    const fAxis = filletAxis(s.electrode_axis ?? "y", mode);
 
-    const makeElectrodeGeom = (): THREE.BufferGeometry => {
-      if (cr <= 1e-4) return new THREE.BoxGeometry(length, thickness, height);
+    /** Centred plate geometry for a box of `size`, filleted about `fAxis`. */
+    const makeElectrodeGeom = (size: [number, number, number]): THREE.BufferGeometry => {
+      const [sx, sy, sz] = size;
+      if (cr <= 1e-4) return new THREE.BoxGeometry(sx, sy, sz);
 
       if (mode === "full") {
-        // ── Full rounding: all 12 edges + 8 corners via RoundedBoxGeometry ──
-        // r must not exceed half of the smallest dimension.
-        const maxR = Math.min(length, thickness, height) * 0.45;
-        const r    = Math.min(cr, maxR);
+        // All 12 edges + 8 corners; r must not exceed half the smallest side.
+        const r = Math.min(cr, Math.min(sx, sy, sz) * 0.45);
         return r <= 1e-4
-          ? new THREE.BoxGeometry(length, thickness, height)
-          : new RoundedBoxGeometry(length, thickness, height, 6, r);
+          ? new THREE.BoxGeometry(sx, sy, sz)
+          : new RoundedBoxGeometry(sx, sy, sz, 6, r);
       }
 
-      // ── "corners" mode ─────────────────────────────────────────────────────
-      // Rounds the 4 Y-parallel edges of the plate — visible as the four
-      // corners of the XZ cross-section when looking from the front.
-      // Top, bottom, front and back faces remain perfectly flat.
-      //
-      // Strategy: extrude a 2-D rounded-rectangle profile along the Y axis
-      // (electrode thickness). ExtrudeGeometry gives correct per-face normals
-      // and uses exact circular arcs instead of the vertex-projection approach
-      // which produced artifacts on flat faces with insufficient subdivisions.
-      const hw = length / 2;
-      const hh = height / 2;
-      // Clamp so the flat region is at least ~10 % of each half-extent.
-      const r = Math.min(cr, hw * 0.9, hh * 0.9);
-      if (r <= 1e-4) return new THREE.BoxGeometry(length, thickness, height);
+      // Profile plane = the two axes other than the fillet axis, taken in
+      // cyclic order so (a, b, fAxis) stays right-handed.
+      const a = (fAxis + 1) % 3;
+      const b = (fAxis + 2) % 3;
+      const hw = size[a] / 2;
+      const hh = size[b] / 2;
+      const depth = size[fAxis];
+      // Same clamp as the kernel: half of the smaller in-plane extent.
+      const r = Math.min(cr, hw, hh);
+      if (r <= 1e-4) return new THREE.BoxGeometry(sx, sy, sz);
 
-      // 2-D rounded-rectangle in the XY plane (shape.absarc = exact arc).
       const shape = new THREE.Shape();
       shape.moveTo(-hw + r, -hh);
-      shape.lineTo( hw - r, -hh);
-      shape.absarc( hw - r, -hh + r, r, -Math.PI / 2,          0, false);
-      shape.lineTo( hw,  hh - r);
-      shape.absarc( hw - r,  hh - r, r,           0,  Math.PI / 2, false);
-      shape.lineTo(-hw + r,  hh);
-      shape.absarc(-hw + r,  hh - r, r,  Math.PI / 2,     Math.PI, false);
+      shape.lineTo(hw - r, -hh);
+      shape.absarc(hw - r, -hh + r, r, -Math.PI / 2, 0, false);
+      shape.lineTo(hw, hh - r);
+      shape.absarc(hw - r, hh - r, r, 0, Math.PI / 2, false);
+      shape.lineTo(-hw + r, hh);
+      shape.absarc(-hw + r, hh - r, r, Math.PI / 2, Math.PI, false);
       shape.lineTo(-hw, -hh + r);
-      shape.absarc(-hw + r, -hh + r, r,     Math.PI, Math.PI * 1.5, false);
+      shape.absarc(-hw + r, -hh + r, r, Math.PI, Math.PI * 1.5, false);
 
       const geom = new THREE.ExtrudeGeometry(shape, {
-        depth:         thickness,
-        bevelEnabled:  false,
-        steps:         1,
-        curveSegments: 12,   // 12 segments per 90° arc → smooth fillets
+        depth,
+        bevelEnabled: false,
+        steps: 1,
+        curveSegments: 12, // 12 segments per 90° arc → smooth fillets
       });
-
-      // ExtrudeGeometry: profile in XY, extrusion along +Z.
-      // Reorient so the electrode sits correctly in the Z-up world:
-      //   X = scaffold length    (unchanged)
-      //   Y = electrode thickness (extrusion axis)
-      //   Z = scaffold stack height (profile height)
-      //
-      // R_x(+π/2): (x, y, z) → (x, −z, y)
-      //   Profile Y (±hh)           → world Z  ✓
-      //   Extrusion Z (0→thickness) → world −Y (0 → −thickness)
-      // Then translate +thickness/2 in Y to centre the plate around Y = 0.
-      geom.applyMatrix4(new THREE.Matrix4().makeRotationX(Math.PI / 2));
-      geom.applyMatrix4(new THREE.Matrix4().makeTranslation(0, thickness / 2, 0));
+      // ExtrudeGeometry runs 0 → depth along local +Z; centre it, then rotate
+      // the local basis (X→a, Y→b, Z→fAxis) into world space.
+      geom.translate(0, 0, -depth / 2);
+      geom.applyMatrix4(
+        new THREE.Matrix4().makeBasis(AXIS_BASIS[a], AXIS_BASIS[b], AXIS_BASIS[fAxis]),
+      );
       return geom;
     };
-    const leftGeom  = makeElectrodeGeom();
-    const rightGeom = makeElectrodeGeom();
 
-    const leftPlate = new THREE.Mesh(leftGeom, electrodeMat);
-    const rightPlate = new THREE.Mesh(rightGeom, electrodeMat);
-
-    leftPlate.castShadow = true;
-    leftPlate.receiveShadow = true;
-    rightPlate.castShadow = true;
-    rightPlate.receiveShadow = true;
-
-    // Position of left plate: right side flush with boundsMinY
-    const yLeft = boundsMinY - thickness / 2;
-    leftPlate.position.set(centerX, yLeft, centerZ);
-
-    // Position of right plate: left side flush with boundsMaxY
-    const yRight = boundsMaxY + thickness / 2;
-    rightPlate.position.set(centerX, yRight, centerZ);
-
-    if (hasLeftY) {
-      this.electrodesGroup.add(leftPlate);
-    }
-    if (hasRightY) {
-      this.electrodesGroup.add(rightPlate);
+    for (const plate of plates) {
+      const size: [number, number, number] = [
+        plate.hi[0] - plate.lo[0],
+        plate.hi[1] - plate.lo[1],
+        plate.hi[2] - plate.lo[2],
+      ];
+      const mesh = new THREE.Mesh(makeElectrodeGeom(size), electrodeMat);
+      mesh.name = plate.label;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.position.set(
+        (plate.lo[0] + plate.hi[0]) / 2,
+        (plate.lo[1] + plate.hi[1]) / 2,
+        (plate.lo[2] + plate.hi[2]) / 2,
+      );
+      this.electrodesGroup.add(mesh);
     }
 
     // Add electrodesGroup to modelGroup so they follow its transformations (rotate/pan/scale)

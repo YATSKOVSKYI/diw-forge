@@ -7,7 +7,13 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save, open } from "@tauri-apps/plugin-dialog";
-import { type ProjectFileV1, PROJECT_FILE_EXT } from "@/lib/types";
+import {
+  SCAFFOLD_DEFAULTS,
+  type ElectrodeSides,
+  type ProjectFileV1,
+  type PShapeScaffoldParams,
+  PROJECT_FILE_EXT,
+} from "@/lib/types";
 
 const FILTERS = [{ name: "Scaffold Project", extensions: [PROJECT_FILE_EXT] }];
 
@@ -77,6 +83,28 @@ export async function openProjectFromDisk(): Promise<
   }
 }
 
+/**
+ * Fill in parameters added after a project was saved.
+ *
+ * Straight defaults would be wrong for `electrode_sides`: before the plates had
+ * their own placement controls they appeared only where a Y trim plane did, so a
+ * file saved back then means "follow the trim side", not "both".  Deriving it
+ * here keeps an old project looking the way its author left it, and keeps the
+ * controls showing what the kernel will actually build.
+ */
+function migrateScaffold(s: PShapeScaffoldParams): PShapeScaffoldParams {
+  const legacySides: ElectrodeSides =
+    s.trim_side === "left" ? "min"
+    : s.trim_side === "right" ? "max"
+    : s.trim_side === "both" || s.trim_side === "all" || s.trim_side === undefined ? "both"
+    : "none";
+  return {
+    ...SCAFFOLD_DEFAULTS,
+    ...s,
+    electrode_sides: s.electrode_sides ?? legacySides,
+  };
+}
+
 /** Validate + migrate a raw JSON string into a `ProjectFileV1`. */
 export function parseProject(text: string): ProjectFileV1 {
   const raw = JSON.parse(text) as Partial<ProjectFileV1>;
@@ -88,7 +116,10 @@ export function parseProject(text: string): ProjectFileV1 {
     version: 1,
     app: "diw-forge",
     activeId: raw.activeId ?? raw.structures[0]?.id ?? "",
-    structures: raw.structures,
+    structures: raw.structures.map((st) => ({
+      ...st,
+      scaffold: migrateScaffold(st.scaffold),
+    })),
   };
 }
 

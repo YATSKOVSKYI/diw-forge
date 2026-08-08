@@ -39,6 +39,9 @@ use cadcore::{
     topo::BRep,
 };
 
+use crate::electrodes::{
+    plan_electrodes, scaffold_envelope, CornerStyle, ElectrodeSpec,
+};
 use crate::toolpath::Toolpath;
 use gcode_parser::SectionType;
 
@@ -142,12 +145,48 @@ pub struct BrepParams {
     /// Vertical step between consecutive layers, mm.
     #[serde(default)]
     pub layer_spacing: f64,
-    /// Width of silver plate electrodes along the X-axis (0 = auto-calculate).
+    /// Footprint width of the silver plates (mm), measured face-on: along X for
+    /// a front/back or top/bottom plate, along Y for a left/right plate.
+    /// `0` = follow the scaffold envelope (flush).
     #[serde(default)]
     pub electrode_width: f64,
-    /// Height of silver plate electrodes along the Z-axis (0 = auto-calculate).
+    /// Footprint height of the silver plates (mm), measured face-on: along Z for
+    /// a front/back or left/right plate, along Y for a top/bottom plate.
+    /// `0` = follow the scaffold envelope (flush).
     #[serde(default)]
     pub electrode_height: f64,
+
+    // ── Electrode placement ───────────────────────────────────────────────────
+    // All default to the empty string / 0.0, which reproduces the historical
+    // behaviour exactly: centred, flush, on the Y terminals, sides taken from
+    // `trim_side`.  See `crate::electrodes`.
+    /// Which pair of scaffold faces carries the plates: `"y"` (front/back
+    /// terminals, default), `"x"` (left/right) or `"z"` (bottom/top).
+    #[serde(default)]
+    pub electrode_axis: String,
+    /// Which of the two faces get a plate: `"both"`, `"min"`, `"max"`, `"none"`.
+    /// Empty = derive from `trim_side` (legacy).
+    #[serde(default)]
+    pub electrode_sides: String,
+    /// Uniform in-plane grow (+) / shrink (−) of the flush footprint, mm.
+    #[serde(default)]
+    pub electrode_margin: f64,
+    /// Footprint alignment along the width axis: `"min"`, `"center"`, `"max"`.
+    #[serde(default)]
+    pub electrode_align_width: String,
+    /// Footprint alignment along the height axis: `"min"`, `"center"`, `"max"`.
+    #[serde(default)]
+    pub electrode_align_height: String,
+    /// Manual footprint nudge along the width axis, mm.
+    #[serde(default)]
+    pub electrode_offset_width: f64,
+    /// Manual footprint nudge along the height axis, mm.
+    #[serde(default)]
+    pub electrode_offset_height: f64,
+    /// Stand-off along the plate normal, mm: `0` = flush contact, `> 0` = air
+    /// gap, `< 0` = pressed into the scaffold.
+    #[serde(default)]
+    pub electrode_gap: f64,
 
     // ── Imported-part mode ────────────────────────────────────────────────────
     // These knobs are OFF by default so the scaffold pipeline is byte-for-byte
@@ -217,6 +256,14 @@ impl Default for BrepParams {
             layer_spacing: 0.3,
             electrode_width: 0.0,
             electrode_height: 0.0,
+            electrode_axis: String::new(),
+            electrode_sides: String::new(),
+            electrode_margin: 0.0,
+            electrode_align_width: String::new(),
+            electrode_align_height: String::new(),
+            electrode_offset_width: 0.0,
+            electrode_offset_height: 0.0,
+            electrode_gap: 0.0,
             imported_mode: false,
             // New industrial cadcore-union engine ON by default for imported
             // parts: it exports every layer (dense caps, self-overlapping
@@ -530,148 +577,55 @@ pub fn write_brep_step(
 
     // в”Ђв”Ђ Silver electrodes в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
     if params.electrodes_enabled {
-        // Electrode Y positions: the trim planes define the scaffold terminal
-        // faces, so electrodes sit flush against the outermost trim plane.
-        let (y_lo, y_hi) = electrode_y_bounds(params, &capped_tps);
-
-        // ── Electrode XZ footprint: flush with the scaffold filament envelope ──
-        //
-        // The plate must sit flush with the scaffold on all four XZ sides
-        // (top, bottom, left, right).  Each swept filament is a tube of
-        // `params.radius` around its centreline, so the physical envelope
-        // extends exactly one radius past the extreme centreline points.
-        //
-        // Deriving the box straight from the ACTUAL swept toolpath points
-        // (not from structure_length / layer-index math, which is offset by
-        // the first-layer height and the terminal hemispheres) guarantees the
-        // plate is flush with the geometry that is really exported:
-        //   * layer k sits at z = (k+1)·layer_spacing  → z_lo = layer_spacing
-        //   * tube surface adds ±radius on every side.
-        let r = params.radius;
-        let mut x_lo = f64::MAX;
-        let mut x_hi = f64::MIN;
-        let mut z_lo = f64::MAX;
-        let mut z_hi = f64::MIN;
-        for tp in &capped_tps {
-            match tp.feature {
-                SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
-                _ => {}
-            }
-            for p in &tp.points {
-                x_lo = x_lo.min(p[0]);
-                x_hi = x_hi.max(p[0]);
-                z_lo = z_lo.min(p[2]);
-                z_hi = z_hi.max(p[2]);
+        // Placement (axis, sides, footprint, alignment, gap) is solved in
+        // `crate::electrodes` against the scaffold's physical envelope; here we
+        // only turn the resulting AABBs into cadcore solids.
+        let spec = ElectrodeSpec::from_params(params);
+        match scaffold_envelope(params, &capped_tps) {
+            // Degenerate scaffold (no non-sacrificial points): skip the plates
+            // rather than emit a box with garbage extents.
+            None => eprintln!("[brep] electrodes: empty scaffold envelope - skipped"),
+            Some(env) => {
+                for plate in plan_electrodes(&spec, &env) {
+                    let ([xmin, ymin, zmin], [xmax, ymax, zmax]) = (plate.lo, plate.hi);
+                    let name = Some(plate.label.clone());
+                    let built = match plate.corners {
+                        CornerStyle::Sharp => cadcore::ops::build_solid_box(
+                            &mut brep, xmin, xmax, ymin, ymax, zmin, zmax, name,
+                        ),
+                        // Fillet the four edges parallel to `axis` - analytic
+                        // 10-face prism, watertight on every axis.
+                        CornerStyle::Prism(axis) => cadcore::ops::build_solid_rounded_plate(
+                            &mut brep,
+                            axis,
+                            xmin,
+                            xmax,
+                            ymin,
+                            ymax,
+                            zmin,
+                            zmax,
+                            plate.corner_radius,
+                            name,
+                        ),
+                        // Minkowski sphere sum - every edge and corner rounded.
+                        CornerStyle::Full => cadcore::ops::build_solid_rounded_box_full(
+                            &mut brep,
+                            xmin,
+                            xmax,
+                            ymin,
+                            ymax,
+                            zmin,
+                            zmax,
+                            plate.corner_radius,
+                            name,
+                        ),
+                    };
+                    if let Err(err) = built {
+                        eprintln!("[brep] electrode {}: {err}", plate.label);
+                    }
+                }
             }
         }
-        // Guard against an empty point set (degenerate scaffold): skip the
-        // electrodes rather than emit a box with garbage f64::MAX extents.
-        if x_lo.is_finite() && z_lo.is_finite() {
-            let trim_side = params.trim_side.as_deref().unwrap_or("both");
-            let has_left_x = matches!(trim_side, "both_x" | "front" | "all");
-            let has_right_x = matches!(trim_side, "both_x" | "back" | "all");
-
-            let mut xmin = if params.trim_enabled && has_left_x {
-                let mut eff_x = params.trim_offset.max(params.line_path_radius);
-                let min_slab = params.radius * 2.0;
-                eff_x = eff_x.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
-                x_lo + eff_x
-            } else {
-                x_lo - r
-            };
-
-            let mut xmax = if params.trim_enabled && has_right_x {
-                let mut eff_x = params.trim_offset.max(params.line_path_radius);
-                let min_slab = params.radius * 2.0;
-                eff_x = eff_x.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
-                x_hi - eff_x
-            } else {
-                x_hi + r
-            };
-
-            let mut zmin = z_lo - r;
-            let mut zmax = z_hi + r;
-
-            if params.electrode_width > 0.0 {
-                let cx = (xmin + xmax) / 2.0;
-                let half_w = params.electrode_width / 2.0;
-                xmin = cx - half_w;
-                xmax = cx + half_w;
-            }
-
-            if params.electrode_height > 0.0 {
-                let cz = (zmin + zmax) / 2.0;
-                let half_h = params.electrode_height / 2.0;
-                zmin = cz - half_h;
-                zmax = cz + half_h;
-            }
-
-            let th = params.electrode_thickness;
-            let trim_side = params.trim_side.as_deref().unwrap_or("both");
-            let has_left = matches!(trim_side, "both" | "left" | "all");
-            let has_right = matches!(trim_side, "both" | "right" | "all");
-
-            let cr = params.electrode_corner_radius;
-            let mode = params.electrode_corner_mode.as_str();
-
-            // Build function dispatch:
-            //   "full"     → Minkowski sum (all 12 edges + 8 corners)
-            //   "vertical" → Z-parallel edges only (legacy mode)
-            //   anything else (incl. "") → XZ-corners (Y-parallel edges = front-view corners)
-            macro_rules! build_electrode {
-                ($y0:expr, $y1:expr, $label:expr) => {
-                    match mode {
-                        "full" => {
-                            let _ = cadcore::ops::build_solid_rounded_box_full(
-                                &mut brep,
-                                xmin,
-                                xmax,
-                                $y0,
-                                $y1,
-                                zmin,
-                                zmax,
-                                cr,
-                                Some($label.to_string()),
-                            );
-                        }
-                        "vertical" => {
-                            let _ = cadcore::ops::build_solid_rounded_box(
-                                &mut brep,
-                                xmin,
-                                xmax,
-                                $y0,
-                                $y1,
-                                zmin,
-                                zmax,
-                                cr,
-                                Some($label.to_string()),
-                            );
-                        }
-                        _ => {
-                            // Default: XZ corners — round the 4 Y-parallel edges
-                            let _ = cadcore::ops::build_solid_rounded_box_xz(
-                                &mut brep,
-                                xmin,
-                                xmax,
-                                $y0,
-                                $y1,
-                                zmin,
-                                zmax,
-                                cr,
-                                Some($label.to_string()),
-                            );
-                        }
-                    }
-                };
-            }
-
-            if has_left {
-                build_electrode!(y_lo - th, y_lo, "electrode_left");
-            }
-            if has_right {
-                build_electrode!(y_hi, y_hi + th, "electrode_right");
-            }
-        } // end flush-envelope guard
     }
 
     // в”Ђв”Ђ Fuse (geometric Boolean union) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
@@ -1032,48 +986,6 @@ fn cut_normal_at(p: Point3, planes: &[ClipPlane], tolerance: f64) -> Option<Unit
         }
     }
     None
-}
-
-/// Y positions of the electrode contact faces.
-///
-/// When trim is enabled the electrode sits flush against the trim plane
-/// (the structural face minus the offset).  Without trim the electrode
-/// sits at the segment centreline extent.
-fn electrode_y_bounds(params: &BrepParams, tps: &[&Toolpath]) -> (f64, f64) {
-    let get_clean_y_bounds = || {
-        let mut y_min = f64::MAX;
-        let mut y_max = f64::MIN;
-        for tp in tps {
-            match tp.feature {
-                SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
-                _ => {}
-            }
-            for p in &tp.points {
-                y_min = y_min.min(p[1]);
-                y_max = y_max.max(p[1]);
-            }
-        }
-        if y_min.is_finite() {
-            (y_min, y_max)
-        } else {
-            (0.0, params.structure_width.max(20.0))
-        }
-    };
-
-    if params.trim_enabled {
-        let (y_lo, y_hi) = if params.structure_width > 0.0 {
-            let (clean_min, _) = get_clean_y_bounds();
-            (clean_min.min(0.0), params.structure_width)
-        } else {
-            get_clean_y_bounds()
-        };
-        let base_offset = params.trim_offset.max(params.line_path_radius);
-        let min_slab = params.radius * 2.0;
-        let eff_y = base_offset.min(((y_hi - y_lo) - min_slab) * 0.5).max(0.0);
-        (y_lo + eff_y, y_hi - eff_y)
-    } else {
-        get_clean_y_bounds()
-    }
 }
 
 fn cap_toolpaths<'a>(tps: &'a [Toolpath], max: usize) -> Vec<&'a Toolpath> {
@@ -2401,6 +2313,8 @@ mod tests {
     fn step_xz_bounds(step: &str) -> (f64, f64, f64, f64) {
         let (mut x_lo, mut x_hi, mut z_lo, mut z_hi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
         for line in step.lines() {
+            // Vertices only: surface reference points (a plane origin sits at
+            // (0, y, 0), far outside its own face) would blow the bounds up.
             if !line.contains("CARTESIAN_POINT('v',") {
                 continue;
             }
@@ -2499,6 +2413,53 @@ mod tests {
         );
     }
 
+    /// The plate must sit **against** the scaffold's terminal surface, not
+    /// inside it.  Anchoring the contact face to the bare centreline buried the
+    /// plate one filament radius into the outermost row; nothing unions these
+    /// solids downstream, so that overlap is just wrong geometry.
+    #[test]
+    fn electrode_touches_the_terminal_surface_without_overlapping() {
+        let mut scaffold = PShapeScaffoldParams::default();
+        scaffold.layer_count = 4;
+        scaffold.skirt_loops = 0;
+
+        let parsed = generate_p_shape_scaffold(&scaffold).unwrap();
+        let toolpaths = crate::toolpath::extract_toolpaths(&parsed.segments, 0, 0, 0.0, 0, None);
+        assert!(!toolpaths.is_empty(), "scaffold produced no toolpaths");
+
+        let r = scaffold.filament_diameter as f64 * 0.5;
+        let (mut cy_lo, mut cy_hi) = (f64::MAX, f64::MIN);
+        for tp in &toolpaths {
+            for p in &tp.points {
+                cy_lo = cy_lo.min(p[1]);
+                cy_hi = cy_hi.max(p[1]);
+            }
+        }
+        // Filament surface = centreline extent ± one tube radius.
+        let (surf_lo, surf_hi) = (cy_lo - r, cy_hi + r);
+
+        let params = BrepParams {
+            radius: r,
+            structure_length: scaffold.structure_length as f64,
+            structure_width: scaffold.structure_width as f64,
+            layer_spacing: scaffold.layer_spacing as f64,
+            electrodes_enabled: true,
+            electrode_thickness: 0.5,
+            ..BrepParams::default()
+        };
+        let refs: Vec<&Toolpath> = toolpaths.iter().collect();
+        let (y_lo, y_hi) = crate::electrodes::electrode_y_bounds(&params, &refs);
+
+        let tol = 1.0e-9;
+        assert!((y_lo - surf_lo).abs() < tol,
+            "contact face at {y_lo:.4}, expected the filament surface {surf_lo:.4}");
+        assert!((y_hi - surf_hi).abs() < tol,
+            "contact face at {y_hi:.4}, expected the filament surface {surf_hi:.4}");
+        // Plates grow outward from those faces, so they never enter the scaffold.
+        assert!(y_lo - params.electrode_thickness < surf_lo);
+        assert!(y_hi + params.electrode_thickness > surf_hi);
+    }
+
     #[test]
     fn custom_electrode_width_and_height_override() {
         let mut scaffold = PShapeScaffoldParams::default();
@@ -2536,7 +2497,10 @@ mod tests {
             layer_spacing: scaffold.layer_spacing as f64,
             electrodes_enabled: true,
             electrode_thickness: 0.5,
-            electrode_corner_radius: 0.0,
+            // Non-zero so the plate's extreme points are emitted as vertices;
+            // a sharp box reuses cached plane-origin points and would leave
+            // this assertion measuring the scaffold alone.
+            electrode_corner_radius: 0.1,
             electrode_width: custom_w,
             electrode_height: custom_h,
             ..BrepParams::default()
@@ -2572,6 +2536,124 @@ mod tests {
             (gz_hi - expected_z_hi).abs() < tol,
             "plate height override fail: z_max={gz_hi:.4}, expected {expected_z_hi:.4}"
         );
+    }
+
+    /// End-to-end wiring of the placement controls: a Z-axis pair of plates must
+    /// land above and below the filament envelope (not on the Y terminals), and
+    /// the emitted STEP must stay a watertight AP214 shell — the X/Z plates go
+    /// through the generalised cap emitter, so a winding slip would show up here.
+    #[test]
+    fn electrodes_follow_the_selected_axis() {
+        // One straight filament along X: the envelope is exactly bbox ± radius.
+        let r = 0.2_f64;
+        let toolpaths = vec![Toolpath {
+            layer: 0,
+            feature: SectionType::Infill,
+            points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        }];
+        let th = 0.5;
+        let params = BrepParams {
+            radius: r,
+            electrodes_enabled: true,
+            electrode_thickness: th,
+            electrode_axis: "z".into(),
+            electrode_sides: "both".into(),
+            electrode_corner_radius: 0.1,
+            ..BrepParams::default()
+        };
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step = String::from_utf8(out).unwrap();
+
+        let (gx_lo, gx_hi, gz_lo, gz_hi) = step_xz_bounds(&step);
+        let tol = 1.0e-4;
+        // Plates grow outward from the top and bottom of the tube.
+        assert!(
+            (gz_lo - (-r - th)).abs() < tol,
+            "bottom plate at z={gz_lo:.4}, expected {:.4}",
+            -r - th
+        );
+        assert!(
+            (gz_hi - (r + th)).abs() < tol,
+            "top plate at z={gz_hi:.4}, expected {:.4}",
+            r + th
+        );
+        // Flush with the filament envelope along the plate's width axis (X).
+        assert!((gx_lo - (-r)).abs() < tol, "plate x_min={gx_lo:.4}");
+        assert!((gx_hi - (10.0 + r)).abs() < tol, "plate x_max={gx_hi:.4}");
+
+        let violations = cadcore::union::validate::step_text::manifold_check(&step);
+        assert!(
+            violations.is_empty(),
+            "Z-axis electrode export is not watertight: {:?}",
+            &violations[..violations.len().min(4)]
+        );
+    }
+
+    /// Sizing + alignment reach the export: a narrow plate pinned to the low edge
+    /// starts at the envelope edge, not at its centre.
+    #[test]
+    fn electrode_alignment_reaches_the_export() {
+        let r = 0.2_f64;
+        let toolpaths = vec![Toolpath {
+            layer: 0,
+            feature: SectionType::Infill,
+            points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        }];
+        let params = BrepParams {
+            radius: r,
+            electrodes_enabled: true,
+            electrode_thickness: 0.5,
+            electrode_axis: "y".into(),
+            electrode_sides: "both".into(),
+            electrode_width: 4.0,
+            electrode_align_width: "min".into(),
+            electrode_corner_radius: 0.05,
+            ..BrepParams::default()
+        };
+        let progress = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
+        let step = String::from_utf8(out).unwrap();
+
+        let (gx_lo, gx_hi, _, _) = step_xz_bounds(&step);
+        let tol = 1.0e-4;
+        // Envelope x = [−r, 10+r]; a 4 mm plate pinned to the low edge occupies
+        // [−r, −r+4].  Its left edge is the leftmost geometry in the file (the
+        // filament's flat cap sits at x = 0), while the right end is still the
+        // filament's own cap at x = 10 — the plate stops well before it.
+        assert!((gx_lo - (-r)).abs() < tol, "plate x_min={gx_lo:.4}");
+        assert!(
+            (gx_hi - 10.0).abs() < tol,
+            "the filament cap should still set x_max, got {gx_hi:.4}"
+        );
+        // The plate must NOT be centred: no geometry between its right edge
+        // (−r+4 = 3.8) and the tube, other than the tube itself (|z| ≤ r).
+        let plate_right = -r + 4.0;
+        assert!(
+            step_has_vertex_near_x(&step, plate_right, tol),
+            "no plate edge at x={plate_right:.4} — alignment ignored?"
+        );
+    }
+
+    /// True when the export contains a boundary vertex at the given X.
+    fn step_has_vertex_near_x(step: &str, x: f64, tol: f64) -> bool {
+        step.lines()
+            .filter(|l| l.contains("CARTESIAN_POINT('v',"))
+            .filter_map(|l| {
+                let tail = &l[l.find("CARTESIAN_POINT")?..];
+                let lp = tail.rfind('(')?;
+                let inner = &tail[lp + 1..];
+                let rp = inner.find(')')?;
+                inner[..rp]
+                    .split(',')
+                    .next()?
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
+            .any(|vx| (vx - x).abs() < tol)
     }
 
     #[test]
