@@ -389,8 +389,16 @@ export function Viewport() {
   const activeOffset    = trimActive ? (scaffold.applied_trim_offset ?? scaffold.trim_offset) : 0;
   const activeSide      = trimActive ? scaffold.trim_side         : "";
   const isScaffold      = fileName?.startsWith("Scaffold") ?? false;
-  const activeWidth     = (trimActive && isScaffold) ? scaffold.structure_width   : null;
-  const activeLength    = (trimActive && isScaffold) ? scaffold.structure_length  : null;
+  // A generated scaffold always knows its structural box, trim or no trim, and
+  // the backend needs it for both jobs it does with these: anchoring the trim
+  // planes *and* reporting the physical faces the electrodes snap to.  Sending
+  // it only while trimming left the untrimmed case reading its faces off the
+  // raw surface bbox — which the two protruding serpentine end-caps of
+  // `extend_leg_ends` skew to one side as soon as the leg count is even, so the
+  // plate came out half a filament radius off the grid (pitch 1.6 on a 14.88 mm
+  // scaffold; 1.0 / 1.2 / 1.4 have odd counts and stayed symmetric).
+  const activeWidth     = isScaffold ? scaffold.structure_width   : null;
+  const activeLength    = isScaffold ? scaffold.structure_length  : null;
   const activeArcRadius = trimActive ? (scaffold.line_path_radius ?? 0) : 0;
   const activeFuse      = false;
 

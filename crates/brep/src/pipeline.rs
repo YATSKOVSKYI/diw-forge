@@ -2450,11 +2450,19 @@ mod tests {
         let refs: Vec<&Toolpath> = toolpaths.iter().collect();
         let (y_lo, y_hi) = crate::electrodes::electrode_y_bounds(&params, &refs);
 
-        let tol = 1.0e-9;
+        // The scaffold's structural box is known, so the faces are its terminal
+        // planes — which is where the filament surface lands anyway, give or
+        // take the f32 the generator works in.
+        let tol = 1.0e-6;
+        assert!((y_lo - 0.0).abs() < tol,
+            "contact face at {y_lo:.4}, expected the terminal plane 0.0");
+        assert!((y_hi - params.structure_width).abs() < tol,
+            "contact face at {y_hi:.4}, expected the terminal plane {:.4}",
+            params.structure_width);
         assert!((y_lo - surf_lo).abs() < tol,
-            "contact face at {y_lo:.4}, expected the filament surface {surf_lo:.4}");
+            "contact face at {y_lo:.4} is not on the filament surface {surf_lo:.4}");
         assert!((y_hi - surf_hi).abs() < tol,
-            "contact face at {y_hi:.4}, expected the filament surface {surf_hi:.4}");
+            "contact face at {y_hi:.4} is not on the filament surface {surf_hi:.4}");
         // Plates grow outward from those faces, so they never enter the scaffold.
         assert!(y_lo - params.electrode_thickness < surf_lo);
         assert!(y_hi + params.electrode_thickness > surf_hi);
@@ -2559,6 +2567,10 @@ mod tests {
             electrode_axis: "z".into(),
             electrode_sides: "both".into(),
             electrode_corner_radius: 0.1,
+            // A bare filament, not a scaffold: no structural box to anchor the
+            // contact faces to, so they follow the swept surface.
+            structure_length: 0.0,
+            structure_width: 0.0,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);
@@ -2610,6 +2622,9 @@ mod tests {
             electrode_width: 4.0,
             electrode_align_width: "min".into(),
             electrode_corner_radius: 0.05,
+            // Bare filament — see `electrodes_follow_the_selected_axis`.
+            structure_length: 0.0,
+            structure_width: 0.0,
             ..BrepParams::default()
         };
         let progress = AtomicUsize::new(0);
