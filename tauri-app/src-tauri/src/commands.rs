@@ -259,21 +259,50 @@ fn apply_trim(
     let bounds = ScaffoldBounds::from_segments(&segments);
     let filament_radius = params.diameter / 2.0;
 
-    // The `clean_*_bounds` returned to the frontend must match the reference
-    // used for the trim planes so the red overlay planes in the 3D viewport
-    // land exactly on the cut faces.
-    let ref_y_lo = structure_width.map_or(bounds.y_start - filament_radius, |_| {
-        bounds.y_start.min(0.0)
-    });
-    let ref_y_hi = structure_width
-        .unwrap_or(bounds.y_end + filament_radius)
-        .max(bounds.y_end);
-    let ref_x_lo = structure_length.map_or(bounds.x_start - filament_radius, |_| {
-        bounds.x_start.min(0.0)
-    });
-    let ref_x_hi = structure_length
-        .unwrap_or(bounds.x_end + filament_radius)
-        .max(bounds.x_end);
+    // ── Physical faces reported to the frontend as `clean_*_bounds` ──────────
+    //
+    // Per face, exactly what `brep::electrodes::Envelope` documents: a face the
+    // trim cuts is its cut plane, every other face is the swept-tube surface.
+    //
+    // A **cut** face reports the reference the cut is anchored to — the same
+    // expression `TrimPlanes::from_params` uses — because the viewport draws
+    // the red overlay (and the GPU clip plane) as `clean ± trim_offset`; the
+    // two must keep agreeing or the overlay drifts off the cut.
+    //
+    // An **uncut** face used to be anchored to that structural box as well, and
+    // that was wrong: the box never reaches past 0 / `structure_*`, so it hid
+    // the sweep caps `extend_leg_ends` pushes beyond the boundary.  With an even
+    // leg count both free ends of the serpentine sit on the same side, so only
+    // that side protrudes — and an electrode centred on the box rather than on
+    // the part came out half a filament radius off centre (first visible at a
+    // 1.6 mm pitch on a 14.88 mm scaffold, where the count first turns even).
+    // The kernel already anchors uncut faces to the swept surface; this makes
+    // the preview agree with the export.
+    let side = TrimSide::parse(trim_side);
+    let cut = |on: bool| trim_enabled && on;
+    let trim_ref_lo = |structural: Option<f32>, start: f32| {
+        structural.map_or(start - filament_radius, |_| start.min(0.0))
+    };
+    let trim_ref_hi = |structural: Option<f32>, end: f32| {
+        structural.unwrap_or(end + filament_radius).max(end)
+    };
+
+    let ref_y_lo = match cut(side.cut_y_left()) {
+        true => trim_ref_lo(structure_width, bounds.y_start),
+        false => bounds.y_start - filament_radius,
+    };
+    let ref_y_hi = match cut(side.cut_y_right()) {
+        true => trim_ref_hi(structure_width, bounds.y_end),
+        false => bounds.y_end + filament_radius,
+    };
+    let ref_x_lo = match cut(side.cut_x_front()) {
+        true => trim_ref_lo(structure_length, bounds.x_start),
+        false => bounds.x_start - filament_radius,
+    };
+    let ref_x_hi = match cut(side.cut_x_back()) {
+        true => trim_ref_hi(structure_length, bounds.x_end),
+        false => bounds.x_end + filament_radius,
+    };
 
     if !trim_enabled {
         println!(
@@ -289,7 +318,6 @@ fn apply_trim(
         };
     }
 
-    let side = TrimSide::parse(trim_side);
     let planes = TrimPlanes::from_params(
         bounds,
         filament_radius,
@@ -870,3 +898,97 @@ fn write_gcode_impl(
 }
 
 // All trim / bounds helpers now live in `fem_prep`.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gcode_parser::Segment;
+
+    fn ex_seg(start: [f32; 3], end: [f32; 3]) -> Segment {
+        Segment { start, end, section: SectionType::Infill, layer: 0, is_extrusion: true }
+    }
+
+    /// A serpentine whose free ends were pushed out by `extend_leg_ends`: the
+    /// centre-line reaches y = 0 on the low side (cap surface at −r) while the
+    /// high side stops one radius short of `structure_width` (cap surface at
+    /// exactly `structure_width`).  This is what an EVEN leg count produces —
+    /// both free ends land on the same side.
+    fn extended_low_end_segments(width: f32, r: f32) -> Vec<Segment> {
+        vec![
+            ex_seg([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            ex_seg([0.0, width - r, 0.0], [10.0, width - r, 0.0]),
+        ]
+    }
+
+    /// With the trim off every face is the swept-tube surface, so the reported
+    /// envelope is centred on the real part even when only one side protrudes.
+    /// Anchoring the low face to the structural box (`min(centreline, 0)`) used
+    /// to swallow the protruding cap and pushed the electrode off centre by
+    /// half a filament radius.
+    #[test]
+    fn untrimmed_faces_report_the_swept_surface() {
+        let width = 14.88_f32;
+        let params = TubeParams { diameter: 0.546, ..TubeParams::default() };
+        let r = params.diameter / 2.0;
+        let out = apply_trim(
+            extended_low_end_segments(width, r),
+            &params,
+            false,
+            0.0,
+            Some("both"),
+            false,
+            Some(width),
+            Some(10.0),
+            0.0,
+            "test",
+        );
+
+        assert!(
+            (out.physical_y_start - -r).abs() < 1e-5,
+            "low face must be the cap surface, got {}",
+            out.physical_y_start,
+        );
+        assert!(
+            (out.physical_y_end - width).abs() < 1e-5,
+            "high face must be the cap surface, got {}",
+            out.physical_y_end,
+        );
+
+        // The whole point: an electrode centred on this envelope is centred on
+        // the part, so a plate as wide as `W` overhangs equally at both ends.
+        let part_centre = (-r + width) / 2.0;
+        let env_centre = (out.physical_y_start + out.physical_y_end) / 2.0;
+        assert!(
+            (env_centre - part_centre).abs() < 1e-5,
+            "electrode would sit {:.4} mm off centre",
+            env_centre - part_centre,
+        );
+    }
+
+    /// A cut face keeps reporting the reference the cut is anchored to, so the
+    /// viewport's overlay plane (`clean ± trim_offset`) still lands on it.
+    #[test]
+    fn cut_faces_keep_the_trim_reference() {
+        let width = 14.88_f32;
+        let params = TubeParams { diameter: 0.546, ..TubeParams::default() };
+        let r = params.diameter / 2.0;
+        let out = apply_trim(
+            extended_low_end_segments(width, r),
+            &params,
+            true,
+            0.3,
+            Some("both"), // cuts both Y faces, leaves X alone
+            false,
+            Some(width),
+            Some(10.0),
+            0.0,
+            "test",
+        );
+
+        assert!((out.physical_y_start - 0.0).abs() < 1e-5, "got {}", out.physical_y_start);
+        assert!((out.physical_y_end - width).abs() < 1e-5, "got {}", out.physical_y_end);
+        // X is not cut by "both", so it stays on the swept surface.
+        assert!((out.physical_x_start - -r).abs() < 1e-5, "got {}", out.physical_x_start);
+        assert!((out.physical_x_end - (10.0 + r)).abs() < 1e-5, "got {}", out.physical_x_end);
+    }
+}
