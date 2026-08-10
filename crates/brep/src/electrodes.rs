@@ -243,35 +243,44 @@ fn trim_inset(params: &BrepParams, span: f64) -> f64 {
     base.min((span - min_slab) * 0.5).max(0.0)
 }
 
-/// Y positions of the electrode contact faces.
+/// Contact faces along one axis, given the structural extent for that axis
+/// (`0` when unknown, e.g. imported G-code) and the centre-line span.
 ///
-/// When trim is enabled the electrode sits flush against the trim plane
-/// (the structural face minus the offset).  Without trim it sits against the
-/// filament *surface* — the centreline extent expanded by one tube radius.
-///
-/// The expansion matters: anchoring to the bare centreline buried the plate a
-/// full radius inside the outermost filament row.  Nothing downstream unions
-/// these solids (terminals are cut and the plate is placed by hand in
-/// SpaceClaim), so a plate that overlaps the scaffold is simply wrong geometry
-/// rather than a safety margin for a Boolean.
+/// * **Structural extent known** — the face is the structural boundary,
+///   widened only where the centre-line genuinely runs past it.  Reading the
+///   overshoot off the *centre-line* rather than off the swept surface is
+///   deliberate: a serpentine's two free ends carry round caps that reach one
+///   filament radius beyond the boundary once `extend_leg_ends` is on, and an
+///   even leg count puts **both** of those ends on the same side.  A face that
+///   followed the surface bbox would be dragged out on that side alone and a
+///   centred plate would land half a radius off the grid.
+/// * **Unknown** — fall back to the filament *surface*, the centre-line span
+///   expanded by one tube radius.  Anchoring to the bare centre-line instead
+///   would bury the plate a full radius inside the outermost row; nothing
+///   downstream unions these solids (terminals are cut and the plate is placed
+///   by hand in SpaceClaim), so an overlap is simply wrong geometry.
+fn contact_faces(structural: f64, radius: f64, c_lo: f64, c_hi: f64) -> (f64, f64) {
+    if structural > 0.0 {
+        (c_lo.min(0.0), structural.max(c_hi))
+    } else {
+        (c_lo - radius, c_hi + radius)
+    }
+}
+
+/// Y positions of the electrode contact faces — [`contact_faces`] on the Y
+/// axis, moved inward by the trim inset when the terminals are cut.
 pub fn electrode_y_bounds(params: &BrepParams, tps: &[&Toolpath]) -> (f64, f64) {
-    let get_clean_y_bounds = || match centreline_bbox(tps) {
+    let (c_lo, c_hi) = match centreline_bbox(tps) {
         Some((lo, hi)) => (lo[1], hi[1]),
         None => (0.0, params.structure_width.max(20.0)),
     };
+    let (y_lo, y_hi) = contact_faces(params.structure_width, params.radius, c_lo, c_hi);
 
     if params.trim_enabled {
-        let (y_lo, y_hi) = if params.structure_width > 0.0 {
-            let (clean_min, _) = get_clean_y_bounds();
-            (clean_min.min(0.0), params.structure_width)
-        } else {
-            get_clean_y_bounds()
-        };
         let eff_y = trim_inset(params, y_hi - y_lo);
         (y_lo + eff_y, y_hi - eff_y)
     } else {
-        let (y_min, y_max) = get_clean_y_bounds();
-        (y_min - params.radius, y_max + params.radius)
+        (y_lo, y_hi)
     }
 }
 
@@ -284,12 +293,13 @@ pub fn scaffold_envelope(params: &BrepParams, tps: &[&Toolpath]) -> Option<Envel
     let (c_lo, c_hi) = centreline_bbox(tps)?;
     let r = params.radius;
 
-    // Default on every axis: the swept-tube surface.
-    let mut lo = [c_lo[0] - r, c_lo[1] - r, c_lo[2] - r];
-    let mut hi = [c_hi[0] + r, c_hi[1] + r, c_hi[2] + r];
+    // Z has no structural extent to anchor to, so it is always the swept-tube
+    // surface; X and Y prefer the structural box (see `contact_faces`).
+    let mut lo = [0.0, 0.0, c_lo[2] - r];
+    let mut hi = [0.0, 0.0, c_hi[2] + r];
+    (lo[0], hi[0]) = contact_faces(params.structure_length, r, c_lo[0], c_hi[0]);
 
-    // Y keeps its dedicated solver: with trim on it anchors to the *structural*
-    // box (`structure_width`) rather than to the printed centre-line extent.
+    // Y keeps its dedicated solver — it is the axis the trim cuts by default.
     let (y_lo, y_hi) = electrode_y_bounds(params, tps);
     lo[1] = y_lo;
     hi[1] = y_hi;

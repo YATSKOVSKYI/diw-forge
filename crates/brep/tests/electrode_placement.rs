@@ -279,3 +279,50 @@ fn fit_controls_change_the_exported_geometry() {
         flush_lo[0],
     );
 }
+
+/// Two protruding serpentine end-caps must not drag the contact face sideways.
+///
+/// `extend_leg_ends` pushes the polyline's two free ends out by half a diameter.
+/// With an ODD leg count those ends sit on opposite sides and the part stays
+/// symmetric; with an EVEN count they land on the *same* side, so the raw
+/// surface bbox grows on one side only.  An envelope that followed that bbox
+/// put a `W`-wide plate half a filament radius off the grid — the scaffold
+/// below is the smallest reproduction: at a 1.6 mm pitch its leg count is the
+/// first even one, and 1.0 / 1.2 / 1.4 mm stayed symmetric by luck.
+#[test]
+fn protruding_end_caps_do_not_shift_the_plate() {
+    let mut sp = scaffold_params();
+    sp.structure_length = 14.95;
+    sp.structure_width = 14.88;
+    sp.filament_diameter = 0.546;
+    sp.layer_spacing = 0.414;
+    sp.layer_count = 4;
+    sp.line_path_radius = 0.35;
+    sp.extend_leg_ends = true;
+    sp.u_turn_phase = scaffold_gen::UTurnPhase::Aligned;
+
+    for pitch in [1.0_f32, 1.2, 1.4, 1.6] {
+        sp.filament_spacing = pitch;
+        let parse = generate_p_shape_scaffold(&sp).expect("scaffold gen");
+        let tps = extract_toolpaths(&parse.segments, 0, 100, 0.0, 0, None);
+        let refs: Vec<&brep::toolpath::Toolpath> = tps.iter().collect();
+
+        let bp = BrepParams {
+            electrode_axis: "x".into(),
+            // Footprint bound to W, centred — what the FEM tab sends.
+            electrode_width: sp.structure_width as f64,
+            ..base_brep_params(&sp)
+        };
+        let env = brep::scaffold_envelope(&bp, &refs).expect("envelope");
+        let plate = &brep::plan_electrodes(&brep::ElectrodeSpec::from_params(&bp), &env)[0];
+
+        // The grid's terminal planes, whatever the leg-count parity.
+        assert!(
+            plate.lo[1].abs() < 1e-6 && (plate.hi[1] - sp.structure_width as f64).abs() < 1e-6,
+            "pitch {pitch}: plate spans Y[{:.4},{:.4}], expected the grid [0.0000,{:.4}]",
+            plate.lo[1],
+            plate.hi[1],
+            sp.structure_width,
+        );
+    }
+}
