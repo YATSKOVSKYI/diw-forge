@@ -111,10 +111,10 @@ impl TrimSide {
         }
     }
 
-    fn cut_y_left(self)  -> bool { matches!(self, Self::Both | Self::Left  | Self::All) }
-    fn cut_y_right(self) -> bool { matches!(self, Self::Both | Self::Right | Self::All) }
-    fn cut_x_front(self) -> bool { matches!(self, Self::BothX | Self::Front | Self::All) }
-    fn cut_x_back(self)  -> bool { matches!(self, Self::BothX | Self::Back  | Self::All) }
+    pub fn cut_y_left(self)  -> bool { matches!(self, Self::Both | Self::Left  | Self::All) }
+    pub fn cut_y_right(self) -> bool { matches!(self, Self::Both | Self::Right | Self::All) }
+    pub fn cut_x_front(self) -> bool { matches!(self, Self::BothX | Self::Front | Self::All) }
+    pub fn cut_x_back(self)  -> bool { matches!(self, Self::BothX | Self::Back  | Self::All) }
 }
 
 /// Half-spaces that survive the trim — anything outside `[*_min, *_max]` is
