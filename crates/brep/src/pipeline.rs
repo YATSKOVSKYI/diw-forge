@@ -226,6 +226,22 @@ pub struct BrepParams {
     /// default from the filament radius.
     #[serde(default)]
     pub closed_loop_tolerance: f64,
+
+    /// **Opt-in, under development.**  Cut the terminals off the SINTERED part
+    /// and weld the electrode plates into it
+    /// (`cadcore::union::boolean::half_space_cut` + `union_n`), instead of
+    /// trimming loose per-path sweeps and shipping the plates as separate
+    /// bodies.
+    ///
+    /// This is the order the process needs and the kernel op is watertight on
+    /// its own fixtures, but on a real scaffold it does not hold up yet: the
+    /// result comes back non-manifold and the per-segment edge emission
+    /// explodes the STEP (measured on a 3 mm 2-layer part: 3 329 polyline
+    /// curves against 12, ~3 000 manifold violations).  Off by default so the
+    /// shipping export keeps the proven behaviour; see the `fuse_then_cut`
+    /// integration tests.
+    #[serde(default)]
+    pub cut_after_fuse: bool,
 }
 
 impl Default for BrepParams {
@@ -276,6 +292,7 @@ impl Default for BrepParams {
             imported_fuse_band_mm: 1.2,
             imported_fuse_sections: Vec::new(),
             closed_loop_tolerance: 0.0,
+            cut_after_fuse: false,
         }
     }
 }
@@ -417,8 +434,13 @@ pub fn write_brep_step(
     // radius and no half-space trimming (which only the swept-solid path
     // supports).  If the model isn't native-expressible we fall back to the
     // per-path sweep + legacy union below.
+    // With `cut_after_fuse` the part is sintered FIRST and the terminals come
+    // off the fused shell afterwards (`half_space_cut`) — the order the process
+    // needs.  Without it the trim still has to fall back to the legacy
+    // per-segment cut, which only works on loose sweep solids, so the native
+    // fuse must stay out of the way exactly as before.
     let native_filaments = if params.fuse_layers
-        && !(params.trim_enabled && !clip_planes.is_empty())
+        && (params.cut_after_fuse || !(params.trim_enabled && !clip_planes.is_empty()))
     {
         if params.imported_mode && params.imported_new_union {
             // Imported G-code via the industrial cadcore-union engine (opt-in).
@@ -562,7 +584,10 @@ pub fn write_brep_step(
     }
 
     // в”Ђв”Ђ Phase 2: solid half-space cut в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
-    if params.trim_enabled && !clip_planes.is_empty() {
+    // Only for the UNFUSED path: the legacy cut rebuilds template cylinder
+    // faces one at a time, which a fused shell no longer has.  When the native
+    // fuse ran, the cut happens after it, on the whole solid.
+    if params.trim_enabled && !clip_planes.is_empty() && !(use_native_fuse && params.cut_after_fuse) {
         progress.store(82, Ordering::Relaxed);
         for plane in &clip_planes {
             let surviving = cadcore::ops::half_space_cut_brep(&mut brep, plane);
@@ -576,6 +601,12 @@ pub fn write_brep_step(
     }
 
     // в”Ђв”Ђ Silver electrodes в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+    // Plates that will be WELDED into the fused shell are built into their own
+    // arenas (that is what `union_n` consumes); the loose-body path keeps
+    // building them straight into the shared arena as before.
+    let weld_plates = use_native_fuse && params.cut_after_fuse;
+    let mut plate_breps: Vec<(BRep, Vec<cadcore::topo::FaceId>)> = Vec::new();
+
     if params.electrodes_enabled {
         // Placement (axis, sides, footprint, alignment, gap) is solved in
         // `crate::electrodes` against the scaffold's physical envelope; here we
@@ -585,6 +616,37 @@ pub fn write_brep_step(
             // Degenerate scaffold (no non-sacrificial points): skip the plates
             // rather than emit a box with garbage extents.
             None => eprintln!("[brep] electrodes: empty scaffold envelope - skipped"),
+            Some(env) if weld_plates => {
+                for plate in plan_electrodes(&spec, &env) {
+                    let ([xmin, ymin, zmin], [xmax, ymax, zmax]) = (plate.lo, plate.hi);
+                    // A welded plate is built SHARP: `union_n` reads a plate's
+                    // boundary from its `Polygon` extents, and the rounded
+                    // variants also carry `RoundedRectCap` / `CylinderArcFace`
+                    // faces, whose boundary it cannot synthesise yet.
+                    let mut pb = BRep::new();
+                    match cadcore::ops::build_solid_box(
+                        &mut pb,
+                        xmin,
+                        xmax,
+                        ymin,
+                        ymax,
+                        zmin,
+                        zmax,
+                        Some(plate.label.clone()),
+                    ) {
+                        Ok(sid) => {
+                            let faces: Vec<_> = pb.solids[sid]
+                                .shells
+                                .iter()
+                                .filter_map(|&sh| pb.shells.get(sh))
+                                .flat_map(|sh| sh.faces.iter().copied())
+                                .collect();
+                            plate_breps.push((pb, faces));
+                        }
+                        Err(err) => eprintln!("[brep] electrode {}: {err}", plate.label),
+                    }
+                }
+            }
             Some(env) => {
                 for plate in plan_electrodes(&spec, &env) {
                     let ([xmin, ymin, zmin], [xmax, ymax, zmax]) = (plate.lo, plate.hi);
@@ -710,6 +772,58 @@ pub fn write_brep_step(
             "[brep][union] SpaceClaim gate: wire={} distance={} manifold={} (0/0/0 = opens clean)",
             wdz.0, wdz.1, wdz.2
         );
+
+        // ── Cut the terminals off the SINTERED part, then weld the plates ─────
+        //
+        // Only when the fuse produced the whole part as ONE shell: with Z-band
+        // or selective fusion the arena also holds independent solids, and
+        // rebuilding from the shell alone would silently drop them.
+        let cut_planes: &[ClipPlane] = if params.trim_enabled && params.cut_after_fuse {
+            &clip_planes
+        } else {
+            &[]
+        };
+        if params.cut_after_fuse && native_shells.len() == 1 && brep.solids.len() == 1 {
+            progress.store(92, Ordering::Relaxed);
+            match cut_and_weld_plates(
+                &brep,
+                native_shells[0],
+                cut_planes,
+                &plate_breps,
+                1.0e-6,
+            ) {
+                Some((nb, nsh)) => {
+                    let mut d = cadcore::union::Diagnostics::new();
+                    let r = cadcore::union::validate_shell(&nb, nsh, &cfg, &mut d);
+                    native_validation = Some((
+                        r.wire_violations.len(),
+                        r.distance_violations.len(),
+                        r.manifold_violations.len(),
+                    ));
+                    eprintln!(
+                        "[brep][cut] after cut+weld: SpaceClaim gate wire={} distance={} manifold={}",
+                        r.wire_violations.len(),
+                        r.distance_violations.len(),
+                        r.manifold_violations.len(),
+                    );
+                    brep = nb;
+                    plate_breps.clear(); // welded in — no loose bodies left
+                }
+                None if !cut_planes.is_empty() || !plate_breps.is_empty() => {
+                    eprintln!(
+                        "[brep][cut] cut/weld did not run — exporting the fused part untrimmed"
+                    );
+                }
+                None => {}
+            }
+        } else if !cut_planes.is_empty() {
+            eprintln!(
+                "[brep][cut] trim requested but the fuse produced {} shells / {} solids — \
+                 set the fuse band to 0 for a single-solid part",
+                native_shells.len(),
+                brep.solids.len()
+            );
+        }
     } else if params.fuse_layers {
         // ── Legacy fallback (cadcore-ops) ─────────────────────────────────────
         // Used when the model is not expressible as rounded serpentine
@@ -846,6 +960,74 @@ pub fn write_brep_step(
         step: Some(step_stats),
         manifold_violations,
     })
+}
+
+/// Cut a FUSED shell with the terminal planes, then weld the electrode plates
+/// into what is left — the "sinter the whole part, then chop the terminals"
+/// order the process actually needs.
+///
+/// Returns the rebuilt B-Rep and its shell, or `None` when the model is not in
+/// the shape this path supports, in which case the caller keeps what it had.
+/// The precondition is that the fuse produced the WHOLE part as one shell: with
+/// Z-banding or selective fusion the arena also holds independent solids, and
+/// cutting the shell alone would silently drop them.
+fn cut_and_weld_plates(
+    brep: &BRep,
+    shell: cadcore::topo::ShellId,
+    planes: &[ClipPlane],
+    plates: &[(BRep, Vec<cadcore::topo::FaceId>)],
+    knit: f64,
+) -> Option<(BRep, cadcore::topo::ShellId)> {
+    use cadcore::union::boolean::{half_space_cut, union_n};
+
+    if planes.is_empty() && plates.is_empty() {
+        return None; // nothing to do — the caller keeps what it built
+    }
+
+    // `BRep` is not `Clone`, and each stage produces a fresh arena anyway, so
+    // walk an `Option` that is `None` until the first stage has run.
+    let mut owned: Option<(BRep, cadcore::topo::ShellId)> = None;
+
+    // ── Cut ──────────────────────────────────────────────────────────────────
+    for plane in planes {
+        let (src, sh) = match &owned {
+            Some((b, s)) => (b, *s),
+            None => (brep, shell),
+        };
+        let faces = src.shells.get(sh)?.faces.clone();
+        let keep = cadcore::geom::Plane3::from_origin_normal(plane.origin, plane.normal);
+        let cut = half_space_cut(src, &faces, &keep, knit)?;
+        eprintln!(
+            "[brep][cut] plane(o={:?}, n={:?}) → {} faces, {} caps, {} dropped",
+            plane.origin,
+            plane.normal.as_vec(),
+            cut.brep.shells[cut.shell].faces.len(),
+            cut.caps,
+            cut.dropped,
+        );
+        owned = Some((cut.brep, cut.shell));
+    }
+
+    // ── Weld the plates ──────────────────────────────────────────────────────
+    if !plates.is_empty() {
+        let (src, sh) = match &owned {
+            Some((b, s)) => (b, *s),
+            None => (brep, shell),
+        };
+        let faces = src.shells.get(sh)?.faces.clone();
+        let mut solids: Vec<(&BRep, &[cadcore::topo::FaceId])> = vec![(src, &faces)];
+        for (pb, pf) in plates {
+            solids.push((pb, pf.as_slice()));
+        }
+        let (welded, wshell) = union_n(&solids, knit)?;
+        eprintln!(
+            "[brep][cut] welded {} electrode plate(s) → {} faces",
+            plates.len(),
+            welded.shells[wshell].faces.len(),
+        );
+        owned = Some((welded, wshell));
+    }
+    owned
 }
 
 /// avoids arc-tip segment bounds inflating the reference).
