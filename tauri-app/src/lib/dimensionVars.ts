@@ -13,16 +13,18 @@
  * | `W`    | structure width (Y)                       |
  * | `H`    | overall height, `(n−1)·hℓ + d`            |
  * | `hℓ`   | layer height                              |
- * | `hp`   | filament pitch (as **built**, see below)  |
+ * | `hp`   | line pitch (as **built**, see below)      |
  * | `d`    | filament diameter                         |
  *
  * `hp` is the pitch the generator actually builds, not the entered one: under
  * flush edge-fit the tiling remainder is absorbed into the pitch, so an entered
  * 1.20 mm can come out as 1.27 mm.  A dimension that showed the entered value
- * would be measuring a part that does not exist.
+ * would be measuring a part that does not exist.  On a honeycomb the same letter
+ * measures the row pitch — the distance from one zigzag row to the next, which
+ * is what the source figure marks it against.
  */
 
-import { legLayout, fitsFlush } from "@/lib/scaffoldMetrics";
+import { fitsFlush, honeycombGeometry, legLayout } from "@/lib/scaffoldMetrics";
 import type { PShapeScaffoldParams } from "@/lib/types";
 
 /** Identifier of a named part dimension. */
@@ -62,13 +64,29 @@ export function builtPitch(p: PShapeScaffoldParams, usable: number) {
   return legLayout(usable, p.filament_diameter, p.filament_spacing, fitsFlush(p));
 }
 
+/**
+ * The pitch `hp` stands for on this part, whichever topology built it: the leg
+ * pitch of a raster, or the row pitch of a honeycomb lattice.  `count` is how
+ * many lines/rows that pitch repeats over, so a caller can tell whether there is
+ * a second one to measure against at all.
+ */
+export function builtLinePitch(p: PShapeScaffoldParams): { pitch: number; count: number } {
+  if (p.pattern === "honeycomb") {
+    const hc = honeycombGeometry(p);
+    return hc
+      ? { pitch: hc.pitch, count: hc.rows }
+      : { pitch: p.filament_spacing, count: 0 };
+  }
+  return builtPitch(p, coreLength(p));
+}
+
 /** The variables, in the order they are offered in the UI. */
 export const DIM_VARS: DimVar[] = [
   { id: "L",  symbol: "L",  labelKey: "dimvar.L",  value: (p) => p.structure_length },
   { id: "W",  symbol: "W",  labelKey: "dimvar.W",  value: (p) => p.structure_width },
   { id: "H",  symbol: "H",  labelKey: "dimvar.H",  value: overallHeight },
   { id: "hl", symbol: "hℓ", labelKey: "dimvar.hl", value: (p) => p.layer_spacing },
-  { id: "hp", symbol: "hp", labelKey: "dimvar.hp", value: (p) => builtPitch(p, coreLength(p)).pitch },
+  { id: "hp", symbol: "hp", labelKey: "dimvar.hp", value: (p) => builtLinePitch(p).pitch },
   { id: "d",  symbol: "d",  labelKey: "dimvar.d",  value: (p) => p.filament_diameter },
   { id: "Lc", symbol: "L′", labelKey: "dimvar.Lc", value: coreLength },
   { id: "Wc", symbol: "W′", labelKey: "dimvar.Wc", value: coreWidth },

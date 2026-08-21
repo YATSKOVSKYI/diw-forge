@@ -1,0 +1,614 @@
+//! Correctness gates for the structured-lattice ANSYS path.
+//!
+//! The point of this viewer is that what it draws is defensible, so the tests
+//! check physics against closed-form answers rather than checking that the code
+//! agrees with itself: a uniform current in a cylinder has a known total
+//! current and known straight field lines, and the loader, the quadrature and
+//! the integrator each have to reproduce them.
+
+use crate::ansys_analysis as an;
+use crate::ansys_load::load_grid;
+use crate::ansys_surface as sf;
+
+/// Write a synthetic AEDT-style grid export: a cylinder of radius `r_mm`
+/// running along X carrying a uniform current density `j0` (A/m^2), with
+/// everything outside it written as `Nan` exactly the way AEDT marks grid
+/// points that miss the body. Coordinates go out in metres, as the real files
+/// do, so the loader's unit detection is exercised too.
+fn write_cylinder(path: &std::path::Path, r_mm: f64, j0: f64) -> [usize; 3] {
+    let (lx, ly, lz) = (10.0f64, 8.0, 8.0);
+    let h = 0.2f64;
+    let dims = [
+        (lx / h) as usize + 1,
+        (ly / h) as usize + 1,
+        (lz / h) as usize + 1,
+    ];
+    let (cy, cz) = (ly / 2.0, lz / 2.0);
+    let mut s = String::with_capacity(1 << 21);
+    s.push_str(&format!(
+        "Grid Output Min: [0mm 0mm 0mm] Max: [{lx}mm {ly}mm {lz}mm] Grid Size: [{h}mm {h}mm {h}mm] \n"
+    ));
+    s.push_str("X, Y, Z, Vector data \"<Jx,Jy,Jz>\"\n");
+    for ix in 0..dims[0] {
+        for iy in 0..dims[1] {
+            for iz in 0..dims[2] {
+                let (x, y, z) = (ix as f64 * h, iy as f64 * h, iz as f64 * h);
+                let rr = ((y - cy).powi(2) + (z - cz).powi(2)).sqrt();
+                s.push_str(&format!(
+                    "{:.16e} {:.16e} {:.16e}  ",
+                    x * 1e-3,
+                    y * 1e-3,
+                    z * 1e-3
+                ));
+                if rr <= r_mm {
+                    s.push_str(&format!(
+                        "{j0:.16e} 0.0000000000000000e+00 0.0000000000000000e+00\n"
+                    ));
+                } else {
+                    s.push_str("Nan Nan Nan\n");
+                }
+            }
+        }
+    }
+    std::fs::write(path, s).unwrap();
+    dims
+}
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!("diwforge_ansys_{name}.fld"));
+    p
+}
+
+#[test]
+fn loads_the_declared_lattice_and_detects_metre_coordinates() {
+    let p = tmp("load");
+    let dims = write_cylinder(&p, 2.0, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).expect("should load");
+    assert_eq!(g.field.dims, dims);
+    assert_eq!(g.off_lattice, 0, "every row must land on a lattice node");
+    assert_eq!(g.out_of_box, 0);
+    assert!(g.field.has_vectors);
+    // A cylinder of radius 2 in an 8x8 cross-section fills pi*4/64 = 19.6 %.
+    let fill = g.field.valid_count as f64 / (dims[0] * dims[1] * dims[2]) as f64;
+    assert!(fill > 0.17 && fill < 0.22, "unexpected fill fraction {fill}");
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn plane_current_recovers_the_analytic_value() {
+    let p = tmp("current");
+    let (r, j0) = (2.0f64, 1.0e4f64);
+    write_cylinder(&p, r, j0);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+
+    // I = J0 * pi * r^2, with r in metres because J is A/m^2.
+    let expect = j0 * std::f64::consts::PI * (r * 1e-3).powi(2);
+    let curve = an::plane_currents(&g.field, 0, 3);
+    let mean = curve.mean as f64;
+    assert!(
+        (mean - expect).abs() / expect < 0.02,
+        "plane current {mean:.6e} A vs analytic {expect:.6e} A"
+    );
+    // A uniform field in a prismatic conductor conserves exactly; whatever is
+    // left is quadrature noise and has to stay small.
+    assert!(
+        curve.scatter < 0.02,
+        "conservation scatter {} too large",
+        curve.scatter
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn streamlines_stay_inside_the_conductor() {
+    let p = tmp("stream");
+    let r = 2.0f64;
+    write_cylinder(&p, r, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+    let f = &g.field;
+
+    let (meta, blob) = an::streamlines(
+        f,
+        &an::StreamlineOptions {
+            seed_mode: an::SeedMode::Uniform,
+            count: 200,
+            max_length_mm: 40.0,
+            step_frac: 0.35,
+            bidirectional: true,
+            rake_axis: None,
+            rake_pos: None,
+            points: None,
+            min_magnitude_frac: 0.0,
+        },
+    )
+    .expect("streamlines");
+    assert!(meta.line_count > 20, "only {} lines", meta.line_count);
+
+    // Check every vertex against the true cylinder, not against the viewer's
+    // own notion of where the domain ends.
+    let mut o = 8 + meta.line_count * 4;
+    let rd = |b: &[u8], i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let (cy, cz) = (4.0f32, 4.0f32);
+    // Half a cell of slack: the domain boundary is the occupancy 0.5 level set,
+    // which sits within h/2 of the true surface.
+    let tol = f.step[1] * 0.5 + 1e-4;
+    for _ in 0..meta.point_count {
+        let (y, z) = (rd(&blob, o + 4), rd(&blob, o + 8));
+        o += 12;
+        let rr = ((y - cy).powi(2) + (z - cz).powi(2)).sqrt();
+        assert!(
+            rr <= r as f32 + tol,
+            "streamline vertex at radius {rr:.4} mm escaped the {r} mm cylinder"
+        );
+    }
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn uniform_glyph_sampling_respects_and_reports_its_stride() {
+    let p = tmp("glyph");
+    write_cylinder(&p, 2.0, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+    let (meta, blob) = an::glyphs(
+        &g.field,
+        &an::GlyphOptions {
+            budget: 500,
+            stride: None,
+            min_magnitude_frac: 0.0,
+            clip_axis: None,
+            clip_pos: None,
+            clip_thickness: None,
+        },
+    );
+    assert!(meta.count <= 500, "budget overrun: {}", meta.count);
+    assert!(meta.count > 0);
+    assert!(meta.stride > 1, "a 500-glyph budget must thin the lattice");
+    assert_eq!(meta.total_valid, g.field.valid_count);
+    // 8-byte header + count*3 positions + count*3 vectors, all f32.
+    assert_eq!(blob.len(), 8 + meta.count * 24);
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn probe_reads_the_solved_value_inside_and_air_outside() {
+    let p = tmp("probe");
+    let j0 = 1.0e4f32;
+    write_cylinder(&p, 2.0, j0 as f64);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+
+    let inside = an::probe(&g.field, [5.0, 4.0, 4.0]);
+    assert!(inside.inside);
+    assert!((inside.magnitude - j0).abs() / j0 < 1e-3);
+
+    let outside = an::probe(&g.field, [5.0, 0.4, 0.4]);
+    assert!(!outside.inside, "corner of the box must read as air");
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
+fn hotspots_group_the_hot_region_into_one_cluster() {
+    // Two separated hot bars in an otherwise cool slab: the clusterer must
+    // report exactly two concentrations, not one merged blob and not noise.
+    let p = tmp("hot");
+    let h = 0.2f64;
+    let (lx, ly, lz) = (10.0f64, 4.0, 4.0);
+    let dims = [
+        (lx / h) as usize + 1,
+        (ly / h) as usize + 1,
+        (lz / h) as usize + 1,
+    ];
+    let mut s = format!(
+        "Grid Output Min: [0mm 0mm 0mm] Max: [{lx}mm {ly}mm {lz}mm] Grid Size: [{h}mm {h}mm {h}mm]\n"
+    );
+    s.push_str("X, Y, Z, Vector data \"<Jx,Jy,Jz>\"\n");
+    for ix in 0..dims[0] {
+        for iy in 0..dims[1] {
+            for iz in 0..dims[2] {
+                let x = ix as f64 * h;
+                s.push_str(&format!(
+                    "{:.16e} {:.16e} {:.16e}  ",
+                    x * 1e-3,
+                    iy as f64 * h * 1e-3,
+                    iz as f64 * h * 1e-3
+                ));
+                let hot = (1.0..2.0).contains(&x) || (7.0..8.0).contains(&x);
+                let j = if hot { 1.0e5 } else { 1.0e3 };
+                s.push_str(&format!("{j:.16e} 0.0e+00 0.0e+00\n"));
+            }
+        }
+    }
+    std::fs::write(&p, s).unwrap();
+
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+    let rep = an::hotspots(
+        &g.field,
+        &an::HotspotOptions {
+            percentile: 90.0,
+            threshold: Some(5.0e4),
+            min_cells: 8,
+            limit: 10,
+        },
+    );
+    assert_eq!(rep.cluster_count, 2, "expected two separate hot bars");
+    // Each bar is 1 mm of a 10 mm span, so ~10 % of the volume apiece.
+    for c in &rep.clusters {
+        assert!(
+            c.volume_mm3 > 10.0,
+            "cluster too small: {} mm^3",
+            c.volume_mm3
+        );
+    }
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Runs against a real AEDT export when `ANSYS_TEST_FILE` points at one.
+/// Skipped otherwise so the suite does not depend on a file outside the repo.
+#[test]
+fn real_export_loads_when_provided() {
+    let Ok(path) = std::env::var("ANSYS_TEST_FILE") else {
+        eprintln!("ANSYS_TEST_FILE not set - skipping real-export check");
+        return;
+    };
+    let g = load_grid(&path, |_| {}).expect("real export should load");
+    let f = &g.field;
+    let stats = an::field_stats(f, 32);
+    eprintln!(
+        "\n{path}\n  lattice {:?}  solved nodes {} ({:.1} % fill)\n  |J| {:.4e} .. {:.4e} A/m^2, \
+         p50 {:.4e}, p99 {:.4e}\n  conductor {:.2} mm^3, {:.0} cells across a filament (under-resolved: {})\n  \
+         off-lattice rows {}, out-of-box rows {}",
+        f.dims,
+        f.valid_count,
+        100.0 * f.valid_count as f64 / (f.dims[0] * f.dims[1] * f.dims[2]) as f64,
+        stats.min,
+        stats.max,
+        stats.percentiles[3],
+        stats.percentiles[6],
+        stats.conductor_volume_mm3,
+        stats.cells_across_feature,
+        stats.under_resolved,
+        g.off_lattice,
+        g.out_of_box,
+    );
+    assert_eq!(g.off_lattice, 0, "real export must land exactly on its lattice");
+    assert!(f.valid_count > 0);
+
+    let (m, _) = an::streamlines(
+        f,
+        &an::StreamlineOptions {
+            seed_mode: an::SeedMode::Uniform,
+            count: 300,
+            max_length_mm: 60.0,
+            step_frac: 0.35,
+            bidirectional: true,
+            rake_axis: None,
+            rake_pos: None,
+            points: None,
+            min_magnitude_frac: 0.02,
+        },
+    )
+    .expect("streamlines on the real export");
+    eprintln!(
+        "  streamlines: {} lines / {} points, stride {}, step {:.3} mm, {} hit the length limit",
+        m.line_count, m.point_count, m.stride, m.step_mm, m.truncated
+    );
+
+    let rep = an::hotspots(
+        f,
+        &an::HotspotOptions {
+            percentile: 99.0,
+            threshold: None,
+            min_cells: 4,
+            limit: 5,
+        },
+    );
+    eprintln!(
+        "  hotspots at p99 (|J| >= {:.4e}): {} clusters over {:.3} mm^3",
+        rep.threshold, rep.cluster_count, rep.hot_volume_mm3
+    );
+    for (i, c) in rep.clusters.iter().enumerate() {
+        eprintln!(
+            "    #{}: {:.4} mm^3 at [{:.2} {:.2} {:.2}], peak {:.3e}, {:.2}x the mean, {:.2} % of the total",
+            i + 1,
+            c.volume_mm3,
+            c.centroid[0],
+            c.centroid[1],
+            c.centroid[2],
+            c.peak,
+            c.concentration,
+            100.0 * c.share
+        );
+    }
+    eprintln!(
+        "  ({} raw clusters at this threshold, {} survived the min-cell filter)",
+        rep.clusters_found, rep.cluster_count
+    );
+
+    // The solved body, extracted from the mask.
+    for (label, budget) in [("full", 0usize), ("display", 400_000usize)] {
+        let (m, _) = sf::conductor_surface(
+            f,
+            &sf::SurfaceOptions {
+                stride: if budget == 0 { Some(1) } else { None },
+                budget_tris: budget,
+                smooth_iterations: 3,
+            },
+        );
+        eprintln!(
+            "  shell ({label}): {} tris / {} verts, stride {} ({:.3} mm cells),              smoothing moved <= {:.4} mm, surface |J| {:.3e}..{:.3e}",
+            m.triangle_count, m.vertex_count, m.stride, m.cell_mm, m.max_shift_mm,
+            m.scalar_min, m.scalar_max
+        );
+    }
+
+    // Charge conservation along each axis: a real check on the export itself.
+    for axis in 0..3 {
+        let c = an::plane_currents(f, axis, 3);
+        let live = c.areas.iter().filter(|&&a| a > 0.0).count();
+        eprintln!(
+            "  I through {}-planes: mean {:+.4} mA over {} live planes, scatter {:.1} %",
+            ["X", "Y", "Z"][axis],
+            c.mean * 1e3,
+            live,
+            100.0 * c.scatter
+        );
+    }
+}
+
+/// The frontend decodes these blobs by pointer arithmetic (`lib/ansysGrid.ts`),
+/// so the byte layout is a contract between the two halves. Pin it here: a
+/// silent change on the Rust side would otherwise surface as garbled geometry
+/// in the viewport rather than as a failing build.
+#[test]
+fn binary_payload_layouts_match_the_frontend_decoder() {
+    let p = tmp("layout");
+    write_cylinder(&p, 2.0, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+    let f = &g.field;
+
+    // Glyphs: u32 count | u32 stride | f32[count*3] pos | f32[count*3] vec
+    let (gm, gb) = an::glyphs(
+        f,
+        &an::GlyphOptions {
+            budget: 300,
+            stride: None,
+            min_magnitude_frac: 0.0,
+            clip_axis: None,
+            clip_pos: None,
+            clip_thickness: None,
+        },
+    );
+    assert_eq!(gb.len(), 8 + gm.count * 24);
+    assert_eq!(u32::from_le_bytes(gb[0..4].try_into().unwrap()) as usize, gm.count);
+    assert_eq!(u32::from_le_bytes(gb[4..8].try_into().unwrap()) as usize, gm.stride);
+
+    // Streamlines: u32 lines | u32 points | u32[lines] counts
+    //            | f32[points*3] pos | f32[points] magnitudes
+    let (sm, sb) = an::streamlines(
+        f,
+        &an::StreamlineOptions {
+            seed_mode: an::SeedMode::Uniform,
+            count: 40,
+            max_length_mm: 20.0,
+            step_frac: 0.5,
+            bidirectional: true,
+            rake_axis: None,
+            rake_pos: None,
+            points: None,
+            min_magnitude_frac: 0.0,
+        },
+    )
+    .unwrap();
+    assert_eq!(sb.len(), 8 + sm.line_count * 4 + sm.point_count * 16);
+    assert_eq!(u32::from_le_bytes(sb[0..4].try_into().unwrap()) as usize, sm.line_count);
+    assert_eq!(u32::from_le_bytes(sb[4..8].try_into().unwrap()) as usize, sm.point_count);
+    // The per-line vertex counts must add up to the declared total, or the
+    // frontend walks off the end of the position array.
+    let mut sum = 0usize;
+    for i in 0..sm.line_count {
+        let o = 8 + i * 4;
+        sum += u32::from_le_bytes(sb[o..o + 4].try_into().unwrap()) as usize;
+    }
+    assert_eq!(sum, sm.point_count, "per-line counts must sum to point_count");
+
+    // Slice: u32 nu | u32 nv | f32[nu*nv] scalars | f32[nu*nv] occupancy
+    let (slm, slb) = an::slice(f, 0, 5.0, 2);
+    assert_eq!(slb.len(), 8 + slm.nu * slm.nv * 8);
+    assert_eq!(u32::from_le_bytes(slb[0..4].try_into().unwrap()) as usize, slm.nu);
+    assert_eq!(u32::from_le_bytes(slb[4..8].try_into().unwrap()) as usize, slm.nv);
+    assert!(slm.covered > 0, "a slice through the middle must hit conductor");
+
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Write a *closed* cylinder: radius `r_mm` along X but spanning only
+/// x in [2, 8] of a 10 mm box, so the body never touches the export walls and
+/// the extracted shell must come out sealed at both ends.
+fn write_closed_cylinder(path: &std::path::Path, r_mm: f64, j0: f64) -> (f64, f64) {
+    let (lx, ly, lz) = (10.0f64, 8.0, 8.0);
+    let h = 0.2f64;
+    let (x0, x1) = (2.0f64, 8.0);
+    let dims = [
+        (lx / h) as usize + 1,
+        (ly / h) as usize + 1,
+        (lz / h) as usize + 1,
+    ];
+    let (cy, cz) = (ly / 2.0, lz / 2.0);
+    let mut s = format!(
+        "Grid Output Min: [0mm 0mm 0mm] Max: [{lx}mm {ly}mm {lz}mm] Grid Size: [{h}mm {h}mm {h}mm]\n"
+    );
+    s.push_str("X, Y, Z, Vector data \"<Jx,Jy,Jz>\"\n");
+    for ix in 0..dims[0] {
+        for iy in 0..dims[1] {
+            for iz in 0..dims[2] {
+                let (x, y, z) = (ix as f64 * h, iy as f64 * h, iz as f64 * h);
+                let rr = ((y - cy).powi(2) + (z - cz).powi(2)).sqrt();
+                s.push_str(&format!(
+                    "{:.16e} {:.16e} {:.16e}  ",
+                    x * 1e-3,
+                    y * 1e-3,
+                    z * 1e-3
+                ));
+                if rr <= r_mm && (x0..=x1).contains(&x) {
+                    s.push_str(&format!("{j0:.16e} 0.0e+00 0.0e+00\n"));
+                } else {
+                    s.push_str("Nan Nan Nan\n");
+                }
+            }
+        }
+    }
+    std::fs::write(path, s).unwrap();
+    (x0, x1)
+}
+
+/// Decode the surface payload into (positions, normals, scalars, indices).
+fn decode_surface(blob: &[u8], m: &sf::SurfaceMeta) -> (Vec<[f32; 3]>, Vec<f32>, Vec<[u32; 3]>) {
+    let rf = |o: usize| f32::from_le_bytes(blob[o..o + 4].try_into().unwrap());
+    let ru = |o: usize| u32::from_le_bytes(blob[o..o + 4].try_into().unwrap());
+    let v = m.vertex_count;
+    let t = m.triangle_count;
+    let mut pos = Vec::with_capacity(v);
+    let mut o = 8;
+    for i in 0..v {
+        pos.push([rf(o + i * 12), rf(o + i * 12 + 4), rf(o + i * 12 + 8)]);
+    }
+    o += v * 12; // positions
+    o += v * 12; // normals
+    let mut scal = Vec::with_capacity(v);
+    for i in 0..v {
+        scal.push(rf(o + i * 4));
+    }
+    o += v * 4;
+    let mut idx = Vec::with_capacity(t);
+    for i in 0..t {
+        idx.push([ru(o + i * 12), ru(o + i * 12 + 4), ru(o + i * 12 + 8)]);
+    }
+    (pos, scal, idx)
+}
+
+/// The shell must be a closed, consistently-outward-wound manifold whose
+/// enclosed volume matches the body it came from.
+///
+/// Signed volume via the divergence theorem tests three things at once: it is
+/// only correct if the mesh is watertight, only positive if the winding is
+/// outward, and only accurate if the geometry is right. Cheaper and stricter
+/// than checking any of them separately.
+#[test]
+fn extracted_shell_is_closed_outward_and_encloses_the_right_volume() {
+    let p = tmp("surface");
+    let r = 2.0f64;
+    let (x0, x1) = write_closed_cylinder(&p, r, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+
+    let (meta, blob) = sf::conductor_surface(
+        &g.field,
+        &sf::SurfaceOptions {
+            stride: Some(1),
+            budget_tris: 0,
+            // No smoothing: this test is about the extraction, not the polish.
+            smooth_iterations: 0,
+        },
+    );
+    assert!(meta.triangle_count > 1000, "only {} triangles", meta.triangle_count);
+    assert_eq!(meta.max_shift_mm, 0.0, "no smoothing was requested");
+
+    let (pos, _scal, idx) = decode_surface(&blob, &meta);
+    assert_eq!(idx.len(), meta.triangle_count);
+    assert_eq!(pos.len(), meta.vertex_count);
+
+    // Every directed edge must appear exactly once, and its reverse exactly
+    // once -- the definition of a closed, consistently oriented manifold.
+    use std::collections::HashMap;
+    let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
+    for t in &idx {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edges.entry(key).or_insert(0) += if a < b { 1 } else { -1 };
+        }
+    }
+    let unbalanced = edges.values().filter(|&&c| c != 0).count();
+    assert_eq!(unbalanced, 0, "{unbalanced} edges are not shared by two oppositely-wound triangles");
+
+    // Enclosed volume: sum of signed tetrahedron volumes to the origin.
+    let mut vol = 0f64;
+    for t in &idx {
+        let a = pos[t[0] as usize];
+        let b = pos[t[1] as usize];
+        let c = pos[t[2] as usize];
+        let cross = [
+            (b[1] - a[1]) as f64 * (c[2] - a[2]) as f64 - (b[2] - a[2]) as f64 * (c[1] - a[1]) as f64,
+            (b[2] - a[2]) as f64 * (c[0] - a[0]) as f64 - (b[0] - a[0]) as f64 * (c[2] - a[2]) as f64,
+            (b[0] - a[0]) as f64 * (c[1] - a[1]) as f64 - (b[1] - a[1]) as f64 * (c[0] - a[0]) as f64,
+        ];
+        vol += (a[0] as f64 * cross[0] + a[1] as f64 * cross[1] + a[2] as f64 * cross[2]) / 6.0;
+    }
+
+    let analytic = std::f64::consts::PI * r * r * (x1 - x0);
+    assert!(vol > 0.0, "shell is wound inward: signed volume {vol:.3} mm^3");
+    assert!(
+        (vol - analytic).abs() / analytic < 0.10,
+        "enclosed volume {vol:.3} mm^3 vs analytic {analytic:.3} mm^3"
+    );
+
+    // And it must agree with what the mask itself says the body is.
+    let mask_vol = g.field.conductor_volume();
+    assert!(
+        (vol - mask_vol).abs() / mask_vol < 0.10,
+        "shell volume {vol:.3} disagrees with mask volume {mask_vol:.3}"
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Smoothing must tidy the staircase without moving the surface further than
+/// the half-cell tolerance the rest of the pipeline already carries, and
+/// without deflating the body (which is the whole reason for Taubin over a
+/// plain Laplacian).
+#[test]
+fn smoothing_stays_within_half_a_cell_and_preserves_volume() {
+    let p = tmp("surface_smooth");
+    let r = 2.0f64;
+    write_closed_cylinder(&p, r, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+
+    let volume_of = |m: &sf::SurfaceMeta, blob: &[u8]| -> f64 {
+        let (pos, _, idx) = decode_surface(blob, m);
+        let mut vol = 0f64;
+        for t in &idx {
+            let a = pos[t[0] as usize];
+            let b = pos[t[1] as usize];
+            let c = pos[t[2] as usize];
+            let cr = [
+                (b[1] - a[1]) as f64 * (c[2] - a[2]) as f64 - (b[2] - a[2]) as f64 * (c[1] - a[1]) as f64,
+                (b[2] - a[2]) as f64 * (c[0] - a[0]) as f64 - (b[0] - a[0]) as f64 * (c[2] - a[2]) as f64,
+                (b[0] - a[0]) as f64 * (c[1] - a[1]) as f64 - (b[1] - a[1]) as f64 * (c[0] - a[0]) as f64,
+            ];
+            vol += (a[0] as f64 * cr[0] + a[1] as f64 * cr[1] + a[2] as f64 * cr[2]) / 6.0;
+        }
+        vol
+    };
+
+    let opts = |it: usize| sf::SurfaceOptions {
+        stride: Some(1),
+        budget_tris: 0,
+        smooth_iterations: it,
+    };
+    let (m0, b0) = sf::conductor_surface(&g.field, &opts(0));
+    let (m1, b1) = sf::conductor_surface(&g.field, &opts(4));
+
+    assert_eq!(m0.vertex_count, m1.vertex_count, "smoothing must not change topology");
+    let half_cell = g.field.mean_step() * 0.5;
+    assert!(
+        m1.max_shift_mm <= half_cell + 1e-4,
+        "smoothing moved a vertex {:.4} mm, past the {:.4} mm half-cell tolerance",
+        m1.max_shift_mm,
+        half_cell
+    );
+    assert!(m1.max_shift_mm > 0.0, "4 iterations should have moved something");
+
+    let (v0, v1) = (volume_of(&m0, &b0), volume_of(&m1, &b1));
+    assert!(
+        (v1 - v0).abs() / v0 < 0.05,
+        "Taubin deflated the body: {v0:.3} -> {v1:.3} mm^3"
+    );
+    let _ = std::fs::remove_file(&p);
+}

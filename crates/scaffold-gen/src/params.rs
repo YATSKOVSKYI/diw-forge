@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 pub enum ScaffoldPattern {
     Orthogonal,
     Diamond,
+    /// Hexagonal honeycomb — the pattern of the FEA reference structure.
+    ///
+    /// The wall network is a hexagonal tiling: rows of zigzag filament (four
+    /// walls of every cell) joined by short straight *bonds* (the remaining
+    /// two).  A hexagon lattice has degree-3 vertices, so no single pass can
+    /// draw it without retracing; the reference print splits it across two
+    /// layer types instead — see [`PShapeScaffoldParams::honeycomb_bond_layers`].
+    Honeycomb,
 }
 
 impl Default for ScaffoldPattern {
@@ -99,6 +107,10 @@ impl Default for TrimSide {
 fn default_diamond_angle_1() -> f32 { 45.0 }
 fn default_diamond_angle_2() -> f32 { 135.0 }
 
+fn default_honeycomb_wall_length() -> f32 { 1.0 }
+fn default_honeycomb_cell_angle() -> f32 { 120.0 }
+fn default_honeycomb_bond_layers() -> bool { true }
+
 /// Which edges of the electrode plates are rounded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,6 +147,45 @@ pub struct PShapeScaffoldParams {
     /// Angle of the second (alternate) layer filaments in the diamond pattern, in degrees.
     #[serde(default = "default_diamond_angle_2")]
     pub diamond_angle_2: f32,
+
+    // ── Honeycomb pattern ────────────────────────────────────────────────────
+    // The paper's letters, so the UI, this struct and the figure all agree:
+    //
+    //        ℓ  ·  α                    hₚ                      d
+    //   inclined wall     opening angle at a      row pitch      wall (filament)
+    //   length            zigzag vertex           (= hₚ field)   thickness
+    //
+    // Everything else about the cell follows:  the wall angle from the row axis
+    // is  θc = 90° − α/2,  the bond (straight wall) length is  h = hₚ − ℓ·sin θc,
+    // and the lattice repeats every  2·ℓ·cos θc  across the row.  A *regular*
+    // hexagon is the case h = ℓ, i.e. hₚ = ℓ·(1 + sin θc) — 1.5 mm for the
+    // reference structure's ℓ = 1 mm at α = 120°.
+
+    /// Inclined honeycomb wall length ℓ, mm — the zigzag segment.
+    #[serde(default = "default_honeycomb_wall_length")]
+    pub honeycomb_wall_length: f32,
+
+    /// Honeycomb cell opening angle α at a zigzag vertex, degrees.  120° is the
+    /// regular hexagon; below that the cells stretch along the rows, above it
+    /// they flatten.  The wall angle the figure marks as θc is 90° − α/2.
+    #[serde(default = "default_honeycomb_cell_angle")]
+    pub honeycomb_cell_angle: f32,
+
+    /// Split the wall network across two alternating layer types, the way the
+    /// reference structure was printed: odd layers carry the zigzag rows, even
+    /// layers carry the bonds (reached by retracing one inclined wall per step,
+    /// which is what makes them read as diagonal staircases).
+    ///
+    /// `false` puts the complete network — rows *and* bonds — in every layer,
+    /// giving a true honeycomb prism at the cost of one travel move per bond.
+    #[serde(default = "default_honeycomb_bond_layers")]
+    pub honeycomb_bond_layers: bool,
+
+    /// Run the zigzag rows along Y and the bonds along X — the whole pattern
+    /// turned a quarter turn.  The honeycomb is anisotropic, so this is what
+    /// aims its stiff (bond) axis at the electrodes.
+    #[serde(default)]
+    pub honeycomb_rotate_90: bool,
 
     /// Filament diameter (sweep cross-section), mm.
     pub filament_diameter: f32,
@@ -276,6 +327,11 @@ impl Default for PShapeScaffoldParams {
             pattern:          ScaffoldPattern::Orthogonal,
             diamond_angle_1:  45.0,
             diamond_angle_2:  135.0,
+            // Regular hexagon, 1 mm wall — the reference structure's cell.
+            honeycomb_wall_length: 1.0,
+            honeycomb_cell_angle:  120.0,
+            honeycomb_bond_layers: true,
+            honeycomb_rotate_90:   false,
             filament_diameter: 0.40,
             filament_spacing:  1.20,
             layer_spacing:     0.30,
@@ -334,6 +390,13 @@ pub enum ScaffoldError {
     },
     LinePathRadiusTooSmall { radius: f32, min_radius: f32 },
     LinePathRadiusTooLarge { radius: f32, max_radius: f32 },
+    /// α outside the range that closes a hexagon.
+    HoneycombCellAngle { angle: f32 },
+    /// hₚ below the zigzag's own amplitude — the next row would start before
+    /// this one peaked, so there is no bond left to draw.
+    HoneycombRowPitchTooSmall { pitch: f32, min_pitch: f32 },
+    /// The wall is thicker than the pore it is supposed to leave open.
+    HoneycombPoreClosed { diameter: f32, max_diameter: f32 },
 }
 
 impl fmt::Display for ScaffoldError {
@@ -354,13 +417,67 @@ impl fmt::Display for ScaffoldError {
                 write!(f, "line_path_radius ({radius} mm) must be > filament radius ({min_radius} mm)"),
             Self::LinePathRadiusTooLarge { radius, max_radius } =>
                 write!(f, "line_path_radius ({radius} mm) must be ≤ u_shape_width/2 ({max_radius} mm)"),
+            Self::HoneycombCellAngle { angle } =>
+                write!(f, "honeycomb_cell_angle ({angle}°) must be between 1° and 179°"),
+            Self::HoneycombRowPitchTooSmall { pitch, min_pitch } =>
+                write!(f, "row pitch hₚ ({pitch} mm) must be ≥ ℓ·sin θc + d ({min_pitch} mm) \
+                           so a bond of at least one filament diameter fits"),
+            Self::HoneycombPoreClosed { diameter, max_diameter } =>
+                write!(f, "filament_diameter ({diameter} mm) closes the honeycomb pore — \
+                           must be < {max_diameter} mm for this cell"),
         }
     }
 }
 
 impl std::error::Error for ScaffoldError {}
 
+// ── Honeycomb cell geometry ──────────────────────────────────────────────────
+//
+// One place derives the cell from (ℓ, α, hₚ) so the generator, the validator and
+// the layout readout can never disagree about what the entered numbers mean.
+
 impl PShapeScaffoldParams {
+    /// θc — the inclined wall's angle from the row axis, degrees (figure: θ_c).
+    #[inline]
+    pub fn honeycomb_wall_angle(&self) -> f32 {
+        90.0 - self.honeycomb_cell_angle * 0.5
+    }
+
+    /// Half the lattice repeat along a row: ℓ·cos θc, mm.  Also the horizontal
+    /// run of one inclined wall, and the X step of one staircase stride.
+    #[inline]
+    pub fn honeycomb_half_period(&self) -> f32 {
+        self.honeycomb_wall_length * self.honeycomb_wall_angle().to_radians().cos()
+    }
+
+    /// Zigzag amplitude — the rise from a valley to the next peak: ℓ·sin θc, mm.
+    #[inline]
+    pub fn honeycomb_amplitude(&self) -> f32 {
+        self.honeycomb_wall_length * self.honeycomb_wall_angle().to_radians().sin()
+    }
+
+    /// h — the straight bond wall, mm: whatever the row pitch has left over
+    /// after the zigzag has climbed.  Clamped at 0; a pitch below the amplitude
+    /// is rejected by [`Self::validate`] rather than folded back here.
+    #[inline]
+    pub fn honeycomb_bond_length(&self) -> f32 {
+        (self.filament_spacing - self.honeycomb_amplitude()).max(0.0)
+    }
+
+    /// Open area of one hexagonal pore, mm² — the cell polygon shrunk by half a
+    /// wall thickness all round, which is the void the paste leaves behind.
+    pub fn honeycomb_pore_area(&self) -> f32 {
+        let a = self.honeycomb_half_period();
+        let b = self.honeycomb_amplitude();
+        let h = self.honeycomb_bond_length();
+        // Cell polygon: two bonds of length h at x = ±a joined by four walls.
+        // Area = rectangle(2a × h) + two triangles(2a × b / 2).
+        let outer = 2.0 * a * h + 2.0 * a * b;
+        // Perimeter of that hexagon; the wall eats d/2 inward all the way round.
+        let perim = 2.0 * h + 4.0 * self.honeycomb_wall_length;
+        (outer - perim * self.filament_diameter * 0.5).max(0.0)
+    }
+
     /// Verify every parameter is within its admissible range.
     pub fn validate(&self) -> Result<(), ScaffoldError> {
         let pos = |field: &'static str, v: f32| -> Result<(), ScaffoldError> {
@@ -431,7 +548,9 @@ impl PShapeScaffoldParams {
                         && self.u_shape_width  <= usable_l + 1e-4
                 }
             }
-            ScaffoldPattern::Diamond => true,
+            // Both fill the box by construction: the lattice is generated across
+            // it and clipped, so nothing has to be checked for fit.
+            ScaffoldPattern::Diamond | ScaffoldPattern::Honeycomb => true,
         };
         if !needed_fit {
             return Err(ScaffoldError::UOutOfBounds {
@@ -440,6 +559,42 @@ impl PShapeScaffoldParams {
                 usable_w,
                 usable_l,
             });
+        }
+
+        if self.pattern == ScaffoldPattern::Honeycomb {
+            pos("honeycomb_wall_length", self.honeycomb_wall_length)?;
+
+            // Outside (0°, 180°) the two walls of a vertex no longer open a cell:
+            // at 0° they fold onto each other, at 180° they are one straight line.
+            if !(1.0..=179.0).contains(&self.honeycomb_cell_angle)
+                || !self.honeycomb_cell_angle.is_finite()
+            {
+                return Err(ScaffoldError::HoneycombCellAngle {
+                    angle: self.honeycomb_cell_angle,
+                });
+            }
+
+            // hₚ has to clear the zigzag's own climb, plus one diameter so the
+            // bond is an actual wall rather than a blob where two rows meet.
+            let min_pitch = self.honeycomb_amplitude() + self.filament_diameter;
+            if self.filament_spacing < min_pitch - 1e-4 {
+                return Err(ScaffoldError::HoneycombRowPitchTooSmall {
+                    pitch:     self.filament_spacing,
+                    min_pitch,
+                });
+            }
+
+            // The pore closes when the wall thickness reaches the cell's own
+            // width — across the rows (2a between the two bonds) or along them
+            // (the bond plus the two zigzag climbs that bracket it).
+            let max_d = (2.0 * self.honeycomb_half_period())
+                .min(self.honeycomb_bond_length() + 2.0 * self.honeycomb_amplitude());
+            if self.filament_diameter >= max_d {
+                return Err(ScaffoldError::HoneycombPoreClosed {
+                    diameter:     self.filament_diameter,
+                    max_diameter: max_d,
+                });
+            }
         }
 
         if self.line_path_radius > 1e-6 {

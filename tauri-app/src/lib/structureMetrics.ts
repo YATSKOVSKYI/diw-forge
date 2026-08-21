@@ -253,7 +253,9 @@ export function structureMetrics(
   return {
     source,
     measured: false,
-    pattern: p.pattern === "diamond" ? "Diamond" : "Orthogonal",
+    pattern: p.pattern === "diamond" ? "Diamond"
+           : p.pattern === "honeycomb" ? "Honeycomb"
+           : "Orthogonal",
     L:  p.structure_length,
     W:  p.structure_width,
     H:  m.H,

@@ -8,6 +8,7 @@
 import { useApp } from "@/store";
 import { useTranslation } from "react-i18next";
 import { colormapCssGradient } from "@/lib/ansysViz";
+import { FIELD_UNITS, type AnsysFieldKind } from "@/lib/ansysGrid";
 
 const BAR_H = 130;
 const TICKS = 6;
@@ -15,30 +16,38 @@ const TICKS = 6;
 export function AnsysLegend() {
   const { t } = useTranslation();
   const tab = useApp((s) => s.tab);
-  const r = useApp((s) => s.ansysResults);
-  const activeDs = r.datasets.find((d) => d.id === r.activeDatasetId) ?? null;
+  const r = useApp((s) => s.ansysGrid);
+  const fields = useApp((s) => s.ansysFields);
+  const activeDs = fields.find((f) => f.id === r.activeId) ?? null;
 
   if (tab !== "results" || !activeDs || !r.showLegend) return null;
 
-  const showScalarBar = r.showField;
-  const showVectorSwatch = r.showVectors && activeDs.hasVectors && r.vectorColorMode === "fixed";
-  const showStreamlineSwatch = r.showStreamlines && activeDs.hasVectors && r.streamlineColorMode === "fixed";
+  const kind = activeDs.fieldType as AnsysFieldKind;
+  // The bar describes whichever layer the colormap is driving; if every visible
+  // layer uses a fixed colour there is nothing for a scale to explain.
+  const showScalarBar =
+    (r.showGlyphs && r.glyphColorMode === "magnitude") ||
+    (r.showStreamlines && r.streamColorMode === "magnitude") ||
+    r.showSlice;
+  const showVectorSwatch = r.showGlyphs && activeDs.hasVectors && r.glyphColorMode === "fixed";
+  const showStreamlineSwatch = r.showStreamlines && activeDs.hasVectors && r.streamColorMode === "fixed";
   if (!showScalarBar && !showVectorSwatch && !showStreamlineSwatch) return null;
 
   const gradientCss = colormapCssGradient(r.colormap, r.colormapReverse);
+  const fieldLabel = t(`results.field_${["voltage", "current_density", "current_magnitude", "electric_field"][kind]}`);
 
   return (
     <div className="absolute top-28 right-4 z-10 flex flex-col gap-2 pointer-events-none">
       {showScalarBar && (
         <div className="rounded-lg border border-white/10 bg-background/55 backdrop-blur-md px-2 py-2 shadow-lg">
           <div className="text-[9px] font-semibold text-foreground/90 mb-1.5 max-w-[130px] leading-tight">
-            {t(`results.field_${activeDs.fieldType}`)}
-            {r.scalarLogScale && r.clampMin > 0 && <span className="text-muted-foreground font-normal"> (log)</span>}
+            {fieldLabel} <span className="text-muted-foreground font-normal">[{FIELD_UNITS[kind]}]</span>
+            {r.logScale && r.clampMin > 0 && <span className="text-muted-foreground font-normal"> (log)</span>}
           </div>
           <div className="flex items-stretch gap-1.5">
             <div className="relative" style={{ height: BAR_H }}>
               <div className="w-3 h-full rounded-sm" style={{ background: gradientCss }} />
-              {ticks(r.clampMin, r.clampMax, r.scalarLogScale).map((_, i, arr) => (
+              {ticks(r.clampMin, r.clampMax, r.logScale).map((_, i, arr) => (
                 <span
                   key={i}
                   className="absolute -right-[3px] w-[6px] h-px bg-foreground/40"
@@ -47,7 +56,7 @@ export function AnsysLegend() {
               ))}
             </div>
             <div className="relative text-[9px] font-mono text-muted-foreground" style={{ height: BAR_H }}>
-              {ticks(r.clampMin, r.clampMax, r.scalarLogScale).map((v, i, arr) => {
+              {ticks(r.clampMin, r.clampMax, r.logScale).map((v, i, arr) => {
                 const top = (i / (arr.length - 1)) * 100;
                 const edge = i === 0 || i === arr.length - 1;
                 return (
@@ -67,15 +76,15 @@ export function AnsysLegend() {
 
       {showVectorSwatch && (
         <div className="rounded-lg border border-white/10 bg-background/55 backdrop-blur-md px-2 py-2 shadow-lg">
-          <div className="text-[9px] font-semibold text-foreground/90 mb-1.5">{t("results.vector_field")}</div>
-          <Swatch color={r.vectorColor} />
+          <div className="text-[9px] font-semibold text-foreground/90 mb-1.5">{t("resg.vectors")}</div>
+          <Swatch color={r.glyphColor} />
         </div>
       )}
 
       {showStreamlineSwatch && (
         <div className="rounded-lg border border-white/10 bg-background/55 backdrop-blur-md px-2 py-2 shadow-lg">
-          <div className="text-[9px] font-semibold text-foreground/90 mb-1.5">{t("results.streamlines")}</div>
-          <Swatch color={r.streamlineColor} />
+          <div className="text-[9px] font-semibold text-foreground/90 mb-1.5">{t("resg.streamlines")}</div>
+          <Swatch color={r.streamColor} />
         </div>
       )}
     </div>

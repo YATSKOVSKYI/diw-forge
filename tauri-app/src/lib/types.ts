@@ -76,6 +76,10 @@ export type UTurnPhase = "auto" | "aligned" | "mirrored";
  *  its outermost legs land on the boundary. */
 export type EdgeFit = "centred" | "flush";
 
+/** Infill topology.  `honeycomb` is the hexagonal wall lattice of the FEA
+ *  reference structure — see `ScaffoldPattern` in scaffold-gen/src/params.rs. */
+export type ScaffoldPattern = "orthogonal" | "diamond" | "honeycomb";
+
 /** Which pair of scaffold faces the silver plates attach to.
  *  `y` = the front/back terminals (default), `x` = left/right, `z` = bottom/top. */
 export type ElectrodeAxis = "x" | "y" | "z";
@@ -89,9 +93,18 @@ export type ElectrodeAlign = "min" | "center" | "max";
 export interface PShapeScaffoldParams {
   structure_length: number;
   structure_width:  number;
-  pattern:          "orthogonal" | "diamond";
+  pattern:          ScaffoldPattern;
   diamond_angle_1:  number;
   diamond_angle_2:  number;
+  /** Honeycomb inclined wall length ℓ (mm) — the zigzag segment. */
+  honeycomb_wall_length: number;
+  /** Honeycomb cell opening angle α (°) at a zigzag vertex; θc = 90 − α/2. */
+  honeycomb_cell_angle:  number;
+  /** Split the wall network across zigzag/bond layers, the way the reference
+   *  structure was printed.  `false` puts the whole cell in every layer. */
+  honeycomb_bond_layers: boolean;
+  /** Turn the honeycomb a quarter turn: rows along Y, bonds along X. */
+  honeycomb_rotate_90:   boolean;
   filament_diameter: number;
   filament_spacing:  number;
   layer_spacing:     number;
@@ -163,6 +176,11 @@ export const SCAFFOLD_DEFAULTS: PShapeScaffoldParams = {
   pattern:          "orthogonal",
   diamond_angle_1:  45.0,
   diamond_angle_2:  135.0,
+  // Regular hexagon, 1 mm wall — the cell of the FEA reference structure.
+  honeycomb_wall_length: 1.0,
+  honeycomb_cell_angle:  120.0,
+  honeycomb_bond_layers: true,
+  honeycomb_rotate_90:   false,
   filament_diameter: 0.40,
   filament_spacing:  1.20,
   layer_spacing:     0.30,
@@ -360,6 +378,163 @@ export const DEFAULT_ANSYS_RESULTS: AnsysResultsState = {
   crossSectionShowBothHalves: false,
 };
 
+// -- Structured-lattice ANSYS viewer -----------------------------------------
+// State for the grid pipeline (lib/ansysGrid.ts). The field itself lives in the
+// Rust process; nothing here holds bulk data, only the id plus what to draw.
+
+export type AnsysSeedMode = "uniform" | "magnitude" | "cross_layer" | "rake" | "points";
+export type AnsysGlyphColorMode = "magnitude" | "direction" | "fixed";
+export type AnsysShellStyle = "ghost" | "solid";
+export type AnsysShellColorSource = "fixed" | "field";
+
+export interface AnsysGridState {
+  /** Linked ANSYS folder: the export directory this project watches. */
+  folder: string | null;
+  /** Recurse one level into subfolders when scanning (AEDT scatters exports). */
+  scanRecursive: boolean;
+
+  activeId: number | null;
+
+  // Colour scale
+  colormap: ColormapPreset;
+  colormapReverse: boolean;
+  clampMin: number;
+  clampMax: number;
+  logScale: boolean;
+  /** Percentile window used by "auto range"; kept so the label can state it. */
+  autoRangeLo: number;
+  autoRangeHi: number;
+  showLegend: boolean;
+
+  // Geometry
+  showGeometry: boolean;
+  geometryOpacity: number;
+  geometryWireframe: boolean;
+
+  // The solved body, rebuilt from the export's own mask
+  showShell: boolean;
+  shellStyle: AnsysShellStyle;
+  shellColorSource: AnsysShellColorSource;
+  shellColor: string;
+  /** Face-on opacity. */
+  shellOpacity: number;
+  /** Extra opacity at grazing angles, so the silhouette reads. */
+  shellRim: number;
+  shellBudgetTris: number;
+  shellSmooth: number;
+
+  // Glyphs
+  showGlyphs: boolean;
+  glyphBudget: number;
+  /** null = derive the stride from the budget. */
+  glyphStride: number | null;
+  glyphLengthScale: number;
+  glyphNormalize: boolean;
+  glyphThickness: number;
+  glyphHeadSize: number;
+  glyphMinMagnitudePct: number;
+  glyphColorMode: AnsysGlyphColorMode;
+  glyphColor: string;
+  /** Confine glyphs to the slice slab when a slice is shown. */
+  glyphsFollowSlice: boolean;
+
+  // Streamlines
+  showStreamlines: boolean;
+  seedMode: AnsysSeedMode;
+  seedCount: number;
+  maxLengthMm: number;
+  stepFrac: number;
+  bidirectional: boolean;
+  streamMinMagnitudePct: number;
+  streamRadiusScale: number;
+  streamColorMode: "magnitude" | "fixed";
+  streamColor: string;
+  streamAnimate: boolean;
+
+  // Slice
+  showSlice: boolean;
+  sliceAxis: 0 | 1 | 2;
+  /** 0..1 along the axis. */
+  slicePos: number;
+  sliceRefine: number;
+  /** Clip the 3-D model at the slice so the plane is visible inside it. */
+  sliceClipsModel: boolean;
+
+  // Hotspots
+  showHotspots: boolean;
+  hotspotPercentile: number;
+  hotspotMinCells: number;
+  hotspotLimit: number;
+
+  /** Quadrature refinement for plane-current integrals. */
+  currentRefine: number;
+}
+
+export const DEFAULT_ANSYS_GRID: AnsysGridState = {
+  folder: null,
+  scanRecursive: true,
+  activeId: null,
+
+  colormap: "turbo",
+  colormapReverse: false,
+  clampMin: 0,
+  clampMax: 1,
+  logScale: false,
+  autoRangeLo: 1,
+  autoRangeHi: 99,
+  showLegend: true,
+
+  showGeometry: true,
+  geometryOpacity: 0.25,
+  geometryWireframe: false,
+
+  showShell: true,
+  shellStyle: "ghost",
+  shellColorSource: "fixed",
+  shellColor: "#7dd3fc",
+  shellOpacity: 0.12,
+  shellRim: 0.55,
+  shellBudgetTris: 400000,
+  shellSmooth: 3,
+
+  showGlyphs: true,
+  glyphBudget: 20000,
+  glyphStride: null,
+  glyphLengthScale: 1.0,
+  glyphNormalize: false,
+  glyphThickness: 1.0,
+  glyphHeadSize: 0.3,
+  glyphMinMagnitudePct: 0,
+  glyphColorMode: "magnitude",
+  glyphColor: "#38bdf8",
+  glyphsFollowSlice: false,
+
+  showStreamlines: false,
+  seedMode: "uniform",
+  seedCount: 400,
+  maxLengthMm: 60,
+  stepFrac: 0.35,
+  bidirectional: true,
+  streamMinMagnitudePct: 2,
+  streamRadiusScale: 1.0,
+  streamColorMode: "magnitude",
+  streamColor: "#ffffff",
+  streamAnimate: false,
+
+  showSlice: false,
+  sliceAxis: 1,
+  slicePos: 0.5,
+  sliceRefine: 2,
+  sliceClipsModel: true,
+
+  showHotspots: false,
+  hotspotPercentile: 99,
+  hotspotMinCells: 8,
+  hotspotLimit: 12,
+
+  currentRefine: 3,
+};
+
 export interface Structure {
   id:           string;
   name:         string;
@@ -495,12 +670,45 @@ export interface OrientationLayout {
   clean_tile:    boolean;
 }
 
+/** Cell-level numbers the two-orientation summary cannot express — a honeycomb
+ *  layer is one lattice, not a raster with a direction.  Mirror of
+ *  `HoneycombLayout` in scaffold-gen/src/toolpaths.rs. */
+export interface HoneycombLayout {
+  /** Zigzag rows across the structure. */
+  rows:              number;
+  /** Bonds in the busiest row gap. */
+  bond_columns:      number;
+  /** Pores closed on all six sides (partial boundary cells excluded). */
+  cells:             number;
+  /** Row pitch hₚ actually built. */
+  row_pitch:         number;
+  /** Straight bond wall length h = hₚ − ℓ·sin θc (mm). */
+  bond_length:       number;
+  /** θc — local crossing angle between filaments of adjacent layers (°); the
+   *  descriptor the papers tabulate against the grids' 90°.  Equals α/2. */
+  crossing_angle:    number;
+  /** Inclination of an inclined wall from the row axis (°) = 90 − α/2. */
+  wall_angle:        number;
+  /** Cell width — the lattice repeat along a row: 2·ℓ·cos θc (mm). */
+  cell_pitch_x:      number;
+  /** Cell height: hₚ + ℓ·sin θc (mm). */
+  cell_pitch_y:      number;
+  /** Centre-line length of one zigzag layer (mm). */
+  zig_layer_length:  number;
+  /** Centre-line length of one bond layer (mm). */
+  bond_layer_length: number;
+  /** Open area of one pore (mm²). */
+  pore_area:         number;
+}
+
 export interface LayoutSummary {
   y_oriented:      OrientationLayout;
   x_oriented:      OrientationLayout;
   total_height:    number;
   fully_clean:     boolean;
   suggested_pitch: number;
+  /** Present only for the honeycomb pattern. */
+  honeycomb:       HoneycombLayout | null;
 }
 
 // ── Section colors — mirror of mesh_gen::section_color ──────────────────────

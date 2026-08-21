@@ -744,8 +744,10 @@ dependencies = [
  "cadcore",
  "fem-solver",
  "gcode-parser",
+ "mesh-gen",
  "scaffold-gen",
  "serde",
+ "serde_json",
  "slotmap",
 ]
 

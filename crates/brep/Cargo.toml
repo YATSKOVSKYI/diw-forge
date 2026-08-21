@@ -12,3 +12,8 @@ fem-solver   = { path = "../fem-solver" }
 
 [dev-dependencies]
 scaffold-gen = { path = "../scaffold-gen" }
+# Diagnostics only (zz_honeycomb_timing): measures what the mesh IPC has to
+# serialise, which is what actually stalls the app on dense models.
+mesh-gen = { path = "../mesh-gen" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }

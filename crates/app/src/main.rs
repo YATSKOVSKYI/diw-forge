@@ -1320,12 +1320,34 @@ impl App {
                     .selected_text(match sp.pattern {
                         scaffold_gen::ScaffoldPattern::Orthogonal => "Orthogonal Grid",
                         scaffold_gen::ScaffoldPattern::Diamond => "Diamond Grid",
+                        scaffold_gen::ScaffoldPattern::Honeycomb => "Honeycomb",
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut sp.pattern, scaffold_gen::ScaffoldPattern::Orthogonal, "Orthogonal Grid");
                         ui.selectable_value(&mut sp.pattern, scaffold_gen::ScaffoldPattern::Diamond, "Diamond Grid");
+                        ui.selectable_value(&mut sp.pattern, scaffold_gen::ScaffoldPattern::Honeycomb, "Honeycomb");
                     });
                 ui.end_row();
+
+                if sp.pattern == scaffold_gen::ScaffoldPattern::Honeycomb {
+                    ui.label(RichText::new("Wall ℓ, mm").small().color(p.fg_muted));
+                    ui.add(egui::DragValue::new(&mut sp.honeycomb_wall_length)
+                        .speed(0.05).range(0.05_f32..=20.0));
+                    ui.end_row();
+
+                    ui.label(RichText::new("Cell angle α, °").small().color(p.fg_muted));
+                    ui.add(egui::DragValue::new(&mut sp.honeycomb_cell_angle)
+                        .speed(1.0).range(1.0_f32..=179.0));
+                    ui.end_row();
+
+                    ui.label(RichText::new("Bond layers").small().color(p.fg_muted));
+                    ui.checkbox(&mut sp.honeycomb_bond_layers, "");
+                    ui.end_row();
+
+                    ui.label(RichText::new("Rotate 90°").small().color(p.fg_muted));
+                    ui.checkbox(&mut sp.honeycomb_rotate_90, "");
+                    ui.end_row();
+                }
 
                 if sp.pattern == scaffold_gen::ScaffoldPattern::Diamond {
                     ui.label(RichText::new("Layer 1 Angle, °").small().color(p.fg_muted));

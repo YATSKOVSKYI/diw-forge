@@ -52,6 +52,44 @@ pub struct OrientationLayout {
     pub clean_tile:     bool,
 }
 
+/// Cell-level numbers for [`ScaffoldPattern::Honeycomb`], which the
+/// orientation pair below cannot express: a honeycomb layer is one lattice, not
+/// a raster with a direction.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct HoneycombLayout {
+    /// Zigzag rows across the structure.
+    pub rows: u32,
+    /// Bonds in the busiest row gap.
+    pub bond_columns: u32,
+    /// Hexagonal pores enclosed on all six sides (partial cells at the boundary
+    /// are not counted).
+    pub cells: u32,
+    /// Row pitch hₚ actually built — differs from the entered value when
+    /// [`EdgeFit::Flush`] closed the tiling remainder.
+    pub row_pitch: f32,
+    /// Straight bond wall length h = hₚ − ℓ·sin θc, mm.
+    pub bond_length: f32,
+    /// θc — the local crossing angle between filaments of adjacent layers,
+    /// degrees.  This is the descriptor the papers tabulate against the grids'
+    /// 90°: a bond crosses an inclined wall at α/2, so a regular honeycomb
+    /// (α = 120°) reports 60°.
+    pub crossing_angle: f32,
+    /// Inclination of an inclined wall from the row axis, degrees (90 − α/2).
+    /// The lattice is built from this; it is *not* the θc of the papers.
+    pub wall_angle: f32,
+    /// Lattice repeat along a row, mm: 2·ℓ·cos θc — the cell's width.
+    pub cell_pitch_x: f32,
+    /// Cell height, mm: hₚ + ℓ·sin θc.
+    pub cell_pitch_y: f32,
+    /// Centre-line length of one zigzag layer, mm.
+    pub zig_layer_length: f32,
+    /// Centre-line length of one bond layer, mm.  With
+    /// `honeycomb_bond_layers = false` every layer is this long.
+    pub bond_layer_length: f32,
+    /// Open area of one pore, mm² — the cell polygon less half a wall all round.
+    pub pore_area: f32,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct LayoutSummary {
     /// Layout for an unrotated (Y-leg) layer.
@@ -67,6 +105,9 @@ pub struct LayoutSummary {
     /// **longer** usable axis, rounded so 2N filaments fit exactly with one
     /// pitch on each edge.  This is what the UI's "Suggest" button uses.
     pub suggested_pitch: f32,
+    /// Cell numbers — `Some` only for [`ScaffoldPattern::Honeycomb`].
+    #[serde(default)]
+    pub honeycomb: Option<HoneycombLayout>,
 }
 
 /// Inspect the supplied parameters and return effective per-orientation
@@ -74,6 +115,13 @@ pub struct LayoutSummary {
 pub fn compute_layout(p: &PShapeScaffoldParams) -> LayoutSummary {
     let usable_x = (p.structure_length - 2.0 * p.edge_offset).max(0.0);
     let usable_y = (p.structure_width  - 2.0 * p.edge_offset).max(0.0);
+
+    // The honeycomb is one lattice per layer rather than a raster with a
+    // direction, so it reports through its own summary instead of being forced
+    // through the two-orientation one.
+    if p.pattern == ScaffoldPattern::Honeycomb {
+        return honeycomb_layout(p);
+    }
 
     let y = orientation_layout(p, /*perp=*/ usable_x, /*along=*/ usable_y);
     let x = if p.alternate_layer_rotation {
@@ -94,7 +142,8 @@ pub fn compute_layout(p: &PShapeScaffoldParams) -> LayoutSummary {
     let perp = usable_x.max(usable_y);
     let along = usable_x.min(usable_y);
     let suggested = match p.pattern {
-        ScaffoldPattern::Orthogonal => suggest_uniform_pitch(
+        // Honeycomb returned above and never reaches this.
+        ScaffoldPattern::Orthogonal | ScaffoldPattern::Honeycomb => suggest_uniform_pitch(
             perp,
             p.filament_diameter,
             p.filament_spacing.max(p.filament_diameter),
@@ -120,6 +169,86 @@ pub fn compute_layout(p: &PShapeScaffoldParams) -> LayoutSummary {
         total_height: h,
         fully_clean: y.clean_tile && x.clean_tile,
         suggested_pitch: suggested,
+        honeycomb: None,
+    }
+}
+
+/// Row pitch that makes the honeycomb sit flush across the structure: the
+/// nearest value to the entered hₚ that lands the top row's peaks exactly on the
+/// boundary.  Also what the "Suggest" button offers for this pattern.
+fn honeycomb_flush_pitch(p: &PShapeScaffoldParams) -> f32 {
+    // The rows stack across the structure's other axis when the pattern is
+    // turned; the usable extent is the box less the edge inset and the two
+    // half-diameter caps, exactly as `Honeycomb::new` measures it.
+    let cross  = if p.honeycomb_rotate_90 { p.structure_length } else { p.structure_width };
+    let usable = (cross - 2.0 * p.edge_offset - p.filament_diameter).max(0.0);
+    let floor  = p.honeycomb_amplitude() + p.filament_diameter;
+    let span   = (usable - p.honeycomb_amplitude()).max(0.0);
+
+    let entered = p.filament_spacing.max(floor);
+    match flush_gap_count(span, floor, entered) {
+        0    => entered,
+        gaps => span / gaps as f32,
+    }
+}
+
+/// Layout for [`ScaffoldPattern::Honeycomb`].
+///
+/// The two `OrientationLayout` entries of the summary describe a raster with a
+/// direction, which a honeycomb layer is not — both are filled with the row
+/// layout so anything reading them generically (the flush/rib readouts) still
+/// describes the structure that gets built, and the cell numbers travel in
+/// [`LayoutSummary::honeycomb`].
+fn honeycomb_layout(p: &PShapeScaffoldParams) -> LayoutSummary {
+    let total_height = (p.layer_count.saturating_sub(1) as f32) * p.layer_spacing
+                     + p.filament_diameter;
+
+    let Some(hc) = Honeycomb::new(p) else {
+        let empty = OrientationLayout {
+            u_length: 0.0, u_count: 0, used_extent: 0.0, usable_extent: 0.0,
+            effective_pitch: p.filament_spacing, clean_tile: false,
+        };
+        return LayoutSummary {
+            y_oriented: empty, x_oriented: empty, total_height,
+            fully_clean: false, suggested_pitch: honeycomb_flush_pitch(p),
+            honeycomb: None,
+        };
+    };
+
+    let (zig_len, bond_len) = hc.layer_lengths(p);
+    let used   = hc.used_extent();
+    let usable = hc.y_max - hc.y_min;
+
+    let lay = OrientationLayout {
+        // Along the rows the lattice always fills the box — it is clipped to it.
+        u_length:        hc.x_max - hc.x_min,
+        u_count:         hc.rows,
+        used_extent:     used,
+        usable_extent:   usable,
+        effective_pitch: hc.pitch,
+        clean_tile:      hc.rows > 0 && (usable - used).abs() < 0.05,
+    };
+
+    LayoutSummary {
+        y_oriented: lay,
+        x_oriented: lay,
+        total_height,
+        fully_clean: lay.clean_tile,
+        suggested_pitch: honeycomb_flush_pitch(p),
+        honeycomb: Some(HoneycombLayout {
+            rows:              hc.rows,
+            bond_columns:      hc.bond_columns(),
+            cells:             hc.whole_cells(),
+            row_pitch:         hc.pitch,
+            bond_length:       (hc.pitch - hc.b).max(0.0),
+            crossing_angle:    p.honeycomb_cell_angle * 0.5,
+            wall_angle:        p.honeycomb_wall_angle(),
+            cell_pitch_x:      2.0 * hc.a,
+            cell_pitch_y:      hc.pitch + hc.b,
+            zig_layer_length:  zig_len,
+            bond_layer_length: bond_len,
+            pore_area:         p.honeycomb_pore_area(),
+        }),
     }
 }
 
@@ -144,6 +273,9 @@ fn orientation_layout(
             legs_that_fit_diamond(perp, u_length, p.filament_diameter, p.filament_spacing),
             p.filament_spacing,
         ),
+        // Honeycomb layers are not a raster with a direction; `compute_layout`
+        // sends them to `honeycomb_layout` before reaching this.
+        ScaffoldPattern::Honeycomb => (0, p.filament_spacing),
     };
 
     // Used extent = filament edge-to-edge span of the snake along `perp`.
@@ -153,7 +285,7 @@ fn orientation_layout(
     } else {
         match p.pattern {
             ScaffoldPattern::Orthogonal => (count as f32 - 1.0) * eff_pitch + p.filament_diameter,
-            ScaffoldPattern::Diamond => perp,
+            ScaffoldPattern::Diamond | ScaffoldPattern::Honeycomb => perp,
         }
     };
 
@@ -193,19 +325,48 @@ fn suggest_uniform_pitch_diamond(extent: f32, leg_len: f32, diameter: f32, targe
 }
 
 pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
+    // The honeycomb tiles one axis — the rows — so "clean" here means the row
+    // pitch that lands the outermost walls on the boundary.  ℓ and α are left
+    // alone on purpose: moving them redesigns the pore, which is not what a
+    // button about the tiling remainder should do.
+    if p.pattern == ScaffoldPattern::Honeycomb {
+        p.filament_spacing = honeycomb_flush_pitch(p);
+        p.u_shape_width    = p.filament_spacing;    // keep the legacy field in sync
+        p.layer_spacing    = p.filament_diameter;   // layers touch for a stable stack
+
+        if p.line_path_radius > 1e-6 {
+            // The tightest turn a honeycomb path makes is between its two
+            // shortest walls, so that is what caps the corner radius.
+            let min_r    = p.filament_diameter * 0.5 + 0.01;
+            let shortest = p.honeycomb_wall_length.min(p.honeycomb_bond_length());
+            let max_r    = 0.45 * shortest;
+            p.line_path_radius = if max_r < min_r { 0.0 } else {
+                p.line_path_radius.clamp(min_r, max_r)
+            };
+        }
+        return;
+    }
+
     let usable_x = (p.structure_length - 2.0 * p.edge_offset).max(0.0);
     let usable_y = (p.structure_width  - 2.0 * p.edge_offset).max(0.0);
 
     // residual_for_pitch: how far the used extent is from the usable extent
     // when using this pitch on a given axis.
+    //
+    // Everything from here down weighs a raster pitch against both axes, which
+    // only the orthogonal and diamond patterns have; the honeycomb returned
+    // above.  Its arms below therefore only exist to keep the match exhaustive —
+    // so that a *future* pattern still fails to compile until it is considered.
     let residual = |extent: f32, along: f32, pitch: f32| -> f32 {
         let count = match p.pattern {
-            ScaffoldPattern::Orthogonal => legs_that_fit(extent, p.filament_diameter, pitch),
+            ScaffoldPattern::Orthogonal | ScaffoldPattern::Honeycomb =>
+                legs_that_fit(extent, p.filament_diameter, pitch),
             ScaffoldPattern::Diamond => legs_that_fit_diamond(extent, along, p.filament_diameter, pitch),
         };
         if count == 0 { return extent; }
         let used = match p.pattern {
-            ScaffoldPattern::Orthogonal => (count as f32 - 1.0) * pitch + p.filament_diameter,
+            ScaffoldPattern::Orthogonal | ScaffoldPattern::Honeycomb =>
+                (count as f32 - 1.0) * pitch + p.filament_diameter,
             ScaffoldPattern::Diamond => {
                 let pitch_u = pitch * 2.0f32.sqrt();
                 let min_corner_dist = p.filament_diameter * 2.0f32.sqrt();
@@ -214,7 +375,7 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
             }
         };
         let target_extent = match p.pattern {
-            ScaffoldPattern::Orthogonal => extent,
+            ScaffoldPattern::Orthogonal | ScaffoldPattern::Honeycomb => extent,
             ScaffoldPattern::Diamond => (extent + along) / 2.0f32.sqrt(),
         };
         (target_extent - used).abs()
@@ -225,7 +386,8 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
     let mut candidates: Vec<f32> = Vec::new();
     for (extent, along) in [(usable_x, usable_y), (usable_y, usable_x)] {
         let (span, is_diamond) = match p.pattern {
-            ScaffoldPattern::Orthogonal => ((extent - p.filament_diameter).max(0.0), false),
+            ScaffoldPattern::Orthogonal | ScaffoldPattern::Honeycomb =>
+                ((extent - p.filament_diameter).max(0.0), false),
             ScaffoldPattern::Diamond => {
                 let u_span = extent + along;
                 let min_corner_dist = p.filament_diameter * 2.0f32.sqrt();
@@ -311,7 +473,8 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
                 cost(a).partial_cmp(&cost(b)).unwrap_or(std::cmp::Ordering::Equal)
             })
             .unwrap_or(match p.pattern {
-                ScaffoldPattern::Orthogonal => suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target),
+                ScaffoldPattern::Orthogonal | ScaffoldPattern::Honeycomb =>
+                    suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target),
                 ScaffoldPattern::Diamond => {
                     let along = usable_x.min(usable_y);
                     let leg_len = if p.fit_to_structure {
@@ -325,7 +488,8 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
     } else {
         // Degenerate: fall back to single-axis suggestion.
         match p.pattern {
-            ScaffoldPattern::Orthogonal => suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target),
+            ScaffoldPattern::Orthogonal | ScaffoldPattern::Honeycomb =>
+                suggest_uniform_pitch(usable_x.max(usable_y), p.filament_diameter, target),
             ScaffoldPattern::Diamond => {
                 let along = usable_x.min(usable_y);
                 let leg_len = if p.fit_to_structure {
@@ -419,19 +583,35 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
         let z       = (layer_index + 1) as f32 * p.layer_spacing;
         let rotated = p.alternate_layer_rotation && (layer_index & 1 == 1);
 
-        // Choose the starting corner that minimises travel from the previous
-        // layer end.  We evaluate all 4 corners produced by (reverse=false /
-        // reverse=true) × (keep / flip the polyline).
-        let mut pts = optimal_serpentine_start(p, rotated, z, prev_end, layer_index);
-        if pts.len() < 2 { continue; }
+        // Most patterns draw a layer as one serpentine; the honeycomb's wall
+        // network has degree-3 vertices, so it can only come back as a list.
+        let mut polys: Vec<Vec<[f32; 3]>> = if p.pattern == ScaffoldPattern::Honeycomb {
+            build_honeycomb_layer(p, z, layer_index, prev_end)
+        } else {
+            // Choose the starting corner that minimises travel from the previous
+            // layer end.  We evaluate all 4 corners produced by (reverse=false /
+            // reverse=true) × (keep / flip the polyline).
+            vec![optimal_serpentine_start(p, rotated, z, prev_end, layer_index)]
+        };
 
-        if p.line_path_radius > 1e-6 {
-            pts = round_corners(&pts, p.line_path_radius);
-        }
+        for pts in polys.iter_mut() {
+            if pts.len() < 2 { continue; }
 
-        if p.extend_leg_ends {
-            extend_endpoints(&mut pts, p.filament_diameter * 0.5);
+            if p.line_path_radius > 1e-6 {
+                *pts = round_corners(pts, p.line_path_radius);
+            }
+
+            // `extend_leg_ends` squares off the outer face by pushing the two
+            // free ends of a serpentine outward.  A honeycomb path ends wherever
+            // the lattice ran out of box — as often inside a pore as on the
+            // boundary — so the same push would grow stubs into the pores.  Its
+            // outer walls are clipped flush already.
+            if p.extend_leg_ends && p.pattern != ScaffoldPattern::Honeycomb {
+                extend_endpoints(pts, p.filament_diameter * 0.5);
+            }
         }
+        polys.retain(|poly| poly.len() >= 2);
+        if polys.is_empty() { continue; }
 
         if p.trim_enabled && p.trim_applied {
             let offset = p.trim_offset;
@@ -469,7 +649,7 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
                 }
             }
 
-            let mut clipped_pts = vec![pts.clone()];
+            let mut clipped_pts = polys;
             if y_min > -50000.0 || y_max < 50000.0 {
                 let mut temp = Vec::new();
                 for pts_list in clipped_pts {
@@ -497,12 +677,23 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
                 });
             }
         } else {
-            prev_end = pts.last().copied();
-            out.push(Toolpath {
-                layer_index,
-                path_index: layer_index, // one path per layer
-                points: pts,
-            });
+            // A layer that comes back as several polylines gets sub-indices; a
+            // single one keeps `path_index == layer_index`, the contract from
+            // before any pattern needed more than one pass.
+            let multi = polys.len() > 1;
+            for (sub_idx, sub_pts) in polys.into_iter().enumerate() {
+                if sub_pts.len() < 2 { continue; }
+                prev_end = sub_pts.last().copied();
+                out.push(Toolpath {
+                    layer_index,
+                    path_index: if multi {
+                        layer_index * 1000 + sub_idx as u32
+                    } else {
+                        layer_index
+                    },
+                    points: sub_pts,
+                });
+            }
         }
     }
     out
@@ -880,6 +1071,394 @@ fn build_diamond_layer_toolpath(p: &PShapeScaffoldParams, z: f32, rotated: bool)
     pts
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// Honeycomb lattice
+// ───────────────────────────────────────────────────────────────────────────
+//
+// The wall network of a hexagonal cell, in the lattice frame (x runs along a
+// zigzag row, y stacks the rows):
+//
+//   y                 ╱‾╲       ╱‾╲            ← row j+1  (valleys at v+a)
+//   │                ╱   ╲     ╱   ╲
+//   │  peak ────►  ╱      ╲___╱      ╲
+//   │              │   b   │ h │              h = hₚ − b   bond wall
+//   │  ╲       ╱   │       │   │       ╲      b = ℓ·sin θc  zigzag climb
+//   │   ╲_____╱    ▼       ▼   ▼        ╲     a = ℓ·cos θc  half row period
+//   │  valley ──►  ────────────────────       ← row j      (valleys at v)
+//   └──────────────────────────────────────► x
+//                 ├─ a ─┤
+//
+// Every vertex of a hexagonal tiling has three walls meeting on it, so no single
+// pass can draw the network without retracing.  The reference structure splits it
+// across two layer types instead:
+//
+//   * **zigzag layer** — one continuous row per polyline, four walls of every
+//     cell, and nothing else.
+//   * **bond layer** — the remaining two walls.  Reaching the next bond means
+//     travelling one inclined wall (already laid down by the zigzag layer
+//     below), which advances x by exactly `a` per row: the path climbs the
+//     structure as a diagonal staircase.
+//
+// Both layers are drawn from the same lattice, so the walls of one land exactly
+// on the walls of the other and the stack fuses into hexagonal channels.
+
+/// The hexagonal wall lattice resolved against the structure box: cell geometry,
+/// row count and the phase reference every wall position is measured from.
+///
+/// Built once per generate/layout call by [`Honeycomb::new`], which returns
+/// `None` for a box (or a cell) too degenerate to hold a single row.
+#[derive(Clone, Copy)]
+struct Honeycomb {
+    /// Centre-line box the walls are clipped to, in the lattice frame.
+    x_min: f32,
+    x_max: f32,
+    y_min: f32,
+    y_max: f32,
+    /// Half the row period, ℓ·cos θc — also one inclined wall's run along x.
+    a: f32,
+    /// Zigzag climb from a valley to the next peak, ℓ·sin θc.
+    b: f32,
+    /// Row pitch actually built.  Equals hₚ unless [`EdgeFit::Flush`] moved it
+    /// to land the outermost walls on the boundary.
+    pitch: f32,
+    /// Zigzag rows that fit across the box.
+    rows: u32,
+    /// x of a row-0 valley, at or to the left of `x_min` — the phase every wall
+    /// position is measured from.  See [`Honeycomb::balanced_phase`].
+    v0: f32,
+    /// y of row 0's valleys.
+    y0: f32,
+    /// Emit (y, x) instead of (x, y) — the whole pattern turned a quarter turn.
+    swap: bool,
+}
+
+impl Honeycomb {
+    fn new(p: &PShapeScaffoldParams) -> Option<Self> {
+        let half_d = p.filament_diameter * 0.5;
+        let inset  = p.edge_offset;
+
+        // Legs of every other pattern are inset by half a diameter so the round
+        // sweep cap sits flush with the boundary; the honeycomb's clipped walls
+        // are capped the same way, so the same inset applies here.
+        let (span_x, span_y) = if p.honeycomb_rotate_90 {
+            (p.structure_width, p.structure_length)
+        } else {
+            (p.structure_length, p.structure_width)
+        };
+        let x_min = inset + half_d;
+        let x_max = span_x - inset - half_d;
+        let y_min = inset + half_d;
+        let y_max = span_y - inset - half_d;
+        if x_max <= x_min || y_max <= y_min { return None; }
+
+        let a = p.honeycomb_half_period();
+        let b = p.honeycomb_amplitude();
+        // α → 0 folds the two walls of a vertex onto each other: no lattice left.
+        if a <= 1e-4 { return None; }
+
+        // A row occupies `b` of the cross-row extent and each further row adds
+        // `pitch`, so the span the pitch has to divide is `usable − b`.
+        let usable_y = y_max - y_min;
+        let span     = (usable_y - b).max(0.0);
+        let (rows, pitch, y0) = if span <= 1e-6 || p.filament_spacing <= 1e-6 {
+            (1, p.filament_spacing, y_min + (usable_y - b).max(0.0) * 0.5)
+        } else {
+            match p.edge_fit {
+                // Absorb the tiling leftover into the pitch — the outermost
+                // walls then land exactly on the boundary.  The floor passed to
+                // `flush_gap_count` is the pitch that would squeeze the bond
+                // below one filament diameter, the same limit `validate` uses.
+                EdgeFit::Flush => {
+                    match flush_gap_count(span, b + p.filament_diameter, p.filament_spacing) {
+                        0     => (1, p.filament_spacing, y_min + span * 0.5),
+                        gaps  => (gaps + 1, span / gaps as f32, y_min),
+                    }
+                }
+                // Keep the entered pitch and park the leftover as equal margins.
+                EdgeFit::Centred => {
+                    // The epsilon keeps a pitch that divides the span exactly —
+                    // what the "Suggest" button hands back — from losing its
+                    // last row to a float that lands a hair under the integer.
+                    let gaps = (span / p.filament_spacing + 1e-4).floor() as u32;
+                    let used = gaps as f32 * p.filament_spacing + b;
+                    (gaps + 1, p.filament_spacing, y_min + (usable_y - used) * 0.5)
+                }
+            }
+        };
+
+        let mut hc = Self {
+            x_min, x_max, y_min, y_max,
+            a, b, pitch, rows, v0: 0.0, y0,
+            swap: p.honeycomb_rotate_90,
+        };
+        hc.v0 = hc.balanced_phase();
+        Some(hc)
+    }
+
+    /// Where to anchor the lattice along the rows.
+    ///
+    /// Only two phases cut both ends of every row at the same distance from a
+    /// vertex — anything else leaves one side ragged.  One puts a vertex column
+    /// on the box centre, the other the midpoint of a wall; which of them fits
+    /// more of the lattice inside depends on how the width divides by the
+    /// period, and the difference can be a whole column of cells.  So both are
+    /// tried and the one enclosing more whole pores wins.
+    fn balanced_phase(&self) -> f32 {
+        let period = 2.0 * self.a;
+        let x_c    = 0.5 * (self.x_min + self.x_max);
+        // Slide the anchor left by whole periods until it clears the box, so the
+        // sweep loops below always start outside and clip inward.
+        let anchored = |anchor: f32| anchor - period * ((anchor - self.x_min) / period).ceil();
+
+        let vertex_centred = anchored(x_c);
+        let wall_centred   = anchored(x_c + 0.5 * self.a);
+
+        let cells_with = |v0: f32| Self { v0, ..*self }.whole_cells();
+        if cells_with(wall_centred) > cells_with(vertex_centred) {
+            wall_centred
+        } else {
+            vertex_centred
+        }
+    }
+
+    /// Bonds standing in the busiest row gap.
+    fn bond_columns(&self) -> u32 {
+        let period = 2.0 * self.a;
+        (0..self.rows.saturating_sub(1))
+            .map(|j| {
+                let v    = self.valley_x(j + 1);
+                let m_lo = ((self.x_min - v) / period).ceil()  as i32;
+                let m_hi = ((self.x_max - v) / period).floor() as i32;
+                (m_hi - m_lo + 1).max(0) as u32
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Hexagons closed on all six sides.  A cell spans two neighbouring bond
+    /// columns of one row gap, so it is whole exactly when both of its bonds —
+    /// and therefore the 2a of wall between them — are inside the box.
+    fn whole_cells(&self) -> u32 {
+        let period = 2.0 * self.a;
+        (0..self.rows.saturating_sub(1))
+            .map(|j| {
+                let v    = self.valley_x(j + 1);
+                let m_lo = ((self.x_min - v) / period).ceil() as i32;
+                let m_hi = ((self.x_max - v - period) / period).floor() as i32;
+                (m_hi - m_lo + 1).max(0) as u32
+            })
+            .sum()
+    }
+
+    /// y of row `j`'s valleys.
+    #[inline]
+    fn row_y(&self, j: u32) -> f32 { self.y0 + j as f32 * self.pitch }
+
+    /// x of row `j`'s valleys, modulo the row period.  Successive rows are half
+    /// a period out of phase — that is what puts a peak of one row under a
+    /// valley of the next, giving the bond something to join.
+    #[inline]
+    fn valley_x(&self, j: u32) -> f32 {
+        self.v0 + if j & 1 == 1 { self.a } else { 0.0 }
+    }
+
+    /// Cross-row extent actually filled: bottom row's valley to top row's peak.
+    #[inline]
+    fn used_extent(&self) -> f32 {
+        (self.rows.saturating_sub(1)) as f32 * self.pitch + self.b
+    }
+
+    /// Lattice frame → world.  Z is carried through untouched.
+    #[inline]
+    fn world(&self, q: [f32; 3]) -> [f32; 3] {
+        if self.swap { [q[1], q[0], q[2]] } else { q }
+    }
+
+    fn to_world(&self, poly: Vec<[f32; 3]>) -> Vec<[f32; 3]> {
+        poly.into_iter().map(|q| self.world(q)).collect()
+    }
+
+    /// One zigzag row, clipped to the box.  Walking vertex-to-vertex and letting
+    /// the clipper cut the two end walls is what leaves the partial walls the
+    /// reference structure has at its left and right edges.
+    fn zigzag_row(&self, j: u32, z: f32) -> Vec<Vec<[f32; 3]>> {
+        let v   = self.valley_x(j);
+        let y_v = self.row_y(j);
+
+        // Vertex m sits at x = v + m·a; odd m is a peak, even m a valley.  One
+        // vertex of margin on each side so the clipper always has a crossing
+        // segment to cut rather than starting inside.
+        let m_lo = ((self.x_min - v) / self.a).floor() as i32 - 1;
+        let m_hi = ((self.x_max - v) / self.a).ceil()  as i32 + 1;
+
+        let mut pts = Vec::with_capacity((m_hi - m_lo + 1).max(0) as usize);
+        for m in m_lo..=m_hi {
+            let y = if m.rem_euclid(2) == 1 { y_v + self.b } else { y_v };
+            pts.push([v + m as f32 * self.a, y, z]);
+        }
+        clip_points_by_x_planes(&pts, self.x_min, self.x_max)
+    }
+
+    /// Every zigzag row, bottom to top, alternate rows drawn right-to-left so
+    /// consecutive paths end next to each other and the travel between them is
+    /// one row pitch instead of the whole width.
+    fn zigzag_layer(&self, z: f32) -> Vec<Vec<[f32; 3]>> {
+        let mut out = Vec::with_capacity(self.rows as usize);
+        for j in 0..self.rows {
+            for mut piece in self.zigzag_row(j, z) {
+                if j & 1 == 1 { piece.reverse(); }
+                out.push(self.to_world(piece));
+            }
+        }
+        out
+    }
+
+    /// The bond-carrying staircases, clipped to the box.
+    ///
+    /// One staircase starts on a valley column of row 0 and repeats: inclined
+    /// wall up-right (x += a), then the bond straight up onto the next row.  x
+    /// only ever increases, so a staircase enters the box once and leaves once —
+    /// the clipper returns it as a single piece.
+    fn bond_layer(&self, z: f32) -> Vec<Vec<[f32; 3]>> {
+        let period = 2.0 * self.a;
+        // A staircase whose first steps fall left of the box still enters it
+        // further up, one `a` per row — so the sweep has to start that far left.
+        let reach = self.rows as f32 * self.a;
+        let k_lo  = ((self.x_min - reach - self.v0) / period).floor() as i32;
+        let k_hi  = ((self.x_max - self.v0) / period).ceil() as i32;
+
+        let mut out = Vec::new();
+        for k in k_lo..=k_hi {
+            let mut pts: Vec<[f32; 3]> = Vec::with_capacity(2 * self.rows as usize + 1);
+            let mut x = self.v0 + period * k as f32;
+
+            for j in 0..self.rows {
+                let y_v = self.row_y(j);
+                push_distinct(&mut pts, [x, y_v, z]);              // valley
+                x += self.a;
+                push_distinct(&mut pts, [x, y_v + self.b, z]);     // peak
+                if j + 1 < self.rows {
+                    push_distinct(&mut pts, [x, self.row_y(j + 1), z]);   // bond top
+                }
+            }
+
+            let flip = k & 1 == 1;   // alternate direction, as for the rows
+            for mut piece in clip_points_by_x_planes(&pts, self.x_min, self.x_max) {
+                if flip { piece.reverse(); }
+                out.push(self.to_world(piece));
+            }
+        }
+        out
+    }
+
+    /// Bonds only, one two-point path each — the shape of the network that the
+    /// zigzag rows leave open when every layer has to carry the whole cell.
+    fn loose_bonds(&self, z: f32) -> Vec<Vec<[f32; 3]>> {
+        let period = 2.0 * self.a;
+        let mut out = Vec::new();
+        for j in 0..self.rows.saturating_sub(1) {
+            // A bond stands on a peak of row j, which is a valley of row j+1.
+            let v      = self.valley_x(j + 1);
+            let m_lo   = ((self.x_min - v) / period).ceil() as i32;
+            let m_hi   = ((self.x_max - v) / period).floor() as i32;
+            let y_peak = self.row_y(j) + self.b;
+            let y_top  = self.row_y(j + 1);
+            for m in m_lo..=m_hi {
+                let x = v + m as f32 * period;
+                out.push(self.to_world(vec![[x, y_peak, z], [x, y_top, z]]));
+            }
+        }
+        out
+    }
+
+    /// Total centre-line length of one layer of each type, mm.  Measured off the
+    /// polylines the generator will actually emit — corner rounding included,
+    /// since that shortens a honeycomb path far more than it does a grid's (a
+    /// hexagon lattice turns every ℓ, a raster only at the ends of a leg).
+    fn layer_lengths(&self, p: &PShapeScaffoldParams) -> (f32, f32) {
+        let rounded = |polys: Vec<Vec<[f32; 3]>>| -> f32 {
+            if p.line_path_radius <= 1e-6 {
+                return polyline_length(&polys);
+            }
+            let r: Vec<Vec<[f32; 3]>> = polys.iter()
+                .map(|poly| round_corners(poly, p.line_path_radius))
+                .collect();
+            polyline_length(&r)
+        };
+
+        let zig = rounded(self.zigzag_layer(0.0));
+        let bond = if p.honeycomb_bond_layers {
+            rounded(self.bond_layer(0.0))
+        } else {
+            let mut all = self.zigzag_layer(0.0);
+            all.extend(self.loose_bonds(0.0));
+            rounded(all)
+        };
+        (zig, bond)
+    }
+}
+
+/// Push `q` unless it is already the last point — the bond vanishes when the row
+/// pitch is exactly the zigzag climb, and a zero-length segment would put a
+/// degenerate bead in the sweep.
+fn push_distinct(pts: &mut Vec<[f32; 3]>, q: [f32; 3]) {
+    match pts.last() {
+        Some(prev) if dist3(*prev, q) < 1e-6 => {}
+        _ => pts.push(q),
+    }
+}
+
+fn polyline_length(polys: &[Vec<[f32; 3]>]) -> f32 {
+    polys.iter()
+        .flat_map(|poly| poly.windows(2))
+        .map(|pair| dist3(pair[0], pair[1]))
+        .sum()
+}
+
+/// The polylines of one honeycomb layer, ordered to start near `prev_end`.
+fn build_honeycomb_layer(
+    p:           &PShapeScaffoldParams,
+    z:           f32,
+    layer_index: u32,
+    prev_end:    Option<[f32; 3]>,
+) -> Vec<Vec<[f32; 3]>> {
+    let Some(hc) = Honeycomb::new(p) else { return Vec::new() };
+
+    let paths = if p.honeycomb_bond_layers {
+        // Odd layers carry the bonds — layer 0 is a zigzag layer, as printed.
+        if layer_index & 1 == 0 { hc.zigzag_layer(z) } else { hc.bond_layer(z) }
+    } else {
+        let mut all = hc.zigzag_layer(z);
+        all.extend(hc.loose_bonds(z));
+        all
+    };
+    orient_paths(paths, prev_end)
+}
+
+/// Draw a layer's paths in whichever of the two orders starts closer to where
+/// the nozzle already is.  Reversing the list *and* every polyline in it prints
+/// the identical geometry backwards, so this only ever removes travel.
+fn orient_paths(
+    mut paths: Vec<Vec<[f32; 3]>>,
+    prev_end:  Option<[f32; 3]>,
+) -> Vec<Vec<[f32; 3]>> {
+    let Some(pe) = prev_end else { return paths };
+    let (Some(first), Some(last)) = (
+        paths.first().and_then(|q| q.first()).copied(),
+        paths.last().and_then(|q| q.last()).copied(),
+    ) else { return paths };
+
+    let dist_xy = |a: [f32; 3], b: [f32; 3]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        (dx * dx + dy * dy).sqrt()
+    };
+    if dist_xy(pe, last) + 1e-6 < dist_xy(pe, first) {
+        paths.reverse();
+        for poly in paths.iter_mut() { poly.reverse(); }
+    }
+    paths
+}
+
 fn build_layer_serpentine(
     p:       &PShapeScaffoldParams,
     rotated: bool,
@@ -977,7 +1556,8 @@ fn build_serpentine_generic(
     for i in 0..n {
         let p_start = axis_pos(i);
         let (perp_lo, perp_hi) = match pattern {
-            ScaffoldPattern::Orthogonal => (p_start, p_start),
+            // The honeycomb draws its own layers and never gets here.
+            ScaffoldPattern::Orthogonal | ScaffoldPattern::Honeycomb => (p_start, p_start),
             ScaffoldPattern::Diamond => {
                 if !transpose {
                     (p_start, p_start + h_len)
@@ -1062,7 +1642,9 @@ fn leg_layout(p: &PShapeScaffoldParams, inset: f32, usable: f32) -> LegLayout {
     let flush_count = match p.pattern {
         ScaffoldPattern::Orthogonal =>
             flush_gap_count(span_avail, p.filament_diameter, p.filament_spacing) + 1,
-        ScaffoldPattern::Diamond => entered,
+        // Diamond derives its count from the diagonal pitch; the honeycomb lays
+        // out its own rows and never reaches this.
+        ScaffoldPattern::Diamond | ScaffoldPattern::Honeycomb => entered,
     };
 
     match p.edge_fit {
@@ -1118,6 +1700,14 @@ fn legs_that_fit_diamond(perp: f32, along: f32, diameter: f32, pitch: f32) -> u3
 /// Collinear points (dot > 0.999, i.e. angle < ~2.5°) are passed through
 /// unchanged.  The radius is clamped to 45% of the shorter adjacent segment so
 /// arcs never overlap even at very tight spacing.
+///
+/// ⚠️ The sample count is fixed on purpose.  Sampling arcs by chord length
+/// instead was tried, to thin out a honeycomb's ~25 points per millimetre: it
+/// works for the preview, but the B-Rep sweep classifies a *chord* long enough
+/// to look like a straight run as its own leg, so a 5-chord elbow arrived at the
+/// union as 5 legs instead of one arc — filaments went from 5 legs to 47 and the
+/// two-layer fuse went from 0.2 s to over five minutes.  Whatever thins the
+/// preview has to thin the *preview*, not the geometry the sweep reads.
 fn round_corners(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
     // 24 samples per 90° arc → 3.75° per step.  At 3.75° the angle between
     // adjacent bead directions is tiny, so seams between cylinder beads in the
@@ -1235,6 +1825,7 @@ fn round_corners(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
 // 0.50 mm gives ~36 beads per 18 mm leg, matching real ceramic-printer G-code
 // granularity and making the simulation nozzle travel smoothly bead-by-bead.
 const MAX_SEG_LEN: f32 = 0.50;
+
 
 /// Convert toolpath polylines to [`Segment`] slices, inserting:
 /// - An optional travel move from `initial_pos` to the start of the first layer.
@@ -1412,6 +2003,10 @@ mod tests {
             pattern:          ScaffoldPattern::Orthogonal,
             diamond_angle_1:  45.0,
             diamond_angle_2:  135.0,
+            honeycomb_wall_length: 1.0,
+            honeycomb_cell_angle:  120.0,
+            honeycomb_bond_layers: true,
+            honeycomb_rotate_90:   false,
             filament_diameter: 0.4,
             filament_spacing:  1.0,
             layer_spacing:     0.3,
@@ -2081,6 +2676,355 @@ mod tests {
         }
     }
 
+    // ── Honeycomb ───────────────────────────────────────────────────────────
+    //
+    // The reference is `HoneyCumb1.0-Gcode.gcode`: the structure that was
+    // printed, then meshed and solved in Maxwell.  Measured off its layer 1 and
+    // layer 2 (medial-axis traces, so vertex rounding makes every length read
+    // ~1 % short of the ideal centre line):
+    //
+    //   centre-line box   15.526 × 14.004 mm, 12 layers at hℓ = 0.55
+    //   wall thickness    0.55 mm — the slicer's own width for the walls it
+    //                     traced (`W0.550`, 3370 of 8190 records).  The 0.500 in
+    //                     the profile header is the *skirt*; every paper of this
+    //                     series prints with a 0.55 mm nozzle.
+    //   wall directions   odd layers ±30° only; even layers 90° and +30° only
+    //   half period       0.866 mm  → ℓ·cos 30° with ℓ = 1 mm (2a = √3 to 4 d.p.)
+    //   amplitude         0.450 mm  → ℓ·sin 30° = 0.5, less vertex rounding
+    //   row pitch         1.50 mm   → hₚ, and h = hₚ − ℓ·sin 30° = 1 mm (regular)
+    //   rows              10
+    //   per-layer length  177.5 mm (zigzag) / 177.4 mm (bond: 81.9 + 86.6 + …)
+    //
+    // In this generator's convention the centre lines are inset half a diameter
+    // from the structure box, so the same lattice is entered as 16.08 × 14.55.
+
+    fn honeycomb_params() -> PShapeScaffoldParams {
+        let mut params = p();
+        params.pattern           = ScaffoldPattern::Honeycomb;
+        params.structure_length  = 16.08;  // X — along the zigzag rows
+        params.structure_width   = 14.55;  // Y — across them
+        params.filament_diameter = 0.55;
+        params.filament_spacing  = 1.5;    // hₚ
+        params.honeycomb_wall_length = 1.0;
+        params.honeycomb_cell_angle  = 120.0;
+        params.layer_spacing     = 0.55;
+        params.layer_count       = 12;
+        params.edge_fit          = EdgeFit::Flush;
+        params.line_path_radius  = 0.0;    // measure the raw lattice
+        params
+    }
+
+    /// Every segment of a layer as (length, direction mod 180°).
+    fn segments_of(tp: &Toolpath) -> Vec<(f32, f32)> {
+        tp.points.windows(2)
+            .filter_map(|q| {
+                let (dx, dy) = (q[1][0] - q[0][0], q[1][1] - q[0][1]);
+                let len = (dx * dx + dy * dy).sqrt();
+                if len < 1e-6 { return None; }
+                Some((len, dy.atan2(dx).to_degrees().rem_euclid(180.0)))
+            })
+            .collect()
+    }
+
+    /// Extruded length of one layer, summed over all of its paths.
+    fn layer_length(paths: &[Toolpath], layer: u32) -> f32 {
+        paths.iter()
+            .filter(|tp| tp.layer_index == layer)
+            .flat_map(|tp| segments_of(tp))
+            .map(|(len, _)| len)
+            .sum()
+    }
+
+    /// Directed length carried by one wall family, ±1° of `deg`.
+    fn family_length(paths: &[Toolpath], layer: u32, deg: f32) -> f32 {
+        paths.iter()
+            .filter(|tp| tp.layer_index == layer)
+            .flat_map(|tp| segments_of(tp))
+            .filter(|(_, ang)| (ang - deg).abs() < 1.0)
+            .map(|(len, _)| len)
+            .sum()
+    }
+
+    /// The imprint: the same cell, the same row count, the same wall families
+    /// and the same per-layer length as the structure that was printed and
+    /// solved.
+    #[test]
+    fn honeycomb_reproduces_the_reference_structure() {
+        let params = honeycomb_params();
+        params.validate().expect("reference parameters must validate");
+
+        let layout = compute_layout(&params);
+        let hc = layout.honeycomb.expect("honeycomb pattern must report a cell layout");
+
+        assert_eq!(hc.rows, 10, "reference structure has 10 zigzag rows");
+        assert!((hc.row_pitch - 1.5).abs() < 1e-4, "hₚ built at {}", hc.row_pitch);
+        assert!((hc.bond_length - 1.0).abs() < 1e-4, "h = {}", hc.bond_length);
+        assert!((hc.wall_angle - 30.0).abs() < 1e-4, "wall angle = {}", hc.wall_angle);
+        // θc as the papers tabulate it: the crossing angle against the grids' 90°.
+        assert!((hc.crossing_angle - 60.0).abs() < 1e-4, "θc = {}", hc.crossing_angle);
+        assert!((hc.cell_pitch_x - 3.0f32.sqrt()).abs() < 1e-4, "cell width {}", hc.cell_pitch_x);
+
+        // Ideal centre line of a zigzag row is its X span / cos θc — every part
+        // of it climbs at the same slope, so clipping the two end walls cannot
+        // change that.  The reference trace measured 177.5 mm, ~1 % under the
+        // ideal because its vertices are rounded.
+        let ideal_zig = 10.0 * (16.08 - 0.55) / 30.0f32.to_radians().cos();
+        assert!((hc.zig_layer_length - ideal_zig).abs() < 0.05,
+            "zigzag layer {} mm, expected {ideal_zig} mm", hc.zig_layer_length);
+        assert!((hc.zig_layer_length - 177.5).abs() / 177.5 < 0.02,
+            "zigzag layer {} mm is more than 2 % off the reference 177.5 mm",
+            hc.zig_layer_length);
+
+        // Bond layers carry the same order of length as the zigzag layers — the
+        // reference measured 177.4 mm against 177.5 mm.
+        assert!((hc.bond_layer_length - 177.4).abs() / 177.4 < 0.10,
+            "bond layer {} mm is more than 10 % off the reference 177.4 mm",
+            hc.bond_layer_length);
+
+        let paths = build_p_shape_toolpaths(&params);
+        assert_eq!(paths.iter().map(|tp| tp.layer_index).max(), Some(11), "12 layers");
+        assert!((layer_length(&paths, 0) - hc.zig_layer_length).abs() < 1e-2,
+            "layout and generator disagree about the zigzag layer length");
+        assert!((layer_length(&paths, 1) - hc.bond_layer_length).abs() < 1e-2,
+            "layout and generator disagree about the bond layer length");
+    }
+
+    /// The wall families are what makes this a honeycomb rather than a raster:
+    /// zigzag layers hold both inclined families and nothing else, bond layers
+    /// hold the straight bonds plus the one inclined family they retrace.
+    #[test]
+    fn honeycomb_layers_alternate_zigzag_and_bond() {
+        let params = honeycomb_params();
+        let paths  = build_p_shape_toolpaths(&params);
+
+        for layer in 0..params.layer_count {
+            let total = layer_length(&paths, layer);
+            let up    = family_length(&paths, layer, 30.0);
+            let down  = family_length(&paths, layer, 150.0);
+            let bond  = family_length(&paths, layer, 90.0);
+            assert!((up + down + bond - total).abs() < 1e-2,
+                "layer {layer} has {:.3} mm outside the three wall families",
+                total - up - down - bond);
+
+            if layer & 1 == 0 {
+                assert!(bond < 1e-3, "zigzag layer {layer} carries {bond} mm of bond wall");
+                assert!(down > 0.4 * total, "zigzag layer {layer} is not symmetric: {up} vs {down}");
+            } else {
+                assert!(down < 1e-3, "bond layer {layer} retraces the wrong wall family");
+                assert!(bond > 0.3 * total, "bond layer {layer} only carries {bond} mm of bond");
+            }
+        }
+    }
+
+    /// Flush is the default, and for the honeycomb it has to mean the same
+    /// thing it means for the grid: the solid fills the entered box on all four
+    /// sides, with the round sweep caps tangent to it.
+    #[test]
+    fn honeycomb_flush_fills_the_entered_dimensions() {
+        let params = honeycomb_params();
+        let half_d = params.filament_diameter * 0.5;
+        let paths  = build_p_shape_toolpaths(&params);
+
+        for layer in 0..params.layer_count {
+            let pts: Vec<[f32; 3]> = paths.iter()
+                .filter(|tp| tp.layer_index == layer)
+                .flat_map(|tp| tp.points.iter().copied())
+                .collect();
+            let lo = |axis: usize| pts.iter().map(|q| q[axis]).fold(f32::MAX, f32::min) - half_d;
+            let hi = |axis: usize| pts.iter().map(|q| q[axis]).fold(f32::MIN, f32::max) + half_d;
+
+            assert!(lo(0).abs() < 1e-3 && (hi(0) - params.structure_length).abs() < 1e-3,
+                "layer {layer} spans x [{} .. {}], expected [0 .. {}]",
+                lo(0), hi(0), params.structure_length);
+            assert!(lo(1).abs() < 1e-3 && (hi(1) - params.structure_width).abs() < 1e-3,
+                "layer {layer} spans y [{} .. {}], expected [0 .. {}]",
+                lo(1), hi(1), params.structure_width);
+        }
+    }
+
+    /// `scaffoldMetrics.ts` has to predict the same length without a backend
+    /// round-trip, so it re-derives it from (ℓ, α, hₚ, box) instead of measuring
+    /// polylines.  This is that closed form; if it drifts from what the
+    /// generator builds, every volume and mass the Project table shows drifts
+    /// with it.  Keep the two in step.
+    fn analytic_layer_lengths(p: &PShapeScaffoldParams) -> (f32, f32) {
+        let half_d = p.filament_diameter * 0.5;
+        let (x_min, x_max) = (p.edge_offset + half_d, p.structure_length - p.edge_offset - half_d);
+        let (y_min, y_max) = (p.edge_offset + half_d, p.structure_width  - p.edge_offset - half_d);
+        let theta = p.honeycomb_wall_angle().to_radians();
+        let (a, b) = (p.honeycomb_half_period(), p.honeycomb_amplitude());
+
+        // Rows, exactly as `Honeycomb::new` resolves them under Flush.
+        let span = (y_max - y_min - b).max(0.0);
+        let gaps = flush_gap_count(span, b + p.filament_diameter, p.filament_spacing);
+        let rows = gaps + 1;
+        let pitch = if gaps == 0 { p.filament_spacing } else { span / gaps as f32 };
+
+        // A zigzag row climbs at one slope throughout, so its length is its X
+        // span over cos θc no matter where the ends are cut.
+        let zig = rows as f32 * (x_max - x_min) / theta.cos();
+
+        // Phase, as `Honeycomb::balanced_phase` picks it: of the two anchors that
+        // cut both ends of a row alike, the one enclosing more whole pores.
+        let period   = 2.0 * a;
+        let x_c      = 0.5 * (x_min + x_max);
+        let anchored = |anchor: f32| anchor - period * ((anchor - x_min) / period).ceil();
+        let cells_for = |v0: f32| -> u32 {
+            (0..rows.saturating_sub(1)).map(|j| {
+                let v    = v0 + if (j + 1) & 1 == 1 { a } else { 0.0 };
+                let m_lo = ((x_min - v) / period).ceil() as i32;
+                let m_hi = ((x_max - v - period) / period).floor() as i32;
+                (m_hi - m_lo + 1).max(0) as u32
+            }).sum()
+        };
+        let (vertex_centred, wall_centred) = (anchored(x_c), anchored(x_c + 0.5 * a));
+        let v0 = if cells_for(wall_centred) > cells_for(vertex_centred) {
+            wall_centred
+        } else {
+            vertex_centred
+        };
+
+        // One staircase per phase-shifted diagonal; bond then inclined wall,
+        // both clipped to the box.
+        let mut bond_layer = 0.0;
+        let k_lo = ((x_min - rows as f32 * a - v0) / period).floor() as i32;
+        let k_hi = ((x_max - v0) / period).ceil() as i32;
+        for k in k_lo..=k_hi {
+            let mut x = v0 + period * k as f32;
+            for j in 0..rows {
+                // Inclined wall from (x, row j) to (x + a, row j peak).
+                let (seg_lo, seg_hi) = (x.max(x_min), (x + a).min(x_max));
+                if seg_hi > seg_lo { bond_layer += (seg_hi - seg_lo) / theta.cos(); }
+                x += a;
+                // The bond is vertical: it is either inside the box or not.
+                if j + 1 < rows && x >= x_min - 1e-6 && x <= x_max + 1e-6 {
+                    bond_layer += pitch - b;
+                }
+            }
+        }
+        (zig, bond_layer)
+    }
+
+    #[test]
+    fn honeycomb_analytic_length_matches_the_built_paths() {
+        // Two very different cells, so the formula cannot pass by coincidence.
+        for (angle, wall, pitch) in [(120.0, 1.0, 1.5), (90.0, 0.8, 1.4)] {
+            let mut params = honeycomb_params();
+            params.honeycomb_cell_angle  = angle;
+            params.honeycomb_wall_length = wall;
+            params.filament_spacing      = pitch;
+            params.validate().expect("test cell must validate");
+
+            let hc = compute_layout(&params).honeycomb.expect("cell layout");
+            let (zig, bond) = analytic_layer_lengths(&params);
+            assert!((zig - hc.zig_layer_length).abs() < 0.01,
+                "α={angle}: analytic zigzag {zig} vs built {}", hc.zig_layer_length);
+            assert!((bond - hc.bond_layer_length).abs() < 0.01,
+                "α={angle}: analytic bond {bond} vs built {}", hc.bond_layer_length);
+
+            // Corner rounding shortens the built path; the closed form above
+            // models the sharp lattice, and `scaffoldMetrics.ts` subtracts the
+            // rounding on top of it.  A hexagon turns every ℓ, so the budget is
+            // large enough to matter — but never more than a tenth of the layer.
+            // (Run `--example honeycomb_imprint` to compare the mirror's numbers
+            // against the built ones directly.)
+            params.line_path_radius = 0.4;
+            let rounded = compute_layout(&params).honeycomb.expect("cell layout");
+            for (sharp, round) in [
+                (hc.zig_layer_length, rounded.zig_layer_length),
+                (hc.bond_layer_length, rounded.bond_layer_length),
+            ] {
+                assert!(round < sharp, "rounding must not lengthen the path");
+                assert!(sharp - round < 0.20 * sharp,
+                    "α={angle}: rounding took {} mm off {sharp} mm", sharp - round);
+            }
+        }
+    }
+
+    /// With the split off, one layer has to carry the whole cell — all three
+    /// wall families — or the printed part is not a honeycomb prism.
+    #[test]
+    fn honeycomb_full_network_layers_carry_every_wall() {
+        let mut params = honeycomb_params();
+        params.honeycomb_bond_layers = false;
+        let paths = build_p_shape_toolpaths(&params);
+
+        for layer in 0..params.layer_count {
+            for deg in [30.0, 90.0, 150.0] {
+                assert!(family_length(&paths, layer, deg) > 1.0,
+                    "layer {layer} is missing the {deg}° wall family");
+            }
+        }
+    }
+
+    /// A quarter turn has to move the rows onto the other axis — that is what
+    /// aims the stiff (bond) direction at the electrodes.
+    #[test]
+    fn honeycomb_rotate_90_transposes_the_lattice() {
+        let mut params = honeycomb_params();
+        params.honeycomb_rotate_90 = true;
+        let paths = build_p_shape_toolpaths(&params);
+
+        // Bonds now run along X, the zigzags climb along Y.
+        assert!(family_length(&paths, 1, 0.0) > 1.0, "bonds did not move onto X");
+        assert!(family_length(&paths, 1, 90.0) < 1e-3, "bonds are still along Y");
+        assert!(family_length(&paths, 0, 60.0) > 1.0, "zigzag walls did not turn");
+
+        // And the row count now follows the other dimension.
+        let hc = compute_layout(&params).honeycomb.expect("cell layout");
+        let turned = {
+            let mut q = params;
+            q.honeycomb_rotate_90  = false;
+            q.structure_length     = params.structure_width;
+            q.structure_width      = params.structure_length;
+            compute_layout(&q).honeycomb.expect("cell layout")
+        };
+        assert_eq!(hc.rows, turned.rows, "a quarter turn is not a transpose");
+    }
+
+    /// Suggest, for this pattern, means "put the outermost walls on the
+    /// boundary" — and it must not redesign the cell to get there.
+    #[test]
+    fn honeycomb_snap_only_moves_the_row_pitch() {
+        let mut params = honeycomb_params();
+        params.structure_width  = 14.13;   // leaves a tiling remainder
+        params.filament_spacing = 1.5;
+        let before = params;
+
+        snap_to_clean_tile(&mut params);
+        assert_eq!(params.honeycomb_wall_length, before.honeycomb_wall_length);
+        assert_eq!(params.honeycomb_cell_angle,  before.honeycomb_cell_angle);
+        assert!((params.filament_spacing - before.filament_spacing).abs() > 1e-4,
+            "the pitch was already flush — pick a width that is not");
+
+        let hc = compute_layout(&params).honeycomb.expect("cell layout");
+        let used = (hc.rows - 1) as f32 * hc.row_pitch + params.honeycomb_amplitude();
+        let usable = params.structure_width - params.filament_diameter;
+        assert!((used - usable).abs() < 1e-3,
+            "after snapping the rows fill {used} of {usable} mm");
+    }
+
+    /// Cells that cannot exist are rejected up front rather than generating a
+    /// tangle: a pitch with no room for a bond, and a wall thicker than its pore.
+    #[test]
+    fn honeycomb_rejects_impossible_cells() {
+        let mut params = honeycomb_params();
+        params.filament_spacing = 0.6;     // < ℓ·sin30 + d = 1.0
+        assert!(matches!(params.validate(),
+            Err(ScaffoldError::HoneycombRowPitchTooSmall { .. })),
+            "a pitch with no room for a bond must be rejected");
+
+        let mut params = honeycomb_params();
+        params.filament_diameter = 1.8;    // ≥ 2·ℓ·cos30 = 1.732
+        params.filament_spacing  = 3.0;
+        assert!(matches!(params.validate(),
+            Err(ScaffoldError::HoneycombPoreClosed { .. })),
+            "a wall thicker than its own pore must be rejected");
+
+        let mut params = honeycomb_params();
+        params.honeycomb_cell_angle = 181.0;
+        assert!(matches!(params.validate(), Err(ScaffoldError::HoneycombCellAngle { .. })));
+    }
 }
 
 fn clip_points_by_y_planes(points: &[[f32; 3]], y_min: f32, y_max: f32) -> Vec<Vec<[f32; 3]>> {
