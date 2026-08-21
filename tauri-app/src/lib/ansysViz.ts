@@ -15,7 +15,7 @@ import type { AnsysFieldDataset, ColormapPreset, VectorColorMode, StreamlineColo
 
 // ── Colormaps ────────────────────────────────────────────────────────────────
 
-type Rgb = [number, number, number];
+export type Rgb = [number, number, number];
 
 function clamp01(v: number): number {
   return Math.min(1, Math.max(0, v));
@@ -89,7 +89,7 @@ const PLASMA = stopsColormap([[13, 8, 135], [126, 3, 168], [204, 71, 120], [248,
 const COOLWARM = stopsColormap([[59, 76, 192], [221, 221, 221], [180, 4, 38]]);
 const CIVIDIS = stopsColormap([[0, 32, 76], [66, 78, 108], [124, 123, 120], [187, 173, 105], [255, 233, 69]]);
 
-function getColormap(preset: ColormapPreset): (t: number) => Rgb {
+export function getColormap(preset: ColormapPreset): (t: number) => Rgb {
   switch (preset) {
     case "viridis": return VIRIDIS;
     case "plasma": return PLASMA;
@@ -381,7 +381,7 @@ const _arrowGeomCache = new Map<number, THREE.BufferGeometry>();
 
 /** Unit arrow (shaft radius 1, total length 1, tail at z=0, tip at z=1)
  *  pointing along +Z — instances are rotated/scaled onto each vector. */
-function unitArrowGeometry(headSize: number): THREE.BufferGeometry {
+export function unitArrowGeometry(headSize: number): THREE.BufferGeometry {
   const headLen = clamp01(headSize);
   const key = Math.round(headLen * 200);
   const cached = _arrowGeomCache.get(key);

@@ -13,6 +13,7 @@ import {
   type DimensionConfig, getDefaultDimensionConfigs,
   type Dim3dState, DEFAULT_DIM3D,
   type AnsysResultsState, type AnsysFieldDataset, DEFAULT_ANSYS_RESULTS,
+  type AnsysGridState, DEFAULT_ANSYS_GRID,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
@@ -20,6 +21,7 @@ import {
 } from "@/lib/types";
 import { applyElectrodeBindings } from "@/lib/electrodes";
 import type { FaceMesh } from "@/lib/fem";
+import type { GridSummary } from "@/lib/ansysGrid";
 
 // ── Structure / project helpers ──────────────────────────────────────────────
 
@@ -246,6 +248,14 @@ interface AppState {
   addAnsysDataset:     (d: AnsysFieldDataset) => void;
   removeAnsysDataset:  (id: string) => void;
   resetAnsysResults:   () => void;
+
+  // Structured-lattice ANSYS viewer (grid pipeline)
+  ansysGrid:        AnsysGridState;
+  setAnsysGrid:     (r: Partial<AnsysGridState>) => void;
+  ansysFields:      GridSummary[];
+  addAnsysField:    (f: GridSummary) => void;
+  removeAnsysField: (id: number) => void;
+  resetAnsysGrid:   () => void;
 
   // Incremented when a custom height-map texture is uploaded, so the live
   // preview ball in the Inspector knows to re-render.
@@ -925,6 +935,35 @@ export const useApp = create<AppState>((set, get) => ({
     };
   }),
   resetAnsysResults: () => set({ ansysResults: { ...DEFAULT_ANSYS_RESULTS } }),
+
+  ansysGrid: { ...DEFAULT_ANSYS_GRID },
+  setAnsysGrid: (r) => set((s) => ({ ansysGrid: { ...s.ansysGrid, ...r } })),
+  ansysFields: [],
+  addAnsysField: (f) => set((s) => ({
+    ansysFields: [...s.ansysFields.filter((x) => x.id !== f.id), f],
+    ansysGrid: {
+      ...s.ansysGrid,
+      activeId: f.id,
+      // Open on the full data range; the tab immediately narrows it to the
+      // robust percentile window once stats come back.
+      clampMin: f.scalarMin,
+      clampMax: f.scalarMax,
+    },
+  })),
+  removeAnsysField: (id) => set((s) => {
+    const fields = s.ansysFields.filter((f) => f.id !== id);
+    return {
+      ansysFields: fields,
+      ansysGrid: {
+        ...s.ansysGrid,
+        activeId: s.ansysGrid.activeId === id ? (fields[0]?.id ?? null) : s.ansysGrid.activeId,
+      },
+    };
+  }),
+  resetAnsysGrid: () => set((s) => ({
+    ansysFields: [],
+    ansysGrid: { ...DEFAULT_ANSYS_GRID, folder: s.ansysGrid.folder },
+  })),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),

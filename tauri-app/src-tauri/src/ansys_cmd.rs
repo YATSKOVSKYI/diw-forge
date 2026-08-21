@@ -1,0 +1,357 @@
+//! Tauri command surface for the structured-lattice ANSYS viewer.
+//!
+//! Import loads a file once into the process registry at full resolution; every
+//! later call names it by `id` and gets back only the payload it asked for.
+//! Nothing here ever ships the whole field to the WebView.
+//!
+//! Payloads that carry bulk floats (glyphs, streamlines, slices) come back as a
+//! single binary response with a JSON header packed in front:
+//!
+//! ```text
+//! u32 json_len | json_len bytes of metadata | binary body
+//! ```
+//!
+//! so a density change is one round trip and the numbers never pass through
+//! `JSON.stringify` on a million-element array.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::Serialize;
+use tauri::Emitter;
+
+use crate::ansys_analysis as an;
+use crate::ansys_grid::{get_field, registry, GridSummary};
+use crate::ansys_load::{grid_spec_of, load_grid, peek_header};
+
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Pack a JSON header plus a binary body into one IPC response.
+fn packed<T: Serialize>(meta: &T, body: Vec<u8>) -> Result<tauri::ipc::Response, String> {
+    let json = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(4 + json.len() + body.len());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&body);
+    Ok(tauri::ipc::Response::new(out))
+}
+
+#[derive(Clone, Serialize)]
+struct AnsysProgress {
+    stage: String,
+    fraction: f32,
+}
+
+// -- Folder linking ----------------------------------------------------------
+
+/// One candidate field export found under a linked folder.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanEntry {
+    pub path: String,
+    pub file_name: String,
+    pub size: u64,
+    pub mtime: u64,
+    /// `true` when the preamble declares a regular lattice we can load fully.
+    pub is_grid: bool,
+    pub dims: Option<[usize; 3]>,
+    pub step: Option<[f64; 3]>,
+    /// First header line, shown verbatim so the user can see what AEDT wrote.
+    pub header: String,
+    pub columns: String,
+}
+
+const FIELD_EXT: [&str; 5] = ["fld", "csv", "txt", "dat", "reg"];
+
+/// Scan a folder for ANSYS field exports.
+///
+/// This is the "link the folder where the ANSYS files live" entry point: point
+/// it at an AEDT project directory and it reports every export it can read,
+/// with the grid geometry already parsed, so importing is one click and
+/// re-importing after a re-solve is a rescan rather than a file dialog.
+///
+/// Recurses one level into subdirectories (AEDT scatters exports beside
+/// `.aedtresults`), skips anything that does not parse as a field export, and
+/// never reads more than the first few KB of a candidate.
+#[tauri::command]
+pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<Vec<ScanEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out: Vec<ScanEntry> = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(&path)];
+        let mut depth_left = if recursive { 2usize } else { 1 };
+
+        while depth_left > 0 && !dirs.is_empty() {
+            let mut next: Vec<std::path::PathBuf> = Vec::new();
+            for d in dirs.drain(..) {
+                let Ok(rd) = std::fs::read_dir(&d) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    let Ok(md) = entry.metadata() else { continue };
+                    if md.is_dir() {
+                        next.push(p);
+                        continue;
+                    }
+                    let ext = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if !FIELD_EXT.contains(&ext.as_str()) || md.len() == 0 {
+                        continue;
+                    }
+                    let ps = p.to_string_lossy().to_string();
+                    let Ok((h1, h2)) = peek_header(&ps) else {
+                        continue;
+                    };
+                    let spec = crate::ansys_grid::parse_grid_spec(&h1);
+                    let low = format!("{h1} {h2}").to_ascii_lowercase();
+                    // A field export either declares a grid or at least names
+                    // x/y/z columns; anything else is some other CSV.
+                    let looks_like_field = spec.is_some()
+                        || (low.contains('x') && low.contains('y') && low.contains('z'));
+                    if !looks_like_field {
+                        continue;
+                    }
+                    out.push(ScanEntry {
+                        file_name: p
+                            .file_name()
+                            .map(|f| f.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                        path: ps,
+                        size: md.len(),
+                        mtime: md
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0),
+                        is_grid: spec.is_some(),
+                        dims: spec.map(|s| s.dims),
+                        step: spec.map(|s| s.step),
+                        header: h1,
+                        columns: h2,
+                    });
+                }
+            }
+            dirs = next;
+            depth_left -= 1;
+        }
+
+        // Newest first: after a re-solve the fresh export is what you want.
+        out.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("scan task failed: {e}"))?
+}
+
+/// Is this file loadable as a full lattice?
+#[tauri::command]
+pub fn ansys_is_grid(path: String) -> bool {
+    grid_spec_of(&path).is_some()
+}
+
+// -- Import / lifecycle ------------------------------------------------------
+
+/// Load a grid export at full resolution into the process registry.
+#[tauri::command]
+pub async fn ansys_load_grid(
+    window: tauri::Window,
+    path: String,
+) -> Result<GridSummary, String> {
+    let p = path.clone();
+    let loaded = tauri::async_runtime::spawn_blocking(move || {
+        let w = window;
+        load_grid(&p, |frac| {
+            let _ = w.emit(
+                "ansys-progress",
+                AnsysProgress {
+                    stage: "reading".into(),
+                    fraction: frac,
+                },
+            );
+        })
+    })
+    .await
+    .map_err(|e| format!("import task failed: {e}"))??;
+
+    let f = loaded.field;
+    let (bmin, bmax) = f.conductor_bounds();
+    let id = next_id();
+    let summary = GridSummary {
+        id,
+        file_name: std::path::Path::new(&path)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.clone()),
+        path: path.clone(),
+        field_type: f.field_type,
+        has_vectors: f.has_vectors,
+        dims: f.dims,
+        origin: f.origin,
+        step: f.step,
+        bounds_min: bmin,
+        bounds_max: bmax,
+        lattice_cells: f.dims[0] * f.dims[1] * f.dims[2],
+        valid_cells: f.valid_count,
+        conductor_volume_mm3: f.conductor_volume(),
+        scalar_min: f.scalar_min,
+        scalar_max: f.scalar_max,
+        cells_across_feature: f.cells_across_feature(),
+        mtime: f.mtime,
+        file_len: f.file_len,
+    };
+
+    if loaded.off_lattice > 0 || loaded.out_of_box > 0 {
+        // Not fatal, but the user must know the file was not fully consumed.
+        log::warn!(
+            "ANSYS grid {path}: {} rows off-lattice, {} outside the declared box (of {} rows)",
+            loaded.off_lattice,
+            loaded.out_of_box,
+            loaded.rows
+        );
+    }
+
+    registry().lock().unwrap().insert(id, std::sync::Arc::new(f));
+    Ok(summary)
+}
+
+/// Drop a loaded field and free its memory.
+#[tauri::command]
+pub fn ansys_release(id: u64) {
+    registry().lock().unwrap().remove(&id);
+}
+
+/// Has the source file changed since it was imported? Drives "re-import" in the
+/// linked-folder panel after a fresh AEDT solve.
+#[tauri::command]
+pub fn ansys_is_stale(id: u64) -> Result<bool, String> {
+    let f = get_field(id)?;
+    let Ok(md) = std::fs::metadata(&f.path) else {
+        return Ok(false);
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Ok(md.len() != f.file_len || mtime != f.mtime)
+}
+
+// -- Analysis ----------------------------------------------------------------
+
+#[tauri::command]
+pub async fn ansys_stats(id: u64, bins: usize) -> Result<an::FieldStats, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        Ok(an::field_stats(&f, bins))
+    })
+    .await
+    .map_err(|e| format!("stats task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ansys_plane_currents(
+    id: u64,
+    axis: usize,
+    refine: usize,
+) -> Result<an::PlaneCurrentCurve, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        Ok(an::plane_currents(&f, axis, refine))
+    })
+    .await
+    .map_err(|e| format!("plane-current task failed: {e}"))?
+}
+
+/// Which way does the current flow, how much of it, and how well does the
+/// export conserve it? One call, three plane sweeps.
+#[tauri::command]
+pub async fn ansys_current_summary(id: u64, refine: usize) -> Result<an::CurrentSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        Ok(an::current_summary(&f, refine))
+    })
+    .await
+    .map_err(|e| format!("current-summary task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ansys_glyphs(id: u64, options: an::GlyphOptions) -> Result<tauri::ipc::Response, String> {
+    let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        Ok::<_, String>(an::glyphs(&f, &options))
+    })
+    .await
+    .map_err(|e| format!("glyph task failed: {e}"))??;
+    packed(&meta, body)
+}
+
+#[tauri::command]
+pub async fn ansys_streamlines(
+    id: u64,
+    options: an::StreamlineOptions,
+) -> Result<tauri::ipc::Response, String> {
+    let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        an::streamlines(&f, &options)
+    })
+    .await
+    .map_err(|e| format!("streamline task failed: {e}"))??;
+    packed(&meta, body)
+}
+
+#[tauri::command]
+pub async fn ansys_hotspots(
+    id: u64,
+    options: an::HotspotOptions,
+) -> Result<an::HotspotReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        Ok(an::hotspots(&f, &options))
+    })
+    .await
+    .map_err(|e| format!("hotspot task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ansys_slice(
+    id: u64,
+    axis: usize,
+    position: f32,
+    refine: usize,
+) -> Result<tauri::ipc::Response, String> {
+    let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        Ok::<_, String>(an::slice(&f, axis, position, refine))
+    })
+    .await
+    .map_err(|e| format!("slice task failed: {e}"))??;
+    packed(&meta, body)
+}
+
+/// The solved body as a mesh, extracted from the export's own mask.
+#[tauri::command]
+pub async fn ansys_surface(
+    id: u64,
+    options: crate::ansys_surface::SurfaceOptions,
+) -> Result<tauri::ipc::Response, String> {
+    let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        Ok::<_, String>(crate::ansys_surface::conductor_surface(&f, &options))
+    })
+    .await
+    .map_err(|e| format!("surface task failed: {e}"))??;
+    packed(&meta, body)
+}
+
+#[tauri::command]
+pub fn ansys_probe(id: u64, point: [f32; 3]) -> Result<an::Probe, String> {
+    let f = get_field(id)?;
+    Ok(an::probe(&f, point))
+}

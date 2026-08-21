@@ -12,7 +12,7 @@
  * parameter.
  */
 
-import { builtPitch, coreLength, coreWidth } from "@/lib/dimensionVars";
+import { builtLinePitch, coreWidth } from "@/lib/dimensionVars";
 import type { Box3Tuple, ElectrodePlate } from "@/lib/electrodes";
 import { normalIndex, widthIndex, heightIndex } from "@/lib/electrodes";
 import type { PShapeScaffoldParams } from "@/lib/types";
@@ -217,15 +217,18 @@ export function buildDimensions(
     });
   }
 
-  // ── Filament pitch: between the first two leg centre-lines ───────────────
+  // ── Line pitch: between the first two centre-lines ───────────────────────
   // The *built* pitch, which under flush edge-fit differs from the entered one.
-  const layout = builtPitch(p, coreLength(p));
+  // A raster's legs are pitched across X; a honeycomb's rows stack across the
+  // other axis (X once the pattern is turned), so the callout follows them.
+  const layout = builtLinePitch(p);
   if (on("hp") && layout.count > 1 && layout.pitch > EPS) {
-    const xc = x0 + d / 2;
+    const acrossX = p.pattern !== "honeycomb" || p.honeycomb_rotate_90;
+    const c0 = (acrossX ? x0 : y0) + d / 2;
     out.push({
       id: "hp",
-      a: [xc, y0, z1],
-      b: [xc + layout.pitch, y0, z1],
+      a: acrossX ? [c0, y0, z1] : [x0, c0, z1],
+      b: acrossX ? [c0 + layout.pitch, y0, z1] : [x0, c0 + layout.pitch, z1],
       out: [0, 0, 1],
       offset: fine,
       symbol: DIM_SYMBOLS.hp,

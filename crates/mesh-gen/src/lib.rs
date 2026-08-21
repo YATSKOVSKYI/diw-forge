@@ -187,7 +187,12 @@ fn build_tube_mesh_impl(
     let mut idxs:  Vec<u32>   = Vec::new();
     let mut progress: Vec<f32> = Vec::new();
 
-    for (pts_with_info, section) in group_polylines_with_info(&filtered_with_info) {
+    let mut polylines = group_polylines_with_info(&filtered_with_info);
+    // Preview-only: keep the mesh (and the JSON it becomes) inside what the app
+    // can actually carry.  Returns the tube to build with — see the doc comment.
+    let params = &fit_preview_budget(&mut polylines, params);
+
+    for (pts_with_info, section) in polylines {
         let color = section_color(section);
         let (pv, pi, pp) = build_polyline_tube_impl(&pts_with_info, color, params, with_progress);
         let base = verts.len() as u32;
@@ -243,6 +248,127 @@ fn pt_eq(a: [f32; 3], b: [f32; 3]) -> bool {
     (a[0]-b[0]).abs() < 1e-3
         && (a[1]-b[1]).abs() < 1e-3
         && (a[2]-b[2]).abs() < 1e-3
+}
+
+// ---------------------------------------------------------------------------
+// Preview budget
+// ---------------------------------------------------------------------------
+
+/// Vertex budget for one preview mesh.
+///
+/// The tube costs one ring — `sides` vertices — per centre-line point, and the
+/// whole buffer set crosses the Tauri IPC as **JSON arrays of numbers**.  So an
+/// unbounded centre line does not merely render slowly: serialising it in Rust
+/// and parsing it in the webview stalls the app.
+///
+/// The number is the largest payload the app is known to carry: a 12-layer
+/// orthogonal grid at the shipped 64-sided tube, ~0.59 M vertices ≈ 68 MB of
+/// JSON.  A 12-layer honeycomb turns at every wall, so `round_corners` leaves it
+/// ~25 centre-line points per millimetre — 3.3 M vertices ≈ 411 MB, which hangs
+/// the app outright.  Staying at or under the grid keeps every model in the
+/// regime that already works, and leaves ordinary ones untouched.
+const PREVIEW_VERTEX_BUDGET: usize = 600_000;
+
+/// Largest direction change allowed across one kept joint (~12°).
+///
+/// This is what makes the thinning shape-preserving rather than a plain stride:
+/// no matter how tight the budget, a corner is kept, and the rendered bend at
+/// any joint stays small enough that the mitered silhouette reads as round.
+const MAX_JOINT_TURN_RAD: f32 = 0.21;
+
+/// Sides below which a tube stops looking round at scaffold scale.
+const MIN_PREVIEW_SIDES: u32 = 12;
+
+/// Largest allowed departure of a thinned span from the path it replaces, as a
+/// fraction of the tube radius.  The turn bound alone is not enough: 12° of turn
+/// spans a long chord on a gently curving path, and the sagitta grows with it.
+const MAX_SAG_FRACTION: f32 = 0.125;
+
+/// Fit the preview into [`PREVIEW_VERTEX_BUDGET`], and return the tube parameters
+/// the mesh should actually be built with.
+///
+/// Two levers, in order: thin the centre lines where the path is straight enough
+/// to lose points without changing shape, then — only if that is still not enough
+/// — carry fewer sides per ring.  A model already inside the budget is left
+/// exactly as it was, so nothing that renders today changes.
+///
+/// **Preview only.** These polylines are a copy grouped for meshing; the toolpath
+/// the sweep, the G-code and the simulation read is untouched.  Thinning the
+/// *geometry* instead was tried and broke the B-Rep sweep: it reads a chord long
+/// enough to look like a straight run as its own leg, so a coarsely sampled elbow
+/// arrived at the union as several legs instead of one arc — filaments went from
+/// 5 legs to 47 and a two-layer fuse from 0.2 s to over five minutes.
+fn fit_preview_budget(
+    polylines: &mut [(Vec<([f32; 3], f32)>, SectionType)],
+    params: &TubeParams,
+) -> TubeParams {
+    let sides = params.sides.max(1) as usize;
+    let total: usize = polylines.iter().map(|(pts, _)| pts.len()).sum();
+    if total == 0 || total * sides <= PREVIEW_VERTEX_BUDGET {
+        return params.clone();
+    }
+
+    let budget_pts = (PREVIEW_VERTEX_BUDGET / sides).max(2);
+    let stride = ((total + budget_pts - 1) / budget_pts).max(1);
+
+    let dir = |a: [f32; 3], b: [f32; 3]| -> Option<Vec3> {
+        let d = Vec3::from(b) - Vec3::from(a);
+        (d.length_squared() > 1e-12).then(|| d.normalize())
+    };
+    let max_sag = params.radius() * MAX_SAG_FRACTION;
+
+    let mut kept_total = 0usize;
+    for (pts, _) in polylines.iter_mut() {
+        if pts.len() <= 2 {
+            kept_total += pts.len();
+            continue;
+        }
+
+        // Per-step directions, so the turn accumulated since the last kept point
+        // is exact: a run of small steps that adds up to a corner still keeps one.
+        let dirs: Vec<Option<Vec3>> = pts.windows(2).map(|w| dir(w[0].0, w[1].0)).collect();
+
+        let mut out = Vec::with_capacity(pts.len() / stride + 4);
+        out.push(pts[0]);
+        let mut turn = 0.0f32;
+        let mut span = 0.0f32;
+        let mut since = 0usize;
+
+        for i in 1..pts.len() - 1 {
+            since += 1;
+            span += (Vec3::from(pts[i].0) - Vec3::from(pts[i - 1].0)).length();
+            if let (Some(prev), Some(next)) = (dirs[i - 1], dirs[i]) {
+                turn += prev.dot(next).clamp(-1.0, 1.0).acos();
+            }
+            // Sagitta of a circular span ≈ span·turn/8 — how far the chord this
+            // point would be dropped into departs from the path it replaces.
+            let sag = span * turn / 8.0;
+            if turn >= MAX_JOINT_TURN_RAD || sag >= max_sag || since >= stride {
+                out.push(pts[i]);
+                turn = 0.0;
+                span = 0.0;
+                since = 0;
+            }
+        }
+        out.push(*pts.last().unwrap());
+
+        kept_total += out.len();
+        *pts = out;
+    }
+
+    // Shape came first; if the kept corners still overflow the budget, the rings
+    // give up sides rather than the path giving up corners.
+    let mut out_params = params.clone();
+    if kept_total * sides > PREVIEW_VERTEX_BUDGET {
+        out_params.sides = ((PREVIEW_VERTEX_BUDGET / kept_total.max(1)) as u32)
+            .clamp(MIN_PREVIEW_SIDES, params.sides);
+    }
+
+    eprintln!(
+        "[mesh] preview fitted to {PREVIEW_VERTEX_BUDGET} vertices:          {total} → {kept_total} centre-line points, {} → {} sides",
+        params.sides, out_params.sides,
+    );
+    out_params
 }
 
 
@@ -764,3 +890,147 @@ fn perp_frame(d: Vec3) -> (Vec3, Vec3) {
 
 
 
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One extruded polyline through `pts`, all in one section.
+    fn segments_through(pts: &[[f32; 3]]) -> Vec<Segment> {
+        pts.windows(2)
+            .map(|w| Segment {
+                start: w[0],
+                end: w[1],
+                section: SectionType::Infill,
+                layer: 0,
+                is_extrusion: true,
+            })
+            .collect()
+    }
+
+    /// A circle of radius `r` sampled `n` times — a path that is all curvature,
+    /// which is what the honeycomb's rounded corners amount to.
+    fn circle(r: f32, n: usize) -> Vec<[f32; 3]> {
+        (0..=n)
+            .map(|i| {
+                let a = TAU * i as f32 / n as f32;
+                [r * a.cos(), r * a.sin(), 0.0]
+            })
+            .collect()
+    }
+
+    fn tube() -> TubeParams {
+        // The shipped preview tube: 64 sides is what makes the budget bite.
+        TubeParams { diameter: 0.5, sides: 64, miter_limit: 3.0 }
+    }
+
+    fn mesh(pts: &[[f32; 3]], params: &TubeParams) -> (Vec<Vertex>, Vec<u32>) {
+        build_tube_mesh(
+            &segments_through(pts),
+            params,
+            false,
+            &[true; SectionType::COUNT],
+            0,
+            u32::MAX,
+        )
+    }
+
+    /// A model that already fits must come out untouched — every centre-line
+    /// point, every side.  Anything that renders today has to keep rendering
+    /// identically, byte for byte.
+    #[test]
+    fn under_budget_is_not_thinned() {
+        let params = tube();
+        let pts = circle(5.0, 2_000);
+        assert!(pts.len() * params.sides as usize <= PREVIEW_VERTEX_BUDGET);
+
+        let mut polylines = vec![(
+            pts.iter().map(|&p| (p, 0.0f32)).collect::<Vec<_>>(),
+            SectionType::Infill,
+        )];
+        let fitted = fit_preview_budget(&mut polylines, &params);
+        assert_eq!(polylines[0].0.len(), pts.len(), "an in-budget path lost points");
+        assert_eq!(fitted.sides, params.sides, "an in-budget path lost sides");
+
+        // And the mesh it produces is the tube it always was: a ring per point
+        // plus the two end caps.
+        let (verts, idxs) = mesh(&pts, &params);
+        assert!(verts.len() >= pts.len() * params.sides as usize);
+        assert!(!idxs.is_empty());
+    }
+
+    /// Over budget the preview thins itself — and stays inside the budget.
+    #[test]
+    fn over_budget_fits_the_budget() {
+        let params = tube();
+        let pts = circle(5.0, 40_000);
+        assert!(pts.len() * params.sides as usize > PREVIEW_VERTEX_BUDGET);
+
+        let (verts, idxs) = mesh(&pts, &params);
+        assert!(verts.len() <= PREVIEW_VERTEX_BUDGET,
+            "thinned mesh still carries {} vertices", verts.len());
+        assert!(!idxs.is_empty(), "thinning must not empty the mesh");
+    }
+
+    /// Thinning may only drop points where the path can afford it: every original
+    /// point must still lie within the sagitta budget of the kept centre line, or
+    /// the tube would visibly cut a corner it is supposed to follow.
+    #[test]
+    fn thinning_keeps_the_shape() {
+        let params = tube();
+        let tol = params.radius() * MAX_SAG_FRACTION;
+
+        for radius in [1.0f32, 5.0, 50.0] {
+            let pts = circle(radius, 40_000);
+            let mut polylines = vec![(
+                pts.iter().map(|&p| (p, 0.0f32)).collect::<Vec<_>>(),
+                SectionType::Infill,
+            )];
+            fit_preview_budget(&mut polylines, &params);
+            let kept: Vec<[f32; 3]> = polylines[0].0.iter().map(|q| q.0).collect();
+            assert!(kept.len() >= 3, "r={radius}: thinned to {} points", kept.len());
+
+            // Worst distance from an original point to the kept polyline.
+            let mut worst = 0.0f32;
+            let mut seg = 0usize;
+            for &p in &pts {
+                // The kept points are a subsequence, so a forward scan suffices.
+                while seg + 2 < kept.len()
+                    && (Vec3::from(p) - Vec3::from(kept[seg + 1])).length()
+                        < (Vec3::from(p) - Vec3::from(kept[seg])).length()
+                {
+                    seg += 1;
+                }
+                let (a, b) = (Vec3::from(kept[seg]), Vec3::from(kept[seg + 1]));
+                let ab = b - a;
+                let t = if ab.length_squared() > 1e-12 {
+                    ((Vec3::from(p) - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+                } else { 0.0 };
+                worst = worst.max((Vec3::from(p) - (a + ab * t)).length());
+            }
+            // The sagitta estimate is first-order, so allow a small margin on it.
+            assert!(worst <= tol * 1.5,
+                "r={radius}: thinning moved the centre line by {worst} mm (budget {tol} mm)");
+        }
+    }
+
+    /// Sides are the last thing to go: a path whose corners alone fill the budget
+    /// gives up ring resolution rather than shape.
+    #[test]
+    fn sides_drop_only_after_thinning() {
+        let params = tube();
+        // A tight circle is all curvature: the turn bound keeps ~30 points per
+        // revolution, so no amount of thinning can overflow the budget here.
+        let mut polylines = vec![(
+            circle(1.0, 40_000).iter().map(|&p| (p, 0.0f32)).collect::<Vec<_>>(),
+            SectionType::Infill,
+        )];
+        let fitted = fit_preview_budget(&mut polylines, &params);
+        assert_eq!(fitted.sides, params.sides,
+            "thinning was enough; sides should not have been touched");
+    }
+}

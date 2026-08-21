@@ -25,6 +25,11 @@ export const SYM = {
   hp: <Sym base="h" sub="p" />,
   hl: <Sym base="h" sub="ℓ" />,
   Rp: <Sym base="R" sub="p" />,
+  // Honeycomb cell — the same letters the figure marks it with.
+  l:      <Sym base="ℓ" />,
+  alpha:  <Sym base="α" />,
+  thetac: <Sym base="θ" sub="c" />,
+  h:      <Sym base="h" />,
 } as const;
 
 /** Plain-text counterparts (for clipboard / CSV — no markup). */
@@ -37,6 +42,10 @@ export const SYM_PLAIN = {
   hp: "h_p",
   hl: "h_l",
   Rp: "R_p",
+  l: "l",
+  alpha: "alpha",
+  thetac: "theta_c",
+  h: "h",
 } as const;
 
 /**

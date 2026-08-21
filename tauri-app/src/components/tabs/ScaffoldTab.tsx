@@ -8,7 +8,9 @@ import { Button }   from "@/components/ui/Button";
 import { Switch }   from "@/components/ui/Toggle";
 import { NumberField, sanitizeNumeric } from "@/components/ui/NumberField";
 import { SciLabel, SYM, SYM_PLAIN } from "@/lib/sci";
-import { fitsFlush, legLayout } from "@/lib/scaffoldMetrics";
+import {
+  fitsFlush, honeycombAmplitude, honeycombInfillLength, honeycombWallAngle, legLayout,
+} from "@/lib/scaffoldMetrics";
 import { useApp }   from "@/store";
 import {
   type GcodeExportResult, type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
@@ -73,6 +75,43 @@ const DiamondIcon = ({ className }: { className?: string }) => (
   </svg>
 );
 
+/** Two zigzag rows joined by the bonds that close the hexagons between them. */
+const HoneycombIcon = ({ className }: { className?: string }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+  >
+    <rect x="2" y="2" width="20" height="20" rx="3.5" strokeWidth="1.5" className="opacity-25" />
+    {/* zigzag rows */}
+    <polyline points="2,6 6,3.5 10,6 14,3.5 18,6 22,3.5" strokeWidth="2" />
+    <polyline points="2,12 6,14.5 10,12 14,14.5 18,12 22,14.5" strokeWidth="2" />
+    <polyline points="2,20.5 6,18 10,20.5 14,18 18,20.5 22,18" strokeWidth="2" />
+    {/* bonds */}
+    <line x1="6" y1="3.5" x2="6" y2="14.5" strokeWidth="2" />
+    <line x1="14" y1="3.5" x2="14" y2="14.5" strokeWidth="2" />
+    <line x1="10" y1="12" x2="10" y2="20.5" strokeWidth="2" />
+    <line x1="18" y1="12" x2="18" y2="20.5" strokeWidth="2" />
+  </svg>
+);
+
+/** Pattern picker rows, in the order the dropdown lists them. */
+const PATTERNS = [
+  { id: "orthogonal", Icon: OrthogonalIcon },
+  { id: "diamond",    Icon: DiamondIcon },
+  { id: "honeycomb",  Icon: HoneycombIcon },
+] as const;
+
+const PATTERN_LABEL: Record<(typeof PATTERNS)[number]["id"], string> = {
+  orthogonal: "scaffold.orthogonal_grid",
+  diamond:    "scaffold.diamond_grid",
+  honeycomb:  "scaffold.honeycomb",
+};
+
 export function ScaffoldTab() {
   const { t } = useTranslation();
   const tauriReady  = isTauri();
@@ -86,8 +125,19 @@ export function ScaffoldTab() {
 
   const [layout, setLayout] = useState<LayoutSummary | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const isHoneycomb = params.pattern === "honeycomb";
   const minLinePathRadius = ceilToStep(params.filament_diameter * 0.5 + 0.01, PATH_RADIUS_STEP);
-  const maxLinePathRadius = floorToStep(Math.max(0, params.u_shape_width * 0.5), PATH_RADIUS_STEP);
+  // A honeycomb turns between its own walls, so the tightest pair of them caps
+  // the corner radius — not the leg pitch a raster turns across.
+  const maxLinePathRadius = floorToStep(
+    isHoneycomb
+      ? 0.45 * Math.min(
+          params.honeycomb_wall_length,
+          Math.max(0, params.filament_spacing - honeycombAmplitude(params)),
+        )
+      : Math.max(0, params.u_shape_width * 0.5),
+    PATH_RADIUS_STEP,
+  );
   const linePathAvailable = maxLinePathRadius >= minLinePathRadius;
   const isRadiusInvalid = params.line_path_radius > 0
     && (params.line_path_radius < minLinePathRadius - 1e-6
@@ -105,6 +155,24 @@ export function ScaffoldTab() {
   // Must match the Rust serde default: a project saved before this setting
   // existed regenerates flush, the same as the backend will build it.
   const edgeFit       = params.edge_fit ?? "flush";
+
+  // ── Honeycomb cell ────────────────────────────────────────────────────────
+  // `layout.honeycomb` is what the backend actually built.  The same numbers are
+  // derived locally as a fallback so the readout never blanks between a slider
+  // move and the debounced round-trip landing.
+  const hcLayout     = isHoneycomb ? layout?.honeycomb ?? null : null;
+  // θc is the crossing angle between filaments of adjacent layers — the letter
+  // the papers tabulate against the grids' 90°, not the wall's own inclination.
+  const hcCrossAngle = hcLayout?.crossing_angle ?? params.honeycomb_cell_angle / 2;
+  const hcWallAngle  = hcLayout?.wall_angle ?? honeycombWallAngle(params);
+  const hcAmplitude  = honeycombAmplitude(params);
+  const hcBondLength = hcLayout?.bond_length ?? Math.max(0, params.filament_spacing - hcAmplitude);
+  const hcCellX      = hcLayout?.cell_pitch_x
+    ?? 2 * params.honeycomb_wall_length * Math.cos((honeycombWallAngle(params) * Math.PI) / 180);
+  const hcCellY      = hcLayout?.cell_pitch_y ?? params.filament_spacing + hcAmplitude;
+  // Below one diameter the two rows meet in a blob instead of a wall — still
+  // printable, so it warns rather than blocking.
+  const hcBondTooShort = isHoneycomb && hcBondLength < params.filament_diameter - 1e-4;
 
   // How far the two orientations end up offset from each other at the side
   // walls — half the tiling leftover, mirrored on both edges.  This is exactly
@@ -183,7 +251,12 @@ export function ScaffoldTab() {
 
     // Restrict spacing so it fits perpendicular to both orientations
     let maxSpacing = next.alternate_layer_rotation ? Math.min(usableL, usableW) : usableL;
-    const minSpacing = filamentDiameter + 0.01;
+    // For the honeycomb hₚ is the row pitch, so it also has to clear the
+    // zigzag's own climb plus a bond of at least one diameter — the backend
+    // rejects anything tighter, and a slider should not be able to reach it.
+    const minSpacing = next.pattern === "honeycomb"
+      ? honeycombAmplitude(next) + filamentDiameter
+      : filamentDiameter + 0.01;
 
     // Determine if we can have a line path radius
     const canHaveLinePath = next.filament_spacing >= minPath * 2;
@@ -271,7 +344,12 @@ export function ScaffoldTab() {
   }
 
   let infillLengthMm = 0;
-  if (layout) {
+  if (isHoneycomb) {
+    // The lattice is derived from (ℓ, α, hₚ) rather than counted off a raster —
+    // `honeycombLayerLengths` mirrors the generator and is proven against it by
+    // `honeycomb_analytic_length_matches_the_built_paths` (Rust).
+    infillLengthMm = honeycombInfillLength(params);
+  } else if (layout) {
     for (let layer = 0; layer < params.layer_count; layer++) {
       const rotated = params.alternate_layer_rotation && ((layer & 1) === 1);
       const layerLayout = rotated ? layout.x_oriented : layout.y_oriented;
@@ -363,9 +441,13 @@ export function ScaffoldTab() {
     };
 
     let infillMm = 0;
-    for (let layer = 0; layer < layers; layer++) {
-      const rotated = sanitized.alternate_layer_rotation && ((layer & 1) === 1);
-      infillMm += layerLen(rotated ? xLay : yLay);
+    if (sanitized.pattern === "honeycomb") {
+      infillMm = honeycombInfillLength(sanitized);
+    } else {
+      for (let layer = 0; layer < layers; layer++) {
+        const rotated = sanitized.alternate_layer_rotation && ((layer & 1) === 1);
+        infillMm += layerLen(rotated ? xLay : yLay);
+      }
     }
 
     // Skirt (same formula as the skirtLengthMm above).
@@ -607,14 +689,13 @@ export function ScaffoldTab() {
           >
             <div className="flex items-center gap-2.5">
               <span className="p-1 rounded bg-background/50 border border-border/30 text-primary flex items-center justify-center shrink-0">
-                {params.pattern === "orthogonal" ? (
-                  <OrthogonalIcon className="w-3.5 h-3.5" />
-                ) : (
-                  <DiamondIcon className="w-3.5 h-3.5" />
-                )}
+                {(() => {
+                  const Active = (PATTERNS.find((q) => q.id === params.pattern) ?? PATTERNS[0]).Icon;
+                  return <Active className="w-3.5 h-3.5" />;
+                })()}
               </span>
               <span className="text-foreground font-medium text-[11px]">
-                {params.pattern === "orthogonal" ? t("scaffold.orthogonal_grid") : t("scaffold.diamond_grid")}
+                {t(PATTERN_LABEL[params.pattern] ?? PATTERN_LABEL.orthogonal)}
               </span>
             </div>
             <ChevronDown
@@ -627,63 +708,37 @@ export function ScaffoldTab() {
 
           {dropdownOpen && (
             <div className="absolute left-0 right-0 z-50 mt-1.5 p-1 bg-background/95 backdrop-blur-md border border-border rounded-lg shadow-xl animate-in fade-in slide-in-from-top-1 duration-100 flex flex-col gap-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  commitScaffold({ pattern: "orthogonal" });
-                  setDropdownOpen(false);
-                }}
-                className={cn(
-                  "flex items-center justify-between w-full p-2 rounded-md transition-colors text-left",
-                  params.pattern === "orthogonal"
-                    ? "bg-primary/10 text-primary"
-                    : "hover:bg-secondary/40 text-foreground"
-                )}
-              >
-                <div className="flex items-center gap-3">
-                  <span className="p-1.5 rounded-md bg-secondary/50 border border-border/40 text-primary shrink-0 flex items-center justify-center">
-                    <OrthogonalIcon className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="text-[11px] font-semibold">{t("scaffold.orthogonal_grid")}</div>
-                    <div className="text-[9px] text-muted-foreground leading-normal mt-0.5">
-                      {t("scaffold.orthogonal_desc")}
+              {PATTERNS.map(({ id, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    commitScaffold({ pattern: id });
+                    setDropdownOpen(false);
+                  }}
+                  className={cn(
+                    "flex items-center justify-between w-full p-2 rounded-md transition-colors text-left",
+                    params.pattern === id
+                      ? "bg-primary/10 text-primary"
+                      : "hover:bg-secondary/40 text-foreground"
+                  )}
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="p-1.5 rounded-md bg-secondary/50 border border-border/40 text-primary shrink-0 flex items-center justify-center">
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <div className="text-[11px] font-semibold">{t(PATTERN_LABEL[id])}</div>
+                      <div className="text-[9px] text-muted-foreground leading-normal mt-0.5">
+                        {t(`scaffold.${id === "orthogonal" ? "orthogonal" : id === "diamond" ? "diamond" : "honeycomb"}_desc`)}
+                      </div>
                     </div>
                   </div>
-                </div>
-                {params.pattern === "orthogonal" && (
-                  <Check className="w-3.5 h-3.5 text-primary shrink-0 mr-1" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  commitScaffold({ pattern: "diamond" });
-                  setDropdownOpen(false);
-                }}
-                className={cn(
-                  "flex items-center justify-between w-full p-2 rounded-md transition-colors text-left",
-                  params.pattern === "diamond"
-                    ? "bg-primary/10 text-primary"
-                    : "hover:bg-secondary/40 text-foreground"
-                )}
-              >
-                <div className="flex items-center gap-3">
-                  <span className="p-1.5 rounded-md bg-secondary/50 border border-border/40 text-primary shrink-0 flex items-center justify-center">
-                    <DiamondIcon className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="text-[11px] font-semibold">{t("scaffold.diamond_grid")}</div>
-                    <div className="text-[9px] text-muted-foreground leading-normal mt-0.5">
-                      {t("scaffold.diamond_desc")}
-                    </div>
-                  </div>
-                </div>
-                {params.pattern === "diamond" && (
-                  <Check className="w-3.5 h-3.5 text-primary shrink-0 mr-1" />
-                )}
-              </button>
+                  {params.pattern === id && (
+                    <Check className="w-3.5 h-3.5 text-primary shrink-0 mr-1" />
+                  )}
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -700,6 +755,82 @@ export function ScaffoldTab() {
               value={params.diamond_angle_2}
               min={-180} max={180} step={5} digits={0}
               onChange={(v) => commitScaffold({ diamond_angle_2: v })}
+            />
+          </div>
+        )}
+
+        {/* ── Honeycomb cell ──────────────────────────────────────────────
+            ℓ and α are the cell; the row pitch hₚ that closes it into a
+            hexagon lives with the other spacings under Filament, so the two
+            readouts below name what the entered numbers came out as. */}
+        {params.pattern === "honeycomb" && (
+          <div className="mt-4 pt-3.5 border-t border-border/30 flex flex-col gap-3.5">
+            <Slider
+              label={<SciLabel sym={SYM.l} desc={t("scaffold.hc_wall_length")} />} unit={t("common.mm")}
+              value={params.honeycomb_wall_length}
+              min={0.1} max={10} step={0.05} digits={2}
+              onChange={(v) => commitScaffold({ honeycomb_wall_length: v })}
+            />
+            <Slider
+              label={<SciLabel sym={SYM.alpha} desc={t("scaffold.hc_cell_angle")} />} unit={t("common.deg")}
+              value={params.honeycomb_cell_angle}
+              min={30} max={170} step={1} digits={0}
+              onChange={(v) => commitScaffold({ honeycomb_cell_angle: v })}
+            />
+
+            <div className="rounded-lg border border-border/40 bg-secondary/20 px-2.5 py-2 text-[11px] leading-relaxed">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">
+                  {SYM.thetac} <span className="text-[10px]">{t("scaffold.hc_crossing_angle")}</span>
+                </span>
+                <span className="font-mono text-foreground/90">{hcCrossAngle.toFixed(1)}°</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground text-[10px]">{t("scaffold.hc_wall_angle")}</span>
+                <span className="font-mono text-foreground/90">{hcWallAngle.toFixed(1)}°</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground">
+                  {SYM.h} <span className="text-[10px]">{t("scaffold.hc_bond_length")}</span>
+                </span>
+                <span className={cn("font-mono", hcBondTooShort ? "text-amber-500" : "text-foreground/90")}>
+                  {hcBondLength.toFixed(3)} {t("common.mm")}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-muted-foreground text-[10px]">{t("scaffold.hc_cell_size")}</span>
+                <span className="font-mono text-foreground/90">
+                  {hcCellX.toFixed(3)} × {hcCellY.toFixed(3)} {t("common.mm")}
+                </span>
+              </div>
+              {hcLayout && (
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-muted-foreground text-[10px]">{t("scaffold.hc_counts")}</span>
+                  <span className="font-mono text-foreground/90">
+                    {t("scaffold.hc_counts_value", {
+                      rows: hcLayout.rows,
+                      cells: hcLayout.cells,
+                      pore: hcLayout.pore_area.toFixed(3),
+                    })}
+                  </span>
+                </div>
+              )}
+              {hcBondTooShort && (
+                <p className="mt-1 text-amber-500">{t("scaffold.hc_bond_short_warning")}</p>
+              )}
+            </div>
+
+            <Switch
+              label={t("scaffold.hc_bond_layers")}
+              hint={t("scaffold.hc_bond_layers_hint")}
+              checked={params.honeycomb_bond_layers}
+              onChange={(v) => commitScaffold({ honeycomb_bond_layers: v })}
+            />
+            <Switch
+              label={t("scaffold.hc_rotate_90")}
+              hint={t("scaffold.hc_rotate_90_hint")}
+              checked={params.honeycomb_rotate_90}
+              onChange={(v) => commitScaffold({ honeycomb_rotate_90: v })}
             />
           </div>
         )}
@@ -775,9 +906,13 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ filament_diameter: v })}
         />
         <Slider
-          label={<SciLabel sym={SYM.hp} desc={t("scaffold.filament_spacing")} />} unit={t("common.mm")}
+          label={<SciLabel
+            sym={SYM.hp}
+            desc={isHoneycomb ? t("scaffold.hc_row_pitch") : t("scaffold.filament_spacing")}
+          />} unit={t("common.mm")}
           value={params.filament_spacing}
-          min={0.05} max={20} step={precision === 4 ? 0.0001 : precision === 3 ? 0.001 : precision === 2 ? 0.01 : 0.1} digits={precision}
+          min={isHoneycomb ? Math.max(0.05, hcAmplitude + params.filament_diameter) : 0.05}
+          max={20} step={precision === 4 ? 0.0001 : precision === 3 ? 0.001 : precision === 2 ? 0.01 : 0.1} digits={precision}
           locked={lockedParams.spacing}
           onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, spacing: locked }))}
           onChange={(v) => commitScaffold({ filament_spacing: v, u_shape_width: v })}
@@ -786,7 +921,9 @@ export function ScaffoldTab() {
           <p className="text-[11px] text-muted-foreground -mt-0.5">
             {/* At least 3 decimals: at 1 the readout would show the built pitch
                 as the entered one and the line would read as nonsense. */}
-            {params.alternate_layer_rotation
+            {/* One lattice, one pitch — the honeycomb has no second orientation
+                to report separately. */}
+            {!isHoneycomb && params.alternate_layer_rotation
               ? t("scaffold.built_pitch_both", {
                   l: builtPitchL.toFixed(Math.max(3, precision)),
                   w: builtPitchW.toFixed(Math.max(3, precision)),
@@ -820,7 +957,10 @@ export function ScaffoldTab() {
         )}
       </Section>
 
-      {/* ── Leg length ──────────────────────────────────────────────────────── */}
+      {/* ── Leg length ────────────────────────────────────────────────────────
+          A U-shape leg spans the structure; the honeycomb's walls are all one
+          cell long, so there is nothing here for it to set. */}
+      {!isHoneycomb && (
       <Section title={t("scaffold.leg_length")}>
         <Switch
           label={t("scaffold.fit_to_structure")}
@@ -836,6 +976,7 @@ export function ScaffoldTab() {
           onChange={(v) => commitScaffold({ u_shape_length: v })}
         />
       </Section>
+      )}
 
       {/* ── Layers ──────────────────────────────────────────────────────────── */}
       <Section title={t("scaffold.layers_title")}>
@@ -872,6 +1013,14 @@ export function ScaffoldTab() {
         </p>
 
         <div className="pt-1 space-y-2">
+          {isHoneycomb ? (
+            <p className="text-[11px] text-muted-foreground">
+              {params.honeycomb_bond_layers
+                ? t("scaffold.hc_layer_alternation")
+                : t("scaffold.hc_layer_full_network")}
+            </p>
+          ) : (
+          <>
           <Switch
             label={t("scaffold.alternate_orientation")}
             checked={params.alternate_layer_rotation}
@@ -928,21 +1077,44 @@ export function ScaffoldTab() {
               </span>
             </div>
           )}
+          </>
+          )}
         </div>
       </Section>
 
       {/* ── Live preview ────────────────────────────────────────────────────── */}
       {layout && (
         <Section title={t("scaffold.live_preview")}>
-          <PreviewLine
-            ok={layout.y_oriented.clean_tile}
-            text={t("scaffold.y_layer", { count: layout.y_oriented.u_count, length: layout.y_oriented.u_length.toFixed(2) })}
-          />
-          {params.alternate_layer_rotation && (
-            <PreviewLine
-              ok={layout.x_oriented.clean_tile}
-              text={t("scaffold.x_layer", { count: layout.x_oriented.u_count, length: layout.x_oriented.u_length.toFixed(2) })}
-            />
+          {hcLayout ? (
+            <>
+              <PreviewLine
+                ok={layout.y_oriented.clean_tile}
+                text={t("scaffold.hc_rows_line", {
+                  rows: hcLayout.rows,
+                  length: layout.y_oriented.u_length.toFixed(2),
+                })}
+              />
+              <PreviewLine
+                ok={hcLayout.cells > 0}
+                text={t("scaffold.hc_cells_line", {
+                  cells: hcLayout.cells,
+                  bonds: hcLayout.bond_columns,
+                })}
+              />
+            </>
+          ) : (
+            <>
+              <PreviewLine
+                ok={layout.y_oriented.clean_tile}
+                text={t("scaffold.y_layer", { count: layout.y_oriented.u_count, length: layout.y_oriented.u_length.toFixed(2) })}
+              />
+              {params.alternate_layer_rotation && (
+                <PreviewLine
+                  ok={layout.x_oriented.clean_tile}
+                  text={t("scaffold.x_layer", { count: layout.x_oriented.u_count, length: layout.x_oriented.u_length.toFixed(2) })}
+                />
+              )}
+            </>
           )}
           <p className="text-[11px] text-muted-foreground pt-0.5">
             {t("scaffold.bounds", { l: params.structure_length.toFixed(1), w: params.structure_width.toFixed(1), h: layout.total_height.toFixed(1) })}

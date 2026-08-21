@@ -4,6 +4,13 @@
 //! via `#[tauri::command]` thin wrappers in `commands.rs`.
 
 mod ansys;
+mod ansys_analysis;
+mod ansys_cmd;
+mod ansys_grid;
+mod ansys_load;
+mod ansys_surface;
+#[cfg(test)]
+mod ansys_tests;
 mod commands;
 mod fem;
 mod fem_prep;
@@ -75,6 +82,20 @@ pub fn run() {
             fem::fem_import_step_file,
             fem::fem_run_brep_simulation,
             ansys::import_ansys_field,
+            ansys_cmd::ansys_scan_folder,
+            ansys_cmd::ansys_is_grid,
+            ansys_cmd::ansys_load_grid,
+            ansys_cmd::ansys_release,
+            ansys_cmd::ansys_is_stale,
+            ansys_cmd::ansys_stats,
+            ansys_cmd::ansys_plane_currents,
+            ansys_cmd::ansys_current_summary,
+            ansys_cmd::ansys_glyphs,
+            ansys_cmd::ansys_streamlines,
+            ansys_cmd::ansys_hotspots,
+            ansys_cmd::ansys_slice,
+            ansys_cmd::ansys_surface,
+            ansys_cmd::ansys_probe,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DIW Forge");
