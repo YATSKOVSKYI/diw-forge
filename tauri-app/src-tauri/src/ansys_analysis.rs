@@ -20,6 +20,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ansys_derive::Derived;
 use crate::ansys_grid::GridField;
 
 // -- Shared helpers ----------------------------------------------------------
@@ -94,9 +95,17 @@ pub struct FieldStats {
     /// p1, p5, p25, p50, p75, p95, p99, p99.9 -- volume-weighted.
     pub percentiles: Vec<f32>,
     pub percentile_levels: Vec<f32>,
-    /// Log-spaced histogram of the scalar over the conductor volume.
+    /// Histogram of the scalar over the conductor volume.
     pub hist_counts: Vec<u32>,
     pub hist_edges: Vec<f32>,
+    /// `true` when the bin edges are log-spaced. A conductor's |J| is strongly
+    /// left-skewed -- most of the volume sits in a narrow band while a long
+    /// tail runs decades below it -- and linear bins put nearly everything in
+    /// the last few, hiding exactly the dead regions worth seeing.
+    pub hist_log: bool,
+    /// Share of the volume integral carried by each tenth of the volume,
+    /// weakest first. Sums to 1.
+    pub share_by_decile: Vec<f32>,
     /// Median conductor thickness, in lattice cells.
     pub cells_across_feature: f32,
     /// `true` when the export is too coarse to resolve the field across a
@@ -120,14 +129,33 @@ pub fn field_stats(f: &GridField, bins: usize) -> FieldStats {
     let lo = f.percentile(0.1);
     let hi = f.percentile(99.9);
     let (lo, hi) = if hi > lo { (lo, hi) } else { (lo, lo + 1.0) };
+
+    // Log bins once the spread is wide enough to need them.
+    let hist_log = lo > 0.0 && hi / lo >= 50.0;
     let mut edges = Vec::with_capacity(bins + 1);
-    for i in 0..=bins {
-        edges.push(lo + (hi - lo) * (i as f32 / bins as f32));
+    if hist_log {
+        let (l0, l1) = (lo.ln(), hi.ln());
+        for i in 0..=bins {
+            edges.push((l0 + (l1 - l0) * (i as f32 / bins as f32)).exp());
+        }
+    } else {
+        for i in 0..=bins {
+            edges.push(lo + (hi - lo) * (i as f32 / bins as f32));
+        }
     }
+
     let mut counts = vec![0u32; bins];
-    let w = (hi - lo) / bins as f32;
     for &v in s {
-        let k = (((v - lo) / w).floor() as isize).clamp(0, bins as isize - 1) as usize;
+        let t = if hist_log {
+            if v <= 0.0 {
+                0.0
+            } else {
+                (v.ln() - lo.ln()) / (hi.ln() - lo.ln())
+            }
+        } else {
+            (v - lo) / (hi - lo)
+        };
+        let k = ((t * bins as f32).floor() as isize).clamp(0, bins as isize - 1) as usize;
         counts[k] += 1;
     }
 
@@ -144,6 +172,8 @@ pub fn field_stats(f: &GridField, bins: usize) -> FieldStats {
         percentile_levels: levels,
         hist_counts: counts,
         hist_edges: edges,
+        hist_log,
+        share_by_decile: f.decile_shares(),
         cells_across_feature: across,
         under_resolved: across > 0.0 && across < 4.0,
     }
@@ -312,17 +342,48 @@ pub fn current_summary(f: &GridField, refine: usize) -> CurrentSummary {
 
 // -- Vector glyphs -----------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placement {
+    /// Every `stride`-th node of the export grid.
+    Lattice,
+    /// Blue-noise (Poisson-disk) points at uniform density.
+    #[default]
+    Poisson,
+    /// Blue noise whose local spacing tightens where an importance field is
+    /// high -- more arrows where something is actually happening.
+    PoissonWeighted,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlyphOptions {
-    /// Maximum glyphs to return; the stride is chosen to fit.
+    /// Maximum glyphs to return.
     pub budget: usize,
-    /// Force this sub-lattice stride instead of deriving it from `budget`.
+    /// Force this sub-lattice stride (lattice placement only).
     pub stride: Option<usize>,
+    /// Absent or unknown values fall back to the defaults rather than failing
+    /// the request: a caller running slightly ahead of or behind this binary
+    /// should get a picture, not an error that blanks every other layer too.
+    #[serde(default)]
+    pub placement: Placement,
+    /// Scalar carried back per glyph, for colour.
+    #[serde(default)]
+    pub color_by: Derived,
+    /// Importance field for `PoissonWeighted`.
+    #[serde(default = "default_weight")]
+    pub weight_by: Derived,
+    /// Conducting axis, for the direction-relative derived fields.
+    #[serde(default)]
+    pub axis: usize,
     /// Drop glyphs weaker than this fraction (0..1) of the p99 magnitude.
     pub min_magnitude_frac: f32,
-    /// Restrict to a slab around `clip_pos` on `clip_axis`, mm. Used by the
-    /// cross-section view so a slice shows only its own arrows.
+    /// Drop glyphs whose colour field is below this percentile. This is what
+    /// clears the uniform interior out of the way when plotting a feature
+    /// field, leaving only the places the flow is doing something.
+    #[serde(default)]
+    pub min_color_percentile: f32,
+    /// Restrict to a slab around `clip_pos` on `clip_axis`, mm.
     pub clip_axis: Option<usize>,
     pub clip_pos: Option<f32>,
     pub clip_thickness: Option<f32>,
@@ -332,86 +393,347 @@ pub struct GlyphOptions {
 #[serde(rename_all = "camelCase")]
 pub struct GlyphMeta {
     pub count: usize,
+    /// Sub-lattice stride, or 0 when the placement is not lattice-based.
     pub stride: usize,
-    /// Physical spacing of the returned sub-lattice, mm -- the length a glyph
-    /// may occupy before neighbours start overlapping.
+    /// Mean spacing between returned glyphs, mm -- the length a glyph may take
+    /// before neighbours start to overlap.
     pub sample_spacing: f32,
-    /// Valid cells on that sub-lattice before the magnitude filter.
     pub candidates: usize,
-    /// Total valid cells in the field, so the UI can state the sampled fraction.
     pub total_valid: usize,
     pub magnitude_p99: f32,
+    /// 65 ascending order statistics of |J| over the whole conductor, so the
+    /// frontend can map a magnitude to its percentile for rank-based arrow
+    /// lengths without shipping the whole distribution.
+    pub magnitude_quantiles: Vec<f32>,
+    /// Summary of the scalar returned per glyph.
+    pub color: crate::ansys_derive::DerivedSummary,
+    /// Was the density deliberately biased? The UI has to say so when it was.
+    pub weighted: bool,
 }
 
-/// Sample the vector field on a uniform sub-lattice of the export's own grid.
+fn default_weight() -> Derived {
+    Derived::Curvature
+}
+
+/// Stride for a deterministic scattered walk over every lattice cell.
 ///
-/// This is deliberately the dumbest possible honest sampler: take every
-/// `stride`-th node in each axis, keep the ones inside the conductor. The
-/// result is reproducible, unbiased in space, and its meaning is exactly "one
-/// node in stride^3". Contrast with picking the node nearest each cell centre
-/// of a re-derived grid, which silently redistributes glyphs and makes visual
-/// density a property of the sampler rather than of the field.
-pub fn glyphs(f: &GridField, o: &GlyphOptions) -> (GlyphMeta, Vec<u8>) {
-    let stride = o
-        .stride
-        .filter(|&s| s >= 1)
-        .unwrap_or_else(|| stride_for_budget(f, o.budget.max(1)));
+/// Multiplying the counter by a large prime modulo the cell count visits every
+/// cell exactly once in an order with no spatial correlation -- the shuffle a
+/// blue-noise sampler needs, without allocating a permutation of five million
+/// indices or pulling in an RNG. Determinism matters here: the same dataset and
+/// settings must always produce the same picture.
+const SCATTER_PRIME: u64 = 2_654_435_761;
 
-    let p99 = f.percentile(99.0).max(1e-30);
-    let min_mag = o.min_magnitude_frac.clamp(0.0, 1.0) * p99;
+/// Poisson-disk placement over the conductor.
+///
+/// A regular sub-lattice is unbiased, but it is also *periodic* -- and so is a
+/// printed scaffold. Sampling one with the other lines the arrows up in rows
+/// and beats the two periods against each other, which reads as structure that
+/// is not in the data. Poisson-disk points have the same density everywhere and
+/// no preferred direction, so what is left in the picture is the field.
+struct BlueNoise {
+    r_base: f32,
+    origin: [f32; 3],
+    dim: [usize; 3],
+    cell: f32,
+    bins: Vec<Vec<u32>>,
+    pts: Vec<[f32; 3]>,
+    radii: Vec<f32>,
+}
 
-    let half = o.clip_thickness.unwrap_or(0.0) * 0.5;
-
-    let mut pos: Vec<f32> = Vec::new();
-    let mut vec: Vec<f32> = Vec::new();
-    let mut candidates = 0usize;
-
-    let mut ix = 0;
-    while ix < f.dims[0] {
-        let mut iy = 0;
-        while iy < f.dims[1] {
-            let mut iz = 0;
-            while iz < f.dims[2] {
-                let li = f.linear(ix, iy, iz);
-                if let Some(sl) = f.slot(li) {
-                    candidates += 1;
-                    let p = f.pos(ix, iy, iz);
-                    let in_slab = match (o.clip_axis, o.clip_pos) {
-                        (Some(a), Some(c)) if half > 0.0 => (p[a.min(2)] - c).abs() <= half,
-                        _ => true,
-                    };
-                    if in_slab && f.scalars[sl] >= min_mag {
-                        let v = f.vec_at(sl);
-                        pos.extend_from_slice(&p);
-                        vec.extend_from_slice(&v);
-                    }
-                }
-                iz += stride;
-            }
-            iy += stride;
+impl BlueNoise {
+    fn new(lo: [f32; 3], hi: [f32; 3], r_base: f32, r_max: f32) -> Self {
+        let cell = r_max.max(1e-6);
+        let mut dim = [1usize; 3];
+        for a in 0..3 {
+            dim[a] = (((hi[a] - lo[a]) / cell).ceil() as usize + 3).max(1);
         }
-        ix += stride;
+        BlueNoise {
+            r_base,
+            origin: lo,
+            dim,
+            cell,
+            bins: vec![Vec::new(); dim[0] * dim[1] * dim[2]],
+            pts: Vec::new(),
+            radii: Vec::new(),
+        }
     }
 
-    let count = pos.len() / 3;
-    let mut blob = Vec::with_capacity(8 + pos.len() * 4 + vec.len() * 4);
+    #[inline]
+    fn bin_of(&self, p: [f32; 3]) -> [usize; 3] {
+        let mut b = [0usize; 3];
+        for a in 0..3 {
+            let k = ((p[a] - self.origin[a]) / self.cell).floor() as isize + 1;
+            b[a] = k.clamp(0, self.dim[a] as isize - 1) as usize;
+        }
+        b
+    }
+
+    /// Accept `p` unless it lands inside the exclusion disk of a sample already
+    /// taken. The test uses the larger of the two radii, so neither point ends
+    /// up sitting inside the other's spacing.
+    fn try_insert(&mut self, p: [f32; 3], r: f32) -> bool {
+        let b = self.bin_of(p);
+        for dx in -1isize..=1 {
+            for dy in -1isize..=1 {
+                for dz in -1isize..=1 {
+                    let (x, y, z) = (b[0] as isize + dx, b[1] as isize + dy, b[2] as isize + dz);
+                    if x < 0 || y < 0 || z < 0 {
+                        continue;
+                    }
+                    let (x, y, z) = (x as usize, y as usize, z as usize);
+                    if x >= self.dim[0] || y >= self.dim[1] || z >= self.dim[2] {
+                        continue;
+                    }
+                    let bi = (x * self.dim[1] + y) * self.dim[2] + z;
+                    for &i in &self.bins[bi] {
+                        let q = self.pts[i as usize];
+                        let d2 = (q[0] - p[0]).powi(2)
+                            + (q[1] - p[1]).powi(2)
+                            + (q[2] - p[2]).powi(2);
+                        let need = r.max(self.radii[i as usize]);
+                        if d2 < need * need {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        let idx = self.pts.len() as u32;
+        self.pts.push(p);
+        self.radii.push(r);
+        let bi = (b[0] * self.dim[1] + b[1]) * self.dim[2] + b[2];
+        self.bins[bi].push(idx);
+        true
+    }
+}
+
+/// Sample the vector field for display.
+///
+/// Whatever the placement, the rule that produced it is reported back in the
+/// metadata: the picture must never imply a density the data does not have.
+pub fn glyphs(field_id: u64, f: &GridField, o: &GlyphOptions) -> (GlyphMeta, Vec<u8>) {
+    let p99 = f.percentile(99.0).max(1e-30);
+    let min_mag = o.min_magnitude_frac.clamp(0.0, 1.0) * p99;
+    let half = o.clip_thickness.unwrap_or(0.0) * 0.5;
+    let budget = o.budget.max(1);
+
+    let color = crate::ansys_derive::get(field_id, f, o.color_by, o.axis);
+    let color_floor = if o.min_color_percentile > 0.0 {
+        color.percentile(o.min_color_percentile.clamp(0.0, 100.0) as f64)
+    } else {
+        f32::NEG_INFINITY
+    };
+
+    let in_slab = |p: &[f32; 3]| match (o.clip_axis, o.clip_pos) {
+        (Some(a), Some(c)) if half > 0.0 => (p[a.min(2)] - c).abs() <= half,
+        _ => true,
+    };
+
+    let mut pos: Vec<f32> = Vec::new();
+    let mut vecs: Vec<f32> = Vec::new();
+    let mut scal: Vec<f32> = Vec::new();
+    let mut candidates = 0usize;
+    let mut stride_used = 0usize;
+    // Assigned by every branch below; the placements disagree on what sets it.
+    let spacing;
+
+    match o.placement {
+        Placement::Lattice => {
+            let stride = o
+                .stride
+                .filter(|&s| s >= 1)
+                .unwrap_or_else(|| stride_for_budget(f, budget));
+            stride_used = stride;
+            spacing = f.mean_step() * stride as f32;
+
+            let mut ix = 0;
+            while ix < f.dims[0] {
+                let mut iy = 0;
+                while iy < f.dims[1] {
+                    let mut iz = 0;
+                    while iz < f.dims[2] {
+                        if let Some(sl) = f.slot(f.linear(ix, iy, iz)) {
+                            candidates += 1;
+                            let p = f.pos(ix, iy, iz);
+                            let c = color.values[sl];
+                            if in_slab(&p)
+                                && f.scalars[sl] >= min_mag
+                                && c.is_finite()
+                                && c >= color_floor
+                            {
+                                pos.extend_from_slice(&p);
+                                vecs.extend_from_slice(&f.vec_at(sl));
+                                scal.push(c);
+                            }
+                        }
+                        iz += stride;
+                    }
+                    iy += stride;
+                }
+                ix += stride;
+            }
+        }
+
+        Placement::Poisson | Placement::PoissonWeighted => {
+            let weighted = o.placement == Placement::PoissonWeighted;
+            let weight = if weighted {
+                Some(crate::ansys_derive::get(field_id, f, o.weight_by, o.axis))
+            } else {
+                None
+            };
+
+            // Spacing that packs `budget` points into the conductor. The 0.75
+            // factor accounts for Poisson-disk packing being looser than the
+            // cubic lattice the naive cube root assumes.
+            let vol = f.conductor_volume().max(1e-9);
+            let mut r_base = ((vol / budget as f64).cbrt() as f32) * 0.75;
+            let (mut r_min, mut r_max) = (r_base * 0.45, r_base * 2.2);
+
+            // Reference for the importance mapping: p95, so a handful of
+            // extreme cells cannot collapse the spacing everywhere else.
+            let w_ref = weight.as_ref().map(|w| w.percentile(95.0).max(1e-30));
+
+            // Correct the spacing for the weighting before placing anything.
+            //
+            // Point density goes as 1/r^3, and r = r_base / ratio^(1/3), so the
+            // count scales with the *mean* importance ratio. A feature field is
+            // mostly small — the whole point of it — so leaving `r_base` at its
+            // uniform value spaces the low-importance bulk far apart and the
+            // run ends up delivering a fraction of the budget while walking
+            // every cell looking for room. Rescaling by the mean ratio makes
+            // the weighted mode hit the same count as the uniform one.
+            if let (Some(w), Some(wr)) = (&weight, w_ref) {
+                let lo_r = (r_base / r_max).powi(3);
+                let hi_r = (r_base / r_min).powi(3);
+                let mut sum = 0f64;
+                let mut n = 0usize;
+                for &v in &w.values {
+                    if v.is_finite() {
+                        sum += ((v.abs() / wr).clamp(lo_r, hi_r)) as f64;
+                        n += 1;
+                    }
+                }
+                if n > 0 && sum > 0.0 {
+                    let mean_ratio = (sum / n as f64) as f32;
+                    r_base *= mean_ratio.cbrt();
+                    r_min = r_base * 0.45;
+                    r_max = r_base * 2.2;
+                }
+            }
+
+            let (lo, hi) = f.conductor_bounds();
+            let mut bn = BlueNoise::new(lo, hi, r_base, r_max);
+
+            let (nx, ny, nz) = (f.dims[0], f.dims[1], f.dims[2]);
+            let total = (nx * ny * nz) as u64;
+            let mut k: u64 = 0;
+            while k < total && bn.pts.len() < budget {
+                let li = ((k.wrapping_mul(SCATTER_PRIME)) % total) as usize;
+                k += 1;
+
+                let Some(sl) = f.slot(li) else { continue };
+                candidates += 1;
+
+                let iz = li % nz;
+                let iy = (li / nz) % ny;
+                let ix = li / (nz * ny);
+                let node = f.pos(ix, iy, iz);
+
+                // Jitter off the node, then read the field where the arrow
+                // actually sits.
+                //
+                // Blue noise decorrelates *which* cells are chosen, but if every
+                // arrow still sits exactly on an export node, the positions stay
+                // quantised to the 0.05 mm lattice — and on a printed scaffold,
+                // whose filaments are themselves periodic, that residue is
+                // enough to read as rows. Offsetting inside the cell and
+                // sampling trilinearly puts the glyph at a genuinely continuous
+                // position, using the same interpolant the streamline
+                // integrator and the slice already use.
+                let h = ((li as u64).wrapping_mul(SCATTER_PRIME)) ^ 0x9E37_79B9_7F4A_7C15;
+                let jit = |shift: u32| -> f32 {
+                    (((h >> shift) & 0xFFFF) as f32 / 65535.0) - 0.5
+                };
+                let p = [
+                    node[0] + jit(0) * f.step[0],
+                    node[1] + jit(16) * f.step[1],
+                    node[2] + jit(32) * f.step[2],
+                ];
+
+                let c = color.values[sl];
+                if !in_slab(&p) || f.scalars[sl] < min_mag || !c.is_finite() || c < color_floor {
+                    continue;
+                }
+
+                // The jittered point must still be inside the conductor, by the
+                // same occupancy >= 0.5 rule everything else obeys.
+                let Some((jv, _, occ)) = f.sample(p) else {
+                    continue;
+                };
+                if occ < 0.5 {
+                    continue;
+                }
+
+                let r = match (&weight, w_ref) {
+                    (Some(w), Some(wr)) => {
+                        let wv = w.values[sl];
+                        if !wv.is_finite() {
+                            r_max
+                        } else {
+                            // Density goes with importance, so spacing goes
+                            // with its cube root in three dimensions.
+                            let ratio = (wv.abs() / wr).max(1e-6);
+                            (r_base / ratio.cbrt()).clamp(r_min, r_max)
+                        }
+                    }
+                    _ => r_base,
+                };
+
+                if bn.try_insert(p, r) {
+                    pos.extend_from_slice(&p);
+                    // Direction and length come from the interpolated vector at
+                    // the glyph's own position; the colour scalar stays the
+                    // cell's, because the feature fields are finite differences
+                    // defined on the lattice and interpolating them would blur
+                    // the very edges they exist to sharpen.
+                    vecs.extend_from_slice(&jv);
+                    scal.push(c);
+                }
+            }
+            spacing = bn.r_base;
+        }
+    }
+
+    let count = scal.len();
+    let mut blob = Vec::with_capacity(8 + count * 28);
     blob.extend_from_slice(&(count as u32).to_le_bytes());
-    blob.extend_from_slice(&(stride as u32).to_le_bytes());
+    blob.extend_from_slice(&(stride_used as u32).to_le_bytes());
     for v in &pos {
         blob.extend_from_slice(&v.to_le_bytes());
     }
-    for v in &vec {
+    for v in &vecs {
         blob.extend_from_slice(&v.to_le_bytes());
     }
+    for v in &scal {
+        blob.extend_from_slice(&v.to_le_bytes());
+    }
+
+    let magnitude_quantiles: Vec<f32> = (0..=64)
+        .map(|i| f.percentile(i as f64 * 100.0 / 64.0))
+        .collect();
 
     (
         GlyphMeta {
             count,
-            stride,
-            sample_spacing: f.mean_step() * stride as f32,
+            stride: stride_used,
+            sample_spacing: spacing,
             candidates,
             total_valid: f.valid_count,
             magnitude_p99: p99,
+            magnitude_quantiles,
+            color: crate::ansys_derive::summarise(&color),
+            weighted: o.placement == Placement::PoissonWeighted,
         },
         blob,
     )

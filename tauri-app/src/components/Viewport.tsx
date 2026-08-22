@@ -236,7 +236,9 @@ export function Viewport() {
   const substrate  = useApp((s) => s.substrate);
   const theme      = useApp((s) => s.theme);
   const fileName   = useApp((s) => s.fileName);
-  const ansysActiveDatasetId = useApp((s) => s.ansysResults.activeDatasetId);
+  // The grid pipeline owns the results now; the old scattered slice is no
+  // longer written to, so asking it would leave the placeholder up forever.
+  const ansysActiveId = useApp((s) => s.ansysGrid.activeId);
   const setStats   = useApp((s) => s.setRenderStats);
   const femProgressActive = useApp((s) => s.femProgress.active);
   const dim3d      = useApp((s) => s.dim3d);
@@ -850,7 +852,7 @@ export function Viewport() {
       </AnimatePresence>
 
       {/* ── Empty-state hint ─────────────────────────────────────────────── */}
-      {!fileName && !ansysActiveDatasetId && (
+      {!fileName && ansysActiveId == null && (
         <div
           className="absolute inset-0 flex items-center justify-center pointer-events-none z-10"
           style={{ paddingLeft: PANEL_W }}

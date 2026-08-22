@@ -14,6 +14,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
@@ -44,12 +45,27 @@ import {
   Activity,
   Gauge,
   CheckCircle2,
+  Play,
+  Terminal,
 } from "lucide-react";
-import type { ColormapPreset } from "@/lib/types";
+import { DEFAULT_ANSYS_GRID, type ColormapPreset } from "@/lib/types";
 
 const COLORMAPS: ColormapPreset[] = ["turbo", "viridis", "cividis", "plasma", "coolwarm", "jet", "rainbow"];
 const AXES = ["X", "Y", "Z"] as const;
 const SEED_MODES: ag.SeedMode[] = ["uniform", "magnitude", "cross_layer", "rake"];
+const DERIVED: ag.Derived[] = ["magnitude", "curvature", "transverse", "alignment", "crowding"];
+const PLACEMENTS: ag.Placement[] = ["poisson", "poisson_weighted", "lattice"];
+const LENGTH_MODES = ["percentile", "linear", "log", "fixed"] as const;
+
+/** Top of the glyph colour scale, from the field's own percentiles.
+ *  A feature field is heavily zero-weighted, so mapping its full range onto the
+ *  colormap would push everything interesting into the last few percent of the
+ *  ramp; clamping at p95 or p99 is what makes the contrast usable. */
+function glyphColorRange(c: ag.DerivedSummary, contrastPct: number): [number, number] {
+  const hi = contrastPct >= 100 ? c.max : contrastPct >= 99 ? c.p99 : c.p95;
+  const lo = c.zeroIsUniform ? Math.min(0, c.min) : c.min;
+  return [lo, hi > lo ? hi : lo + 1];
+}
 
 function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -104,6 +120,167 @@ function Pills<T extends string | number>({
   );
 }
 
+/** Turn one JSONL event from the exporter into a line worth reading.
+ *  The raw JSON is faithful but unreadable at a glance; the interesting fields
+ *  differ per event, and the ones that matter most are the plan (how big a grid
+ *  is about to be attempted) and the reason anything was skipped. */
+function describeExportEvent(e: Record<string, unknown>): string {
+  const s = (k: string) => (e[k] == null ? "" : String(e[k]));
+  const base = (p: string) => p.split(/[\/]/).pop() ?? p;
+  switch (s("event")) {
+    case "start":
+      return `→ ${(e.projects as string[] | undefined)?.length ?? 0} project(s), spacing ${s("spacing")}`;
+    case "project_planned":
+      return `· ${base(s("project"))}`;
+    case "project_start":
+      return `▶ ${base(s("project"))}`;
+    case "project_open":
+      return `  designs: ${((e.designs as string[]) ?? []).join(", ")}`;
+    case "design_plan": {
+      const dims = (e.dims as number[]) ?? [];
+      const pts = Number(e.points ?? 0);
+      return `  ${s("design")} · ${dims.join("×")} = ${pts.toLocaleString()} pts · ${s("solution")}`;
+    }
+    case "design_export_start":
+      return `  exporting → ${base(s("file"))}`;
+    case "design_done": {
+      const mb = Number(e.size ?? 0) / 1024 ** 2;
+      return `  ✓ ${base(s("file"))} · ${mb.toFixed(1)} MB · ${s("seconds")} s`;
+    }
+    case "design_skip":
+      return `  ⤫ ${s("design")}: ${s("reason")}`;
+    case "design_error":
+    case "project_error":
+    case "fatal":
+      return `  ✕ ${s("error")}`;
+    case "finished":
+      return e.dryRun || e.dry_run ? "→ check complete (AEDT was not started)" : "→ done";
+    default:
+      return "";
+  }
+}
+
+/** Distribution of the field over the conductor volume.
+ *
+ *  Worth its space because a colour map cannot show a distribution: it maps
+ *  value to hue and says nothing about how much of the body sits at each value.
+ *  On a lattice scaffold |J| is strongly left-skewed — a narrow band holds most
+ *  of the volume while a tail runs decades below it — and that tail is the dead
+ *  material, which is exactly what a reader wants to find. */
+function Histogram({
+  stats,
+  kind,
+  onPick,
+}: {
+  stats: ag.FieldStats;
+  kind: ag.AnsysFieldKind;
+  onPick: (lo: number, hi: number) => void;
+}) {
+  const { t } = useTranslation();
+  const counts = stats.histCounts ?? [];
+  if (counts.length === 0) return null;
+  const edges = stats.histEdges ?? [];
+  const peak = Math.max(1, ...counts);
+  const W = 100;
+  const H = 34;
+  const bw = W / counts.length;
+
+  // Where the percentile markers fall along the (possibly log) axis.
+  const lo = edges[0];
+  const hi = edges[edges.length - 1];
+  const xOf = (v: number) => {
+    if (!(hi > lo)) return 0;
+    const t2 = stats.histLog && lo > 0 && v > 0
+      ? (Math.log(v) - Math.log(lo)) / (Math.log(hi) - Math.log(lo))
+      : (v - lo) / (hi - lo);
+    return Math.min(1, Math.max(0, t2)) * W;
+  };
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-baseline justify-between">
+        <span className="text-[9px] uppercase tracking-wider text-muted-foreground">
+          {t("resg.distribution")}
+        </span>
+        <span className="text-[8px] text-muted-foreground">
+          {stats.histLog ? t("resg.hist_log") : t("resg.hist_linear")}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="w-full h-[46px]">
+        {counts.map((c, i) => (
+          <rect
+            key={i}
+            x={i * bw}
+            y={H - (c / peak) * H}
+            width={bw * 0.92}
+            height={(c / peak) * H}
+            className="fill-primary/70"
+          />
+        ))}
+        {[
+          { v: stats.percentiles[3], c: "stroke-foreground/50" },
+          { v: stats.percentiles[6], c: "stroke-amber-400/80" },
+        ].map((m, i) => (
+          <line
+            key={i}
+            x1={xOf(m.v)}
+            x2={xOf(m.v)}
+            y1={0}
+            y2={H}
+            strokeWidth={0.5}
+            className={m.c}
+          />
+        ))}
+      </svg>
+      <div className="flex justify-between text-[8px] font-mono text-muted-foreground">
+        <span>{ag.fmtField(lo, kind, 2)}</span>
+        <span className="text-foreground/60">p50 · p99</span>
+        <span>{ag.fmtField(hi, kind, 2)}</span>
+      </div>
+      <Button variant="outline" size="sm" className="w-full" onClick={() => onPick(lo, hi)}>
+        {t("resg.use_hist_range")}
+      </Button>
+    </div>
+  );
+}
+
+/** How much of the conduction each tenth of the volume actually does.
+ *
+ *  The percentile ladder says how values are spread; this says where the work
+ *  happens. On a printed lattice the quiet half of the body can carry well
+ *  under a fifth of the current, and nothing else in the panel states that. */
+function VolumeShare({ shares }: { shares: number[] }) {
+  const { t } = useTranslation();
+  if (!shares || shares.length !== 10) return null;
+  const half = shares.slice(0, 5).reduce((a, b) => a + b, 0);
+  const top30 = shares.slice(7).reduce((a, b) => a + b, 0);
+  const peak = Math.max(...shares, 1e-9);
+
+  return (
+    <div className="space-y-1.5">
+      <span className="text-[9px] uppercase tracking-wider text-muted-foreground">
+        {t("resg.where_current_goes")}
+      </span>
+      <div className="flex items-end gap-[2px] h-[26px]">
+        {shares.map((s, i) => (
+          <div
+            key={i}
+            title={`${((i + 1) * 10)} %: ${(100 * s).toFixed(1)} %`}
+            className="flex-1 rounded-sm bg-primary/70"
+            style={{ height: `${Math.max(6, (s / peak) * 100)}%` }}
+          />
+        ))}
+      </div>
+      <p className="text-[9px] text-muted-foreground leading-normal">
+        {t("resg.volume_share", {
+          weak: (100 * half).toFixed(0),
+          strong: (100 * top30).toFixed(0),
+        })}
+      </p>
+    </div>
+  );
+}
+
 /** A small labelled readout tile. */
 function Stat({ label, value, sub, warn }: { label: string; value: string; sub?: string; warn?: boolean }) {
   return (
@@ -119,14 +296,19 @@ function Stat({ label, value, sub, warn }: { label: string; value: string; sub?:
 
 export function ResultsTab() {
   const { t } = useTranslation();
-  const g = useApp((s) => s.ansysGrid);
+  const gRaw = useApp((s) => s.ansysGrid);
+  // Backfill any option this build knows about but the live state does not.
+  // A hot reload keeps the store object it already built, so a freshly added
+  // key arrives as `undefined` — and one undefined option used to fail the
+  // whole request, taking every other layer's geometry down with it.
+  const g = { ...DEFAULT_ANSYS_GRID, ...gRaw };
   const setG = useApp((s) => s.setAnsysGrid);
   const fields = useApp((s) => s.ansysFields);
   const addField = useApp((s) => s.addAnsysField);
   const removeField = useApp((s) => s.removeAnsysField);
   const resetGrid = useApp((s) => s.resetAnsysGrid);
 
-  const [scan, setScan] = useState<ag.ScanEntry[]>([]);
+  const [scan, setScan] = useState<ag.ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
   const [importing, setImporting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -139,6 +321,13 @@ export function ResultsTab() {
   const [hotspots, setHotspots] = useState<ag.HotspotReport | null>(null);
   const [shellMeta, setShellMeta] = useState<ag.SurfaceMeta | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+
+  // AEDT batch export
+  const [pyPath, setPyPath] = useState<string | null>(null);
+  const [pyError, setPyError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportLog, setExportLog] = useState<string[]>([]);
+  const [exportSpacing, setExportSpacing] = useState(0.05);
 
   const active = fields.find((f) => f.id === g.activeId) ?? null;
 
@@ -166,6 +355,34 @@ export function ResultsTab() {
     return value;
   }, []);
 
+  // Probe once for a Python that can import PyAEDT — the button is only
+  // offerable if there is one, and the failure message differs by cause.
+  useEffect(() => {
+    let alive = true;
+    void ag
+      .exportAvailable()
+      .then((p) => alive && setPyPath(p))
+      .catch((e) => alive && setPyError(String(e)));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // A real export runs for minutes per project; stream its progress rather
+  // than leaving a dead dialog on screen.
+  useEffect(() => {
+    const un = listen<ag.ExportEvent>("ansys-export", (ev) => {
+      const p = ev.payload;
+      const line = p.payload
+        ? describeExportEvent(p.payload)
+        : p.raw;
+      if (line) setExportLog((l) => [...l.slice(-200), line]);
+    });
+    return () => {
+      void un.then((f) => f());
+    };
+  }, []);
+
   // ── Folder linking ───────────────────────────────────────────────────────
 
   const doScan = useCallback(
@@ -176,12 +393,39 @@ export function ResultsTab() {
         setScan(await ag.scanFolder(folder, recursive));
       } catch (e) {
         setError(String(e));
-        setScan([]);
+        setScan(null);
       } finally {
         setScanning(false);
       }
     },
     [],
+  );
+
+  const runExport = useCallback(
+    async (dryRun: boolean) => {
+      if (!g.folder) return;
+      setExporting(true);
+      setExportLog([]);
+      setError(null);
+      try {
+        const out = await ag.batchExport({
+          folder: g.folder,
+          spacing: exportSpacing,
+          quantity: "J",
+          outDir: g.folder,
+          dryRun,
+          overwrite: false,
+        });
+        if (out.exitCode !== 0 && out.log) setError(out.log.trim().slice(-500));
+        // Whatever landed on disk should show up in the list straight away.
+        if (!dryRun) await doScan(g.folder, g.scanRecursive);
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setExporting(false);
+      }
+    },
+    [g.folder, g.scanRecursive, exportSpacing, doScan],
   );
 
   const linkFolder = useCallback(async () => {
@@ -331,11 +575,22 @@ export function ResultsTab() {
       group.name = "ansysGridOverlay";
       let flow: { uniforms: { uTime: { value: number } } } | null = null;
 
+      const currentAxis = current?.axis ?? 0;
+      const failed: string[] = [];
+      /** Run one layer; a failure costs that layer, never the whole picture. */
+      const layer = async (name: string, build: () => Promise<void>) => {
+        try {
+          await build();
+        } catch (e) {
+          failed.push(`${name}: ${e}`);
+        }
+      };
       try {
         const sliceWorld =
           active.boundsMin[g.sliceAxis] +
           (active.boundsMax[g.sliceAxis] - active.boundsMin[g.sliceAxis]) * g.slicePos;
 
+        await layer("shell", async () => {
         if (g.showShell) {
           const data = await cached(
             `shell|${active.id}|${Math.round(g.shellBudgetTris)}|${Math.round(g.shellSmooth)}`,
@@ -360,19 +615,26 @@ export function ResultsTab() {
         } else {
           setShellMeta(null);
         }
+        });
 
+        await layer("arrows", async () => {
         if (g.showGlyphs && active.hasVectors) {
           const clipAxis = g.showSlice && g.glyphsFollowSlice ? g.sliceAxis : null;
           const clipPos = g.showSlice && g.glyphsFollowSlice ? sliceWorld : null;
           const clipThickness =
             g.showSlice && g.glyphsFollowSlice ? Math.max(...active.step) * 2 : null;
           const data = await cached(
-            `glyphs|${active.id}|${Math.round(g.glyphBudget)}|${g.glyphStride}|${g.glyphMinMagnitudePct}|${clipAxis}|${clipPos}|${clipThickness}`,
+            `glyphs|${active.id}|${Math.round(g.glyphBudget)}|${g.glyphStride}|${g.glyphPlacement}|${g.glyphColorBy}|${g.glyphWeightBy}|${currentAxis}|${g.glyphMinMagnitudePct}|${g.glyphMinColorPct}|${clipAxis}|${clipPos}|${clipThickness}`,
             () =>
               ag.glyphs(active.id, {
                 budget: Math.round(g.glyphBudget),
                 stride: g.glyphStride,
+                placement: g.glyphPlacement,
+                colorBy: g.glyphColorBy,
+                weightBy: g.glyphWeightBy,
+                axis: currentAxis,
                 minMagnitudeFrac: g.glyphMinMagnitudePct / 100,
+                minColorPercentile: g.glyphMinColorPct,
                 clipAxis,
                 clipPos,
                 clipThickness,
@@ -380,20 +642,25 @@ export function ResultsTab() {
           );
           if (cancelled || req !== reqRef.current) return;
           setGlyphMeta(data.meta);
+          const [cLo, cHi] = glyphColorRange(data.meta.color, g.glyphContrastPct);
           const mesh = buildGlyphs(data, {
             ...colorOpts,
             lengthScale: g.glyphLengthScale,
-            normalize: g.glyphNormalize,
+            lengthMode: g.glyphLengthMode,
             thicknessScale: g.glyphThickness,
             headSize: g.glyphHeadSize,
             colorMode: g.glyphColorMode,
             fixedColor: g.glyphColor,
+            scalarMin: cLo,
+            scalarMax: cHi,
           });
           if (mesh) group.add(mesh);
         } else {
           setGlyphMeta(null);
         }
+        });
 
+        await layer("streamlines", async () => {
         if (g.showStreamlines && active.hasVectors) {
           const rakeAxis = g.seedMode === "rake" ? g.sliceAxis : null;
           const rakePos = g.seedMode === "rake" ? sliceWorld : null;
@@ -428,7 +695,9 @@ export function ResultsTab() {
         } else {
           setStreamMeta(null);
         }
+        });
 
+        await layer("slice", async () => {
         if (g.showSlice) {
           const data = await cached(
             `slice|${active.id}|${g.sliceAxis}|${sliceWorld}|${g.sliceRefine}`,
@@ -438,15 +707,21 @@ export function ResultsTab() {
           const plane = buildSlicePlane(data, colorOpts);
           if (plane) group.add(plane);
         }
+        });
 
+        await layer("concentrations", async () => {
         if (g.showHotspots) {
           const rep = await cached(
-            `hot|${active.id}|${g.hotspotPercentile}|${Math.round(g.hotspotMinCells)}|${Math.round(g.hotspotLimit)}`,
+            `hot|${active.id}|${g.hotspotPercentile}|${g.hotspotMinVolumeMm3}|${Math.round(g.hotspotLimit)}`,
             () =>
               ag.hotspots(active.id, {
                 percentile: g.hotspotPercentile,
                 threshold: null,
-                minCells: Math.round(g.hotspotMinCells),
+                // Convert the physical threshold into this export's cells.
+                minCells: Math.max(
+                  1,
+                  Math.round(g.hotspotMinVolumeMm3 / (active.step[0] * active.step[1] * active.step[2])),
+                ),
                 limit: Math.round(g.hotspotLimit),
               }),
           );
@@ -457,10 +732,12 @@ export function ResultsTab() {
         } else {
           setHotspots(null);
         }
+        });
 
         if (cancelled || req !== reqRef.current) return;
         scene.setAnsysOverlay(group);
         scene.setAnsysFlow(flow);
+        setError(failed.length ? failed.join("\n") : null);
         // A slice is only useful if you can see it, so clip the model at the
         // same plane unless the user asked to keep the solid intact.
         scene.setAnsysClip(
@@ -484,13 +761,14 @@ export function ResultsTab() {
     g.colormap, g.colormapReverse, g.clampMin, g.clampMax, g.logScale,
     g.showShell, g.shellStyle, g.shellColorSource, g.shellColor, g.shellOpacity,
     g.shellRim, g.shellBudgetTris, g.shellSmooth,
-    g.showGlyphs, g.glyphBudget, g.glyphStride, g.glyphLengthScale, g.glyphNormalize,
+    g.showGlyphs, g.glyphBudget, g.glyphStride, g.glyphLengthScale, g.glyphLengthMode,
     g.glyphThickness, g.glyphHeadSize, g.glyphMinMagnitudePct, g.glyphColorMode, g.glyphColor,
-    g.glyphsFollowSlice,
+    g.glyphsFollowSlice, g.glyphPlacement, g.glyphColorBy, g.glyphWeightBy,
+    g.glyphMinColorPct, g.glyphContrastPct, current?.axis,
     g.showStreamlines, g.seedMode, g.seedCount, g.maxLengthMm, g.stepFrac, g.bidirectional,
     g.streamMinMagnitudePct, g.streamRadiusScale, g.streamColorMode, g.streamColor, g.streamAnimate,
     g.showSlice, g.sliceAxis, g.slicePos, g.sliceRefine, g.sliceClipsModel,
-    g.showHotspots, g.hotspotPercentile, g.hotspotMinCells, g.hotspotLimit,
+    g.showHotspots, g.hotspotPercentile, g.hotspotMinVolumeMm3, g.hotspotLimit,
   ]);
 
   // Model fade, so the field is visible through the scaffold.
@@ -567,8 +845,89 @@ export function ResultsTab() {
         )}
       </Section>
 
+      {/* ── Have AEDT make the exports ──────────────────────────────────── */}
+      {g.folder && (
+        <Section title={t("resg.export_from_aedt")}>
+          <p className="text-[10px] text-muted-foreground leading-normal">
+            {t("resg.export_from_aedt_hint")}
+          </p>
+
+          {pyError && !pyPath && (
+            <div className="flex items-start gap-2 rounded-lg border border-border/40 bg-muted/5 p-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <p className="text-[9px] text-muted-foreground leading-normal whitespace-pre-wrap break-all">
+                {pyError}
+              </p>
+            </div>
+          )}
+
+          {pyPath && (
+            <>
+              <Slider
+                label={t("resg.export_spacing")}
+                unit="mm"
+                value={exportSpacing}
+                min={0.02}
+                max={0.4}
+                step={0.005}
+                digits={3}
+                onChange={setExportSpacing}
+              />
+              <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                {t("resg.export_spacing_hint")}
+              </p>
+
+              <div className="flex gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="flex-1 gap-1.5"
+                  disabled={exporting}
+                  onClick={() => void runExport(true)}
+                >
+                  {t("resg.export_check")}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="flex-1 gap-1.5"
+                  disabled={exporting}
+                  onClick={() => void runExport(false)}
+                >
+                  {exporting ? (
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Play className="w-3 h-3" />
+                  )}
+                  {t("resg.export_run")}
+                </Button>
+              </div>
+              <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                {t("resg.export_licence_note")}
+              </p>
+            </>
+          )}
+
+          {exportLog.length > 0 && (
+            <div className="rounded-lg border border-border/40 bg-background/60 p-2 max-h-[200px] overflow-y-auto">
+              <div className="flex items-center gap-1.5 mb-1">
+                <Terminal className="w-3 h-3 text-muted-foreground" />
+                <span className="text-[9px] uppercase tracking-wider text-muted-foreground">
+                  {t("resg.export_log")}
+                </span>
+              </div>
+              {exportLog.map((l, i) => (
+                <p key={i} className="text-[9px] font-mono text-muted-foreground leading-tight break-all">
+                  {l}
+                </p>
+              ))}
+            </div>
+          )}
+        </Section>
+      )}
+
       {/* ── Files found in the folder ───────────────────────────────────── */}
-      {scan.length > 0 && (
+      {scan && scan.entries.length > 0 && (
         <Section title={undefined}>
           <button
             type="button"
@@ -579,7 +938,7 @@ export function ResultsTab() {
               <Layers className="w-4 h-4 shrink-0 text-primary" />
               <span className="text-[11px] font-medium text-foreground">{t("resg.found_exports")}</span>
               <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-primary/10 text-primary">
-                {scan.length}
+                {scan.entries.length}
               </span>
             </div>
             {expandScan ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -587,7 +946,7 @@ export function ResultsTab() {
 
           {expandScan && (
             <div className="space-y-1 max-h-[240px] overflow-y-auto">
-              {scan.map((e) => {
+              {scan.entries.map((e) => {
                 const loaded = fields.find((f) => f.path === e.path);
                 return (
                   <div
@@ -631,6 +990,51 @@ export function ResultsTab() {
             </div>
           )}
         </Section>
+      )}
+
+      {/* ── Nothing found: say so, and say what to do about it ──────────── */}
+      {scan && scan.entries.length === 0 && !scanning && (
+        <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h4 className="text-[11px] font-semibold text-amber-300">{t("resg.nothing_found")}</h4>
+              <p className="text-[10px] text-muted-foreground leading-normal">
+                {t("resg.nothing_found_detail", {
+                  dirs: scan.dirsScanned,
+                  examined: scan.examined,
+                })}
+              </p>
+              {scan.rootIsResultsFolder && (
+                <p className="text-[10px] text-amber-300/90 leading-normal">
+                  {t("resg.picked_results_folder")}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {scan.projects.length > 0 && (
+            <div className="rounded-lg bg-background/40 p-2 space-y-1">
+              <p className="text-[10px] text-foreground/90 leading-normal">
+                {t("resg.projects_but_no_exports", { n: scan.projects.length })}
+              </p>
+              <p className="text-[9px] text-muted-foreground font-mono break-all">
+                {scan.projects.slice(0, 4).join(", ")}
+                {scan.projects.length > 4 ? " …" : ""}
+              </p>
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <p className="text-[10px] font-semibold text-foreground/90">{t("resg.how_to_export")}</p>
+            <ol className="text-[10px] text-muted-foreground leading-relaxed list-decimal pl-4 space-y-0.5">
+              <li>{t("resg.how_to_export_1")}</li>
+              <li>{t("resg.how_to_export_2")}</li>
+              <li>{t("resg.how_to_export_3")}</li>
+              <li>{t("resg.how_to_export_4")}</li>
+            </ol>
+          </div>
+        </div>
       )}
 
       {/* ── Loaded fields ───────────────────────────────────────────────── */}
@@ -719,6 +1123,19 @@ export function ResultsTab() {
                 <Stat label={t("resg.minimum")} value={ag.fmtField(stats.min, kind)} />
                 <Stat label={t("resg.maximum")} value={ag.fmtField(stats.max, kind)} />
               </div>
+            )}
+
+            {stats && (
+              <>
+                <Histogram
+                  stats={stats}
+                  kind={kind}
+                  onPick={(lo, hi) =>
+                    setG({ clampMin: lo, clampMax: hi, logScale: stats.histLog })
+                  }
+                />
+                <VolumeShare shares={stats.shareByDecile} />
+              </>
             )}
 
             {current && (
@@ -934,25 +1351,63 @@ export function ResultsTab() {
               />
               {g.showGlyphs && (
                 <>
+                  <Pills
+                    label={t("resg.placement")}
+                    cols={3}
+                    items={PLACEMENTS.map((m) => ({ key: m, label: t(`resg.place_${m}`) }))}
+                    value={g.glyphPlacement}
+                    onChange={(v) => setG({ glyphPlacement: v })}
+                  />
+                  <p className="text-[9px] text-muted-foreground leading-normal">
+                    {t(`resg.place_${g.glyphPlacement}_hint`)}
+                  </p>
+
+                  {g.glyphPlacement === "poisson_weighted" && (
+                    <>
+                      <Pills
+                        label={t("resg.weight_by")}
+                        cols={2}
+                        items={DERIVED.filter((d) => d !== "alignment").map((d) => ({
+                          key: d,
+                          label: t(`resg.field_${d}`),
+                        }))}
+                        value={g.glyphWeightBy}
+                        onChange={(v) => setG({ glyphWeightBy: v })}
+                      />
+                      <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <p className="text-[9px] text-amber-300/90 leading-normal">
+                          {t("resg.weighted_warning")}
+                        </p>
+                      </div>
+                    </>
+                  )}
+
                   <Slider
                     label={t("resg.glyph_budget")}
                     unit=""
                     value={g.glyphBudget}
-                    min={200}
-                    max={300000}
-                    step={200}
+                    min={500}
+                    max={1000000}
+                    step={500}
                     digits={0}
                     onChange={(v) => setG({ glyphBudget: v, glyphStride: null })}
                   />
                   {glyphMeta && (
                     <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
-                      {t("resg.glyph_sampling", {
-                        count: glyphMeta.count.toLocaleString(),
-                        stride: glyphMeta.stride,
-                        cube: glyphMeta.stride ** 3,
-                        total: glyphMeta.totalValid.toLocaleString(),
-                        spacing: glyphMeta.sampleSpacing.toFixed(2),
-                      })}
+                      {glyphMeta.stride > 0
+                        ? t("resg.glyph_sampling", {
+                            count: glyphMeta.count.toLocaleString(),
+                            stride: glyphMeta.stride,
+                            cube: glyphMeta.stride ** 3,
+                            total: glyphMeta.totalValid.toLocaleString(),
+                            spacing: glyphMeta.sampleSpacing.toFixed(3),
+                          })
+                        : t("resg.glyph_sampling_poisson", {
+                            count: glyphMeta.count.toLocaleString(),
+                            total: glyphMeta.totalValid.toLocaleString(),
+                            spacing: glyphMeta.sampleSpacing.toFixed(3),
+                          })}
                     </p>
                   )}
                   <Slider
@@ -965,12 +1420,16 @@ export function ResultsTab() {
                     digits={2}
                     onChange={(v) => setG({ glyphLengthScale: v })}
                   />
-                  <Switch
-                    label={t("resg.glyph_normalize")}
-                    hint={t("resg.glyph_normalize_hint")}
-                    checked={g.glyphNormalize}
-                    onChange={(v) => setG({ glyphNormalize: v })}
+                  <Pills
+                    label={t("resg.length_mode")}
+                    cols={4}
+                    items={LENGTH_MODES.map((m) => ({ key: m, label: t(`resg.len_${m}`) }))}
+                    value={g.glyphLengthMode}
+                    onChange={(v) => setG({ glyphLengthMode: v })}
                   />
+                  <p className="text-[9px] text-muted-foreground leading-normal">
+                    {t(`resg.len_${g.glyphLengthMode}_hint`)}
+                  </p>
                   <Slider
                     label={t("resg.glyph_thickness")}
                     unit="×"
@@ -1004,13 +1463,65 @@ export function ResultsTab() {
                   <Pills
                     label={t("resg.glyph_colour")}
                     items={[
-                      { key: "magnitude" as const, label: t("resg.by_magnitude") },
+                      { key: "magnitude" as const, label: t("resg.by_field") },
                       { key: "direction" as const, label: t("resg.by_direction") },
                       { key: "fixed" as const, label: t("resg.fixed") },
                     ]}
                     value={g.glyphColorMode}
                     onChange={(v) => setG({ glyphColorMode: v })}
                   />
+                  {g.glyphColorMode === "magnitude" && (
+                    <>
+                      <Pills
+                        label={t("resg.colour_field")}
+                        cols={3}
+                        items={DERIVED.map((d) => ({ key: d, label: t(`resg.field_${d}`) }))}
+                        value={g.glyphColorBy}
+                        onChange={(v) => setG({ glyphColorBy: v })}
+                      />
+                      <p className="text-[9px] text-muted-foreground leading-normal">
+                        {t(`resg.field_${g.glyphColorBy}_hint`)}
+                      </p>
+                      {glyphMeta && (
+                        <p className="text-[9px] text-muted-foreground leading-normal">
+                          {t("resg.colour_field_range", {
+                            label: glyphMeta.color.label,
+                            unit: glyphMeta.color.unit || "—",
+                            p50: glyphMeta.color.p50.toPrecision(3),
+                            p99: glyphMeta.color.p99.toPrecision(3),
+                            defined: (
+                              (100 * glyphMeta.color.defined) /
+                              Math.max(1, glyphMeta.color.defined + glyphMeta.color.undefined)
+                            ).toFixed(0),
+                          })}
+                        </p>
+                      )}
+                      <Pills
+                        label={t("resg.contrast")}
+                        cols={3}
+                        items={[
+                          { key: 95, label: "p95" },
+                          { key: 99, label: "p99" },
+                          { key: 100, label: t("resg.contrast_max") },
+                        ]}
+                        value={g.glyphContrastPct}
+                        onChange={(v) => setG({ glyphContrastPct: v })}
+                      />
+                      <Slider
+                        label={t("resg.hide_below_percentile")}
+                        unit="%"
+                        value={g.glyphMinColorPct}
+                        min={0}
+                        max={99}
+                        step={1}
+                        digits={0}
+                        onChange={(v) => setG({ glyphMinColorPct: v })}
+                      />
+                      <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                        {t("resg.hide_below_percentile_hint")}
+                      </p>
+                    </>
+                  )}
                   {g.glyphColorMode === "fixed" && (
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[11px] text-muted-foreground">{t("resg.colour")}</span>
@@ -1232,17 +1743,24 @@ export function ResultsTab() {
                   onChange={(v) => setG({ hotspotPercentile: v })}
                 />
                 <Slider
-                  label={t("resg.hotspot_min_cells")}
-                  unit=""
-                  value={g.hotspotMinCells}
-                  min={1}
-                  max={200}
-                  step={1}
-                  digits={0}
-                  onChange={(v) => setG({ hotspotMinCells: v })}
+                  label={t("resg.hotspot_min_volume")}
+                  unit="mm³"
+                  value={g.hotspotMinVolumeMm3}
+                  min={0}
+                  max={0.05}
+                  step={0.0005}
+                  digits={4}
+                  onChange={(v) => setG({ hotspotMinVolumeMm3: v })}
                 />
                 <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
-                  {t("resg.hotspot_min_cells_hint")}
+                  {t("resg.hotspot_min_volume_hint", {
+                    cells: Math.max(
+                      1,
+                      Math.round(
+                        g.hotspotMinVolumeMm3 / (active.step[0] * active.step[1] * active.step[2]),
+                      ),
+                    ).toLocaleString(),
+                  })}
                 </p>
 
                 {hotspots && (

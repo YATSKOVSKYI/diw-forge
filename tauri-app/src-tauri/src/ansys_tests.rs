@@ -7,6 +7,7 @@
 //! the integrator each have to reproduce them.
 
 use crate::ansys_analysis as an;
+use crate::ansys_derive::{self as dv, Derived};
 use crate::ansys_load::load_grid;
 use crate::ansys_surface as sf;
 
@@ -151,11 +152,17 @@ fn uniform_glyph_sampling_respects_and_reports_its_stride() {
     write_cylinder(&p, 2.0, 1.0e4);
     let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
     let (meta, blob) = an::glyphs(
+        1,
         &g.field,
         &an::GlyphOptions {
             budget: 500,
             stride: None,
+            placement: an::Placement::Lattice,
+            color_by: Derived::Magnitude,
+            weight_by: Derived::Curvature,
+            axis: 0,
             min_magnitude_frac: 0.0,
+            min_color_percentile: 0.0,
             clip_axis: None,
             clip_pos: None,
             clip_thickness: None,
@@ -165,8 +172,8 @@ fn uniform_glyph_sampling_respects_and_reports_its_stride() {
     assert!(meta.count > 0);
     assert!(meta.stride > 1, "a 500-glyph budget must thin the lattice");
     assert_eq!(meta.total_valid, g.field.valid_count);
-    // 8-byte header + count*3 positions + count*3 vectors, all f32.
-    assert_eq!(blob.len(), 8 + meta.count * 24);
+    // 8-byte header + count*3 positions + count*3 vectors + count scalars.
+    assert_eq!(blob.len(), 8 + meta.count * 28);
     let _ = std::fs::remove_file(&p);
 }
 
@@ -341,6 +348,95 @@ fn real_export_loads_when_provided() {
         );
     }
 
+    // How unevenly is the current actually distributed?
+    {
+        let mut v: Vec<f32> = f.scalars.clone();
+        v.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
+        let at = |q: f64| v[((q / 100.0) * (v.len() - 1) as f64) as usize];
+        eprintln!(
+            "  |J| ladder: p0.1 {:.3e}  p1 {:.3e}  p5 {:.3e}  p25 {:.3e}  p50 {:.3e}",
+            at(0.1), at(1.0), at(5.0), at(25.0), at(50.0)
+        );
+        eprintln!(
+            "              p75 {:.3e}  p95 {:.3e}  p99 {:.3e}  p99.9 {:.3e}  max {:.3e}",
+            at(75.0), at(95.0), at(99.0), at(99.9), v[v.len() - 1]
+        );
+        eprintln!(
+            "  spread: max/min = {:.0}x,  p99/p50 = {:.2}x,  p50/p1 = {:.1}x",
+            v[v.len() - 1] / v[0].max(1e-30),
+            at(99.0) / at(50.0),
+            at(50.0) / at(1.0)
+        );
+        // Lorenz-style: what share of the volume carries what share of |J|dV?
+        let total: f64 = v.iter().map(|&x| x as f64).sum();
+        eprintln!("  share of the |J| volume-integral, by volume decile (weakest first):");
+        let mut acc = 0f64;
+        for d in 1..=10 {
+            let hi = (d * v.len()) / 10;
+            let lo = ((d - 1) * v.len()) / 10;
+            let part: f64 = v[lo..hi].iter().map(|&x| x as f64).sum();
+            acc += part;
+            eprintln!(
+                "    decile {:>2}: {:>5.2} % of the integral   (cumulative {:>6.2} %)",
+                d, 100.0 * part / total, 100.0 * acc / total
+            );
+        }
+    }
+
+    // Feature fields: how much dynamic range is there to colour by?
+    for kind in [
+        Derived::Curvature,
+        Derived::Transverse,
+        Derived::Crowding,
+        Derived::Alignment,
+    ] {
+        let d = dv::get(9001, f, kind, 0);
+        let sm = dv::summarise(&d);
+        eprintln!(
+            "  {:<20} p50 {:>10.4} p95 {:>10.4} p99 {:>10.4} max {:>10.4} {:<5} defined on {:.1} %",
+            sm.label,
+            sm.p50,
+            sm.p95,
+            sm.p99,
+            sm.max,
+            sm.unit,
+            100.0 * sm.defined as f64 / (sm.defined + sm.undefined) as f64,
+        );
+    }
+
+    // Placement cost at display density: the panel has to stay responsive.
+    for (label, placement, budget) in [
+        ("blue noise 60k", an::Placement::Poisson, 60_000usize),
+        ("blue noise 250k", an::Placement::Poisson, 250_000),
+        ("feature-led 60k", an::Placement::PoissonWeighted, 60_000),
+        ("lattice 60k", an::Placement::Lattice, 60_000),
+    ] {
+        let t0 = std::time::Instant::now();
+        let (m, _) = an::glyphs(
+            9001,
+            f,
+            &an::GlyphOptions {
+                budget,
+                stride: None,
+                placement,
+                color_by: Derived::Curvature,
+                weight_by: Derived::Curvature,
+                axis: 0,
+                min_magnitude_frac: 0.0,
+                min_color_percentile: 0.0,
+                clip_axis: None,
+                clip_pos: None,
+                clip_thickness: None,
+            },
+        );
+        eprintln!(
+            "  {label:<16} {:>7} glyphs, spacing {:.3} mm, {:>6} ms",
+            m.count,
+            m.sample_spacing,
+            t0.elapsed().as_millis()
+        );
+    }
+
     // Charge conservation along each axis: a real check on the export itself.
     for axis in 0..3 {
         let c = an::plane_currents(f, axis, 3);
@@ -368,17 +464,23 @@ fn binary_payload_layouts_match_the_frontend_decoder() {
 
     // Glyphs: u32 count | u32 stride | f32[count*3] pos | f32[count*3] vec
     let (gm, gb) = an::glyphs(
+        2,
         f,
         &an::GlyphOptions {
             budget: 300,
             stride: None,
+            placement: an::Placement::Lattice,
+            color_by: Derived::Magnitude,
+            weight_by: Derived::Curvature,
+            axis: 0,
             min_magnitude_frac: 0.0,
+            min_color_percentile: 0.0,
             clip_axis: None,
             clip_pos: None,
             clip_thickness: None,
         },
     );
-    assert_eq!(gb.len(), 8 + gm.count * 24);
+    assert_eq!(gb.len(), 8 + gm.count * 28);
     assert_eq!(u32::from_le_bytes(gb[0..4].try_into().unwrap()) as usize, gm.count);
     assert_eq!(u32::from_le_bytes(gb[4..8].try_into().unwrap()) as usize, gm.stride);
 
@@ -609,6 +711,294 @@ fn smoothing_stays_within_half_a_cell_and_preserves_volume() {
     assert!(
         (v1 - v0).abs() / v0 < 0.05,
         "Taubin deflated the body: {v0:.3} -> {v1:.3} mm^3"
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Scanning a folder that holds AEDT projects but no exports must come back
+/// with an explanation, not just an empty list. Point `ANSYS_TEST_FOLDER` at a
+/// real study directory to check it against one.
+#[test]
+fn folder_scan_explains_an_empty_result() {
+    let Ok(folder) = std::env::var("ANSYS_TEST_FOLDER") else {
+        eprintln!("ANSYS_TEST_FOLDER not set - skipping folder-scan check");
+        return;
+    };
+    let r = tauri::async_runtime::block_on(crate::ansys_cmd::ansys_scan_folder(
+        folder.clone(),
+        true,
+    ))
+    .expect("scan should succeed on a real directory");
+    eprintln!(
+        "
+{folder}
+  {} exports, {} dirs walked, {} candidates opened, {} rejected
+           projects: {:?}
+  root is an .aedtresults folder: {}",
+        r.entries.len(),
+        r.dirs_scanned,
+        r.examined,
+        r.rejected,
+        r.projects,
+        r.root_is_results_folder,
+    );
+    // Whatever it found, it must be able to account for itself.
+    assert!(r.dirs_scanned > 0, "scan reported walking no directories at all");
+}
+
+
+/// Write a synthetic grid export from an arbitrary field function.
+///
+/// `field(x, y, z) -> Option<[f64; 3]>` returns `None` outside the conductor,
+/// which the writer emits as `Nan` exactly as AEDT does.
+fn write_field<F>(
+    path: &std::path::Path,
+    extent: [f64; 3],
+    h: f64,
+    field: F,
+) -> [usize; 3]
+where
+    F: Fn(f64, f64, f64) -> Option<[f64; 3]>,
+{
+    let dims = [
+        (extent[0] / h) as usize + 1,
+        (extent[1] / h) as usize + 1,
+        (extent[2] / h) as usize + 1,
+    ];
+    let mut s = format!(
+        "Grid Output Min: [0mm 0mm 0mm] Max: [{}mm {}mm {}mm] Grid Size: [{h}mm {h}mm {h}mm]\n",
+        extent[0], extent[1], extent[2]
+    );
+    s.push_str("X, Y, Z, Vector data \"<Jx,Jy,Jz>\"\n");
+    for ix in 0..dims[0] {
+        for iy in 0..dims[1] {
+            for iz in 0..dims[2] {
+                let (x, y, z) = (ix as f64 * h, iy as f64 * h, iz as f64 * h);
+                s.push_str(&format!(
+                    "{:.16e} {:.16e} {:.16e}  ",
+                    x * 1e-3,
+                    y * 1e-3,
+                    z * 1e-3
+                ));
+                match field(x, y, z) {
+                    Some(v) => s.push_str(&format!("{:.10e} {:.10e} {:.10e}\n", v[0], v[1], v[2])),
+                    None => s.push_str("Nan Nan Nan\n"),
+                }
+            }
+        }
+    }
+    std::fs::write(path, s).unwrap();
+    dims
+}
+
+/// Field-line curvature must reproduce its closed form.
+///
+/// For a purely circular field about the z axis, the field line through radius
+/// r *is* a circle of radius r, so its curvature is exactly 1/r. That gives a
+/// analytic target that varies across the domain — a much stronger check than
+/// "straight flow gives zero", which a stencil could pass while being wrong
+/// everywhere else.
+#[test]
+fn curvature_matches_the_analytic_value_for_circular_flow() {
+    let p = tmp("curv_ring");
+    let (cx, cy) = (6.0f64, 6.0);
+    let (r_in, r_out) = (2.0f64, 5.0);
+    write_field(&p, [12.0, 12.0, 1.2], 0.1, |x, y, _z| {
+        let (dx, dy) = (x - cx, y - cy);
+        let r = (dx * dx + dy * dy).sqrt();
+        if r < r_in || r > r_out {
+            return None;
+        }
+        // Unit-speed circulation: direction is what curvature depends on.
+        Some([-dy / r * 1.0e4, dx / r * 1.0e4, 0.0])
+    });
+
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+    let f = &g.field;
+    let d = dv::get(901, f, Derived::Curvature, 0);
+
+    // Compare cell by cell against 1/r, over the interior where the stencil is
+    // fully inside the ring.
+    let mut errs: Vec<f32> = Vec::new();
+    for ix in 0..f.dims[0] {
+        for iy in 0..f.dims[1] {
+            for iz in 0..f.dims[2] {
+                let Some(sl) = f.slot(f.linear(ix, iy, iz)) else {
+                    continue;
+                };
+                let k = d.values[sl];
+                if !k.is_finite() {
+                    continue;
+                }
+                let pos = f.pos(ix, iy, iz);
+                let r = (((pos[0] as f64) - cx).powi(2) + ((pos[1] as f64) - cy).powi(2)).sqrt();
+                // Stay a couple of cells clear of both walls.
+                if r < r_in + 0.3 || r > r_out - 0.3 {
+                    continue;
+                }
+                let expect = 1.0 / r as f32;
+                errs.push(((k - expect) / expect).abs());
+            }
+        }
+    }
+    assert!(errs.len() > 1000, "only {} interior samples", errs.len());
+    errs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let median = errs[errs.len() / 2];
+    let p95 = errs[(errs.len() as f64 * 0.95) as usize];
+    assert!(
+        median < 0.02,
+        "median curvature error {:.1} % against 1/r",
+        median * 100.0
+    );
+    assert!(p95 < 0.08, "p95 curvature error {:.1} %", p95 * 100.0);
+    let _ = std::fs::remove_file(&p);
+}
+
+/// The whole point of the feature fields: they must vanish where the flow is
+/// uniform, or they cannot pick features out of a scaffold's straight interior.
+#[test]
+fn feature_fields_vanish_in_uniform_flow() {
+    let p = tmp("curv_straight");
+    write_cylinder(&p, 2.0, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+    let f = &g.field;
+
+    for kind in [Derived::Curvature, Derived::Crowding, Derived::Transverse] {
+        let d = dv::get(902, f, kind, 0);
+        // The cylinder carries a uniform axial current, so every feature field
+        // must be ~0 wherever it is defined at all.
+        assert!(
+            d.percentile(99.0) < 1e-3,
+            "{:?} p99 = {:.3e} in strictly uniform flow",
+            kind,
+            d.percentile(99.0)
+        );
+        assert!(d.values.len() == f.valid_count);
+    }
+
+    // Alignment, by contrast, must be 1: the flow is entirely along X.
+    let a = dv::get(902, f, Derived::Alignment, 0);
+    assert!(
+        (a.percentile(50.0) - 1.0).abs() < 1e-3,
+        "axial alignment median {} for flow along X",
+        a.percentile(50.0)
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Blue-noise placement must honour its own spacing and hit the budget.
+///
+/// The minimum-distance property is the whole reason for using it over a
+/// lattice: it is what removes the rows-of-arrows look without biasing density.
+#[test]
+fn blue_noise_glyphs_respect_their_spacing() {
+    let p = tmp("bluenoise");
+    write_cylinder(&p, 2.0, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+
+    let (meta, blob) = an::glyphs(
+        903,
+        &g.field,
+        &an::GlyphOptions {
+            budget: 4000,
+            stride: None,
+            placement: an::Placement::Poisson,
+            color_by: Derived::Magnitude,
+            weight_by: Derived::Curvature,
+            axis: 0,
+            min_magnitude_frac: 0.0,
+            min_color_percentile: 0.0,
+            clip_axis: None,
+            clip_pos: None,
+            clip_thickness: None,
+        },
+    );
+    assert!(meta.count > 1500, "only {} glyphs placed", meta.count);
+    assert!(meta.count <= 4000);
+    assert_eq!(meta.stride, 0, "poisson placement is not lattice-based");
+    assert_eq!(blob.len(), 8 + meta.count * 28);
+
+    // No two samples closer than the reported spacing.
+    let rd = |i: usize| f32::from_le_bytes(blob[i..i + 4].try_into().unwrap());
+    let pts: Vec<[f32; 3]> = (0..meta.count)
+        .map(|i| [rd(8 + i * 12), rd(8 + i * 12 + 4), rd(8 + i * 12 + 8)])
+        .collect();
+    let r = meta.sample_spacing;
+    let mut worst = f32::INFINITY;
+    // Checking every pair is O(n^2); a strided sample of pairs is enough to
+    // catch a broken spacing rule.
+    for i in (0..pts.len()).step_by(7) {
+        for j in (i + 1)..pts.len() {
+            let d2 = (pts[i][0] - pts[j][0]).powi(2)
+                + (pts[i][1] - pts[j][1]).powi(2)
+                + (pts[i][2] - pts[j][2]).powi(2);
+            worst = worst.min(d2.sqrt());
+        }
+    }
+    assert!(
+        worst >= r * 0.99,
+        "two glyphs {worst:.4} mm apart, below the {r:.4} mm Poisson radius"
+    );
+    let _ = std::fs::remove_file(&p);
+}
+
+/// Blue-noise glyphs must sit at continuous positions, not on export nodes.
+///
+/// Decorrelating *which* cells are picked is not enough: if every arrow still
+/// lands exactly on a lattice node, the positions stay quantised to the export
+/// grid, and on a periodic scaffold that residue is what reads as "rows".
+#[test]
+fn blue_noise_glyphs_are_not_stuck_to_lattice_nodes() {
+    let p = tmp("jitter");
+    write_cylinder(&p, 2.0, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+    let f = &g.field;
+
+    let (meta, blob) = an::glyphs(
+        904,
+        f,
+        &an::GlyphOptions {
+            budget: 3000,
+            stride: None,
+            placement: an::Placement::Poisson,
+            color_by: Derived::Magnitude,
+            weight_by: Derived::Curvature,
+            axis: 0,
+            min_magnitude_frac: 0.0,
+            min_color_percentile: 0.0,
+            clip_axis: None,
+            clip_pos: None,
+            clip_thickness: None,
+        },
+    );
+    assert!(meta.count > 500);
+
+    let rd = |i: usize| f32::from_le_bytes(blob[i..i + 4].try_into().unwrap());
+    let mut on_node = 0usize;
+    let mut max_off = 0f32;
+    for i in 0..meta.count {
+        let mut worst = 0f32;
+        for a in 0..3 {
+            let v = rd(8 + i * 12 + a * 4);
+            let frac = (v - f.origin[a]) / f.step[a];
+            // Distance to the nearest lattice plane, in cells.
+            let d = (frac - frac.round()).abs();
+            worst = worst.max(d);
+        }
+        if worst < 0.01 {
+            on_node += 1;
+        }
+        max_off = max_off.max(worst);
+    }
+    let frac_on_node = on_node as f32 / meta.count as f32;
+    assert!(
+        frac_on_node < 0.05,
+        "{:.0} % of glyphs sit exactly on lattice nodes - positions are still quantised",
+        frac_on_node * 100.0
+    );
+    assert!(
+        max_off > 0.4,
+        "largest off-node offset only {max_off:.3} cells; the jitter is not spanning the cell"
     );
     let _ = std::fs::remove_file(&p);
 }

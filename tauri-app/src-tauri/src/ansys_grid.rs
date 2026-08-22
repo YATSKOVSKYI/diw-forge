@@ -248,6 +248,37 @@ impl GridField {
         }
     }
 
+    /// Share of the scalar's volume integral carried by each tenth of the
+    /// conductor volume, weakest first.
+    ///
+    /// This is the number that answers "where does the current actually go".
+    /// A percentile ladder says how the values are spread; this says how much
+    /// of the *work* each part of the body does — on a lattice scaffold the
+    /// quiet half of the volume can carry well under a fifth of the current,
+    /// and no colour map states that outright.
+    ///
+    /// Computed from the cached order statistics: summing the quantile function
+    /// over a decile is a Riemann sum of the same integral, to a precision far
+    /// beyond what the export itself justifies.
+    pub fn decile_shares(&self) -> Vec<f32> {
+        let q = &self.quantiles;
+        if q.is_empty() {
+            return vec![0.0; 10];
+        }
+        let total: f64 = q.iter().map(|&v| v as f64).sum();
+        if total <= 0.0 {
+            return vec![0.0; 10];
+        }
+        (0..10)
+            .map(|d| {
+                let lo = d * q.len() / 10;
+                let hi = ((d + 1) * q.len() / 10).max(lo + 1).min(q.len());
+                let part: f64 = q[lo..hi].iter().map(|&v| v as f64).sum();
+                (part / total) as f32
+            })
+            .collect()
+    }
+
     /// Volume-weighted percentile of the scalar over the conductor.
     ///
     /// Every valid cell has the same volume, so an order statistic over the

@@ -40,15 +40,45 @@ function norm(v: number, o: ColorOptions): number {
 
 // ── Vector glyphs ────────────────────────────────────────────────────────────
 
+export type LengthMode = "linear" | "log" | "percentile" | "fixed";
+
 export interface GlyphViewOptions extends ColorOptions {
   /** Arrow length as a fraction of the sample spacing. 1 = arrows just touch. */
   lengthScale: number;
-  /** Draw every arrow the same length, showing direction only. */
-  normalize: boolean;
+  lengthMode: LengthMode;
   thicknessScale: number;
   headSize: number;
   colorMode: "magnitude" | "direction" | "fixed";
   fixedColor: string;
+  /** Colour-scale window for the per-glyph scalar. When the scalar is a feature
+   *  field this is its own range, not the |J| range — they share no scale. */
+  scalarMin: number;
+  scalarMax: number;
+}
+
+/** Rank of `v` within an ascending quantile table, as 0..1.
+ *
+ *  Arrow length normally scales with |J|, but inside a conductor |J| spans only
+ *  about a factor of two between p50 and p99 — so every arrow comes out the same
+ *  length and the picture says nothing. Mapping the *rank* instead spreads the
+ *  available length across the distribution that is actually present. It is a
+ *  monotone re-scaling, so the ordering is still truthful; it just is not
+ *  proportional, which is why the panel labels it. */
+function rank01(v: number, q: number[]): number {
+  const n = q.length;
+  if (n < 2) return 0.5;
+  if (v <= q[0]) return 0;
+  if (v >= q[n - 1]) return 1;
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (q[mid] <= v) lo = mid;
+    else hi = mid;
+  }
+  const span = q[hi] - q[lo];
+  const frac = span > 0 ? (v - q[lo]) / span : 0;
+  return (lo + frac) / (n - 1);
 }
 
 const _dummy = new THREE.Object3D();
@@ -70,8 +100,21 @@ export function buildGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Instanc
   const baseLen = data.meta.sampleSpacing * 0.85 * o.lengthScale;
   const baseThick = baseLen * 0.075 * o.thicknessScale;
   const ref = data.meta.magnitudeP99 || 1;
+  const quantiles = data.meta.magnitudeQuantiles ?? [];
   const cmap = getColormap(o.colormap);
   const fixed = new THREE.Color(o.fixedColor);
+
+  // The per-glyph scalar has its own units and range; normalise against those
+  // rather than the |J| window, which would map curvature onto a scale it has
+  // nothing to do with.
+  const sLo = o.scalarMin;
+  const sHi = o.scalarMax;
+  const scalarT = (v: number) => {
+    if (!(sHi > sLo)) return 0.5;
+    let t = (v - sLo) / (sHi - sLo);
+    t = Math.min(1, Math.max(0, t));
+    return o.reverse ? 1 - t : t;
+  };
 
   const geom = unitArrowGeometry(o.headSize);
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.05 });
@@ -97,7 +140,21 @@ export function buildGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Instanc
     }
 
     dir.set(jx / mag, jy / mag, jz / mag);
-    const frac = o.normalize ? 1 : Math.min(1, mag / ref);
+    let frac: number;
+    switch (o.lengthMode) {
+      case "fixed":
+        frac = 1;
+        break;
+      case "log":
+        frac = Math.min(1, Math.log1p(mag) / Math.log1p(ref));
+        break;
+      case "percentile":
+        // 0.2 floor so the weakest arrows stay visible rather than vanishing.
+        frac = 0.2 + 0.8 * rank01(mag, quantiles);
+        break;
+      default:
+        frac = Math.min(1, mag / ref);
+    }
     const len = baseLen * frac;
     // Thickness follows length so weak arrows thin out instead of becoming
     // stubby cylinders, but never vanish entirely.
@@ -115,7 +172,8 @@ export function buildGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Instanc
     } else if (o.colorMode === "direction") {
       rgb = [Math.abs(dir.x), Math.abs(dir.y), Math.abs(dir.z)];
     } else {
-      rgb = cmap(norm(mag, o));
+      const s = data.scalars[i];
+      rgb = Number.isFinite(s) ? cmap(scalarT(s)) : [0.45, 0.45, 0.48];
     }
     color.setRGB(rgb[0], rgb[1], rgb[2]);
     mesh.setColorAt(i, color);

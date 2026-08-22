@@ -59,6 +59,11 @@ export interface FieldStats {
   percentileLevels: number[];
   histCounts: number[];
   histEdges: number[];
+  /** Bin edges are log-spaced. */
+  histLog: boolean;
+  /** Share of the volume integral carried by each tenth of the volume,
+   *  weakest first. Sums to 1. */
+  shareByDecile: number[];
   cellsAcrossFeature: number;
   underResolved: boolean;
 }
@@ -118,19 +123,46 @@ export interface Probe {
   nearestValue: number | null;
 }
 
+export type Derived = "magnitude" | "curvature" | "transverse" | "alignment" | "crowding";
+export type Placement = "lattice" | "poisson" | "poisson_weighted";
+
+export interface DerivedSummary {
+  kind: Derived;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  /** Cells where the finite-difference stencil left the conductor. */
+  undefined: number;
+  defined: number;
+  /** Does a low value mean "nothing happening here"? */
+  zeroIsUniform: boolean;
+}
+
 export interface GlyphMeta {
   count: number;
+  /** 0 when the placement is not lattice-based. */
   stride: number;
   sampleSpacing: number;
   candidates: number;
   totalValid: number;
   magnitudeP99: number;
+  /** 65 ascending order statistics of |J|, for rank-based arrow lengths. */
+  magnitudeQuantiles: number[];
+  color: DerivedSummary;
+  /** True when placement density was deliberately biased. */
+  weighted: boolean;
 }
 
 export interface GlyphData {
   meta: GlyphMeta;
   positions: Float32Array;
   vectors: Float32Array;
+  /** The colour scalar at each glyph. */
+  scalars: Float32Array;
 }
 
 export type SeedMode = "uniform" | "magnitude" | "cross_layer" | "rake" | "points";
@@ -208,6 +240,20 @@ export interface SliceData {
   occupancy: Float32Array;
 }
 
+/** What a folder scan found — plus enough context to explain finding nothing. */
+export interface ScanResult {
+  entries: ScanEntry[];
+  dirsScanned: number;
+  examined: number;
+  rejected: number;
+  /** `.aedt` projects seen. Projects but no exports means the Field Calculator
+   *  export step was never run. */
+  projects: string[];
+  /** The linked folder is AEDT's solver-state directory, which never holds
+   *  field exports — an easy folder to pick by mistake. */
+  rootIsResultsFolder: boolean;
+}
+
 // ── Binary unpacking ─────────────────────────────────────────────────────────
 
 /** Normalise a Tauri IPC response to a 0-offset ArrayBuffer.
@@ -237,8 +283,8 @@ function floats(buf: ArrayBuffer, off: number, n: number): Float32Array {
 // ── Commands ─────────────────────────────────────────────────────────────────
 
 /** Find every ANSYS field export under a folder. */
-export function scanFolder(path: string, recursive = true): Promise<ScanEntry[]> {
-  return invoke<ScanEntry[]>("ansys_scan_folder", { path, recursive });
+export function scanFolder(path: string, recursive = true): Promise<ScanResult> {
+  return invoke<ScanResult>("ansys_scan_folder", { path, recursive });
 }
 
 export function isGridExport(path: string): Promise<boolean> {
@@ -287,7 +333,12 @@ export async function glyphs(
   options: {
     budget: number;
     stride?: number | null;
+    placement: Placement;
+    colorBy: Derived;
+    weightBy: Derived;
+    axis: number;
     minMagnitudeFrac: number;
+    minColorPercentile: number;
     clipAxis?: number | null;
     clipPos?: number | null;
     clipThickness?: number | null;
@@ -295,14 +346,20 @@ export async function glyphs(
 ): Promise<GlyphData> {
   const resp = await invoke<ArrayBuffer | ArrayBufferView>("ansys_glyphs", { id, options });
   const { meta, buf, offset } = unpack<GlyphMeta>(resp);
-  // u32 count | u32 stride, then positions then vectors.
+  // u32 count | u32 stride, then positions, vectors, scalars.
   const o = offset + 8;
   const n = meta.count;
   return {
     meta,
     positions: floats(buf, o, n * 3),
     vectors: floats(buf, o + n * 12, n * 3),
+    scalars: floats(buf, o + n * 24, n),
   };
+}
+
+/** Range, percentiles and coverage of a derived field. */
+export function derivedSummary(id: number, kind: Derived, axis: number): Promise<DerivedSummary> {
+  return invoke<DerivedSummary>("ansys_derived_summary", { id, kind, axis });
 }
 
 export async function streamlines(id: number, options: StreamlineOptions): Promise<StreamlineData> {
@@ -358,6 +415,48 @@ export async function surface(
   o += v * 4;
   const indices = new Uint32Array(buf.slice(o, o + meta.triangleCount * 12));
   return { meta, positions, normals, scalars, indices };
+}
+
+// ── Driving AEDT to produce the exports ──────────────────────────────────────
+
+export interface ExportRequest {
+  folder: string;
+  projects?: string[];
+  /** Grid spacing in model units (mm for these models). */
+  spacing: number;
+  quantity: string;
+  outDir?: string;
+  /** Report the plan and stop, without starting AEDT. */
+  dryRun?: boolean;
+  force?: boolean;
+  overwrite?: boolean;
+  graphical?: boolean;
+  version?: string;
+}
+
+export interface ExportOutcome {
+  exitCode: number;
+  files: string[];
+  events: Record<string, unknown>[];
+  log: string;
+  python: string;
+}
+
+/** One streamed line from the exporter, delivered on the `ansys-export` channel. */
+export interface ExportEvent {
+  payload: Record<string, unknown> | null;
+  raw: string;
+  isStderr: boolean;
+}
+
+/** Resolves to the Python interpreter that will be used, or rejects with a
+ *  message explaining exactly what is missing. */
+export function exportAvailable(): Promise<string> {
+  return invoke<string>("ansys_export_available");
+}
+
+export function batchExport(request: ExportRequest): Promise<ExportOutcome> {
+  return invoke<ExportOutcome>("ansys_batch_export", { request });
 }
 
 // ── Presentation helpers ─────────────────────────────────────────────────────
