@@ -141,6 +141,16 @@ function describeExportEvent(e: Record<string, unknown>): string {
       const pts = Number(e.points ?? 0);
       return `  ${s("design")} · ${dims.join("×")} = ${pts.toLocaleString()} pts · ${s("solution")}`;
     }
+    case "project_skip":
+      return `  ⤫ ${base(s("project"))}: ${s("reason")}`;
+    case "session_starting":
+      return `  ${s("message")}`;
+    case "warning":
+      return `  ! ${s("message")}`;
+    case "session_open":
+      return `  AEDT ${s("version")} ready (pid ${s("pid")})`;
+    case "session_closed":
+      return `  AEDT session closed`;
     case "design_export_start":
       return `  exporting → ${base(s("file"))}`;
     case "design_done": {
@@ -154,6 +164,7 @@ function describeExportEvent(e: Record<string, unknown>): string {
     case "fatal":
       return `  ✕ ${s("error")}`;
     case "finished":
+      if (e.nothing_to_do) return "→ nothing to do: every export already exists";
       return e.dryRun || e.dry_run ? "→ check complete (AEDT was not started)" : "→ done";
     default:
       return "";
@@ -328,6 +339,7 @@ export function ResultsTab() {
   const [exporting, setExporting] = useState(false);
   const [exportLog, setExportLog] = useState<string[]>([]);
   const [exportSpacing, setExportSpacing] = useState(0.05);
+  const [exportOverwrite, setExportOverwrite] = useState(false);
 
   const active = fields.find((f) => f.id === g.activeId) ?? null;
 
@@ -371,12 +383,14 @@ export function ResultsTab() {
   // A real export runs for minutes per project; stream its progress rather
   // than leaving a dead dialog on screen.
   useEffect(() => {
-    const un = listen<ag.ExportEvent>("ansys-export", (ev) => {
-      const p = ev.payload;
-      const line = p.payload
-        ? describeExportEvent(p.payload)
-        : p.raw;
-      if (line) setExportLog((l) => [...l.slice(-200), line]);
+    const un = listen<ag.ExportBatch>("ansys-export", (ev) => {
+      const lines = (ev.payload?.lines ?? [])
+        .map((p) => (p.payload ? describeExportEvent(p.payload) : p.raw))
+        .filter(Boolean);
+      if (lines.length === 0) return;
+      // One state update per batch, and a bounded tail: the log is a progress
+      // readout, not a transcript to keep.
+      setExportLog((l) => [...l, ...lines].slice(-250));
     });
     return () => {
       void un.then((f) => f());
@@ -414,7 +428,7 @@ export function ResultsTab() {
           quantity: "J",
           outDir: g.folder,
           dryRun,
-          overwrite: false,
+          overwrite: exportOverwrite,
         });
         if (out.exitCode !== 0 && out.log) setError(out.log.trim().slice(-500));
         // Whatever landed on disk should show up in the list straight away.
@@ -425,7 +439,7 @@ export function ResultsTab() {
         setExporting(false);
       }
     },
-    [g.folder, g.scanRecursive, exportSpacing, doScan],
+    [g.folder, g.scanRecursive, exportSpacing, exportOverwrite, doScan],
   );
 
   const linkFolder = useCallback(async () => {
@@ -877,6 +891,13 @@ export function ResultsTab() {
                 {t("resg.export_spacing_hint")}
               </p>
 
+              <Switch
+                label={t("resg.export_overwrite")}
+                hint={t("resg.export_overwrite_hint")}
+                checked={exportOverwrite}
+                onChange={setExportOverwrite}
+              />
+
               <div className="flex gap-1.5">
                 <Button
                   variant="outline"
@@ -1005,6 +1026,11 @@ export function ResultsTab() {
                   examined: scan.examined,
                 })}
               </p>
+              {scan.truncated && (
+                <p className="text-[10px] text-amber-300/90 leading-normal">
+                  {t("resg.scan_truncated")}
+                </p>
+              )}
               {scan.rootIsResultsFolder && (
                 <p className="text-[10px] text-amber-300/90 leading-normal">
                   {t("resg.picked_results_folder")}

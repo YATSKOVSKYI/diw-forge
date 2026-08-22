@@ -22,6 +22,7 @@ use tauri::Emitter;
 use crate::ansys_analysis as an;
 use crate::ansys_grid::{get_field, registry, GridSummary};
 use crate::ansys_load::{grid_spec_of, load_grid, peek_header};
+use crate::ansys_trace::trace;
 
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -65,6 +66,15 @@ pub struct ScanEntry {
 
 const FIELD_EXT: [&str; 5] = ["fld", "csv", "txt", "dat", "reg"];
 
+/// Bounds on a folder sweep.
+///
+/// The user picks the folder, so the walk can land on a home directory or a
+/// whole drive. Opening every candidate file to read its header is cheap once
+/// and ruinous ten thousand times over. When a cap bites the scan says so
+/// rather than quietly returning a partial list that looks complete.
+const MAX_DIRS: usize = 4000;
+const MAX_CANDIDATES: usize = 3000;
+
 /// What a scan found, including why it found nothing.
 ///
 /// Returning a bare list made an empty folder indistinguishable from a broken
@@ -83,6 +93,8 @@ pub struct ScanResult {
     pub rejected: usize,
     /// `.aedt` projects seen anywhere in the sweep.
     pub projects: Vec<String>,
+    /// A cap stopped the sweep before it finished; the listing is partial.
+    pub truncated: bool,
     /// The linked folder is an `.aedtresults` directory -- AEDT's solver state,
     /// which never contains field exports. Easy folder to pick by mistake, so
     /// it is worth naming rather than leaving the user to guess.
@@ -102,6 +114,7 @@ pub struct ScanResult {
 #[tauri::command]
 pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<ScanResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        trace("scan", &format!("begin {path} recursive={recursive}"));
         let root = std::path::PathBuf::from(&path);
         if !root.is_dir() {
             return Err(format!("{path} is not a folder"));
@@ -116,6 +129,7 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<ScanResu
             .and_then(|n| n.to_str())
             .map(|n| n.to_ascii_lowercase().ends_with(".aedtresults"))
             .unwrap_or(false);
+        let mut truncated = false;
         let mut dirs = vec![root];
         // Three levels: a study folder often holds one directory per variant,
         // each with its own project directory underneath.
@@ -124,6 +138,10 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<ScanResu
         while depth_left > 0 && !dirs.is_empty() {
             let mut next: Vec<std::path::PathBuf> = Vec::new();
             for d in dirs.drain(..) {
+                if dirs_scanned >= MAX_DIRS || examined >= MAX_CANDIDATES {
+                    truncated = true;
+                    break;
+                }
                 let Ok(rd) = std::fs::read_dir(&d) else {
                     continue;
                 };
@@ -150,6 +168,10 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<ScanResu
                     }
                     if !FIELD_EXT.contains(&ext.as_str()) || md.len() == 0 {
                         continue;
+                    }
+                    if examined >= MAX_CANDIDATES {
+                        truncated = true;
+                        break;
                     }
                     examined += 1;
                     let ps = p.to_string_lossy().to_string();
@@ -192,6 +214,13 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<ScanResu
             depth_left -= 1;
         }
 
+        trace(
+            "scan",
+            &format!(
+                "done dirs={dirs_scanned} examined={examined} found={} truncated={truncated}",
+                out.len()
+            ),
+        );
         // Newest first: after a re-solve the fresh export is what you want.
         out.sort_by(|a, b| b.mtime.cmp(&a.mtime));
         projects.sort();
@@ -202,6 +231,7 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<ScanResu
             examined,
             rejected,
             projects,
+            truncated,
             root_is_results_folder,
         })
     })

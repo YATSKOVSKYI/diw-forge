@@ -1281,5 +1281,8 @@
   "resg.hist_linear": "线性分箱",
   "resg.use_hist_range": "用此范围着色",
   "resg.where_current_goes": "电流去了哪里",
-  "resg.volume_share": "导体中安静的一半承载了 {{weak}} % 的电流；最繁忙的 30 % 承载了 {{strong}} %。柱状为体积十分位，由弱到强。"
+  "resg.volume_share": "导体中安静的一半承载了 {{weak}} % 的电流；最繁忙的 30 % 承载了 {{strong}} %。柱状为体积十分位，由弱到强。",
+  "resg.scan_truncated": "该文件夹过大，扫描被中止，此列表并不完整。请关联更小的目录——你导出到的那个，而不是整个磁盘。",
+  "resg.export_overwrite": "覆盖已有导出",
+  "resg.export_overwrite_hint": "默认关闭，避免重新运行时悄悄覆盖数小时的成果。关闭时，已有导出的项目会被立即标记为跳过，无需启动 AEDT。"
 }

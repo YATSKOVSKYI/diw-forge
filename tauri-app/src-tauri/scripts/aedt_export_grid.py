@@ -166,6 +166,23 @@ def find_projects(root: Path) -> list[Path]:
     return unique
 
 
+def existing_export(project: Path, out_dir: Path, quantity: str, spacing: float) -> Path | None:
+    """An export this run would produce and that is already on disk.
+
+    Checked *before* AEDT is started, not after. The design name is only known
+    once the project is open, so the match is by pattern rather than by exact
+    name — but that is enough, and it turns "wait ninety seconds for a session
+    that then skips everything" into an immediate answer. Waiting minutes to be
+    told nothing happened is indistinguishable from the program being broken.
+    """
+    if not out_dir.is_dir():
+        return None
+    for cand in sorted(out_dir.glob(f"{project.stem}_*_{quantity}_*.fld")):
+        if cand.stat().st_size > 0:
+            return cand
+    return None
+
+
 def conductor_bounds(app, margin: float) -> tuple[list[float], list[float], list[str]]:
     """Union bounding box of the solid bodies that are not the air region.
 
@@ -431,6 +448,27 @@ def main(argv: list[str]) -> int:
             emit("project_planned", project=str(project), out_dir=str(out_dir))
         emit("finished", dry_run=True)
         return 0
+    # Anything already exported is reported now, and drops out of the run.
+    if not args.overwrite:
+        remaining: list[Path] = []
+        for project in projects:
+            out_dir = Path(args.out) if args.out else project.parent
+            hit = existing_export(project, out_dir, args.quantity, args.spacing)
+            if hit is not None:
+                emit(
+                    "project_skip",
+                    project=str(project),
+                    existing=str(hit),
+                    size=hit.stat().st_size,
+                    reason="already exported - tick Overwrite to redo it",
+                )
+            else:
+                remaining.append(project)
+        projects = remaining
+        if not projects:
+            emit("finished", nothing_to_do=True)
+            return 0
+
     if already_running():
         emit(
             "warning",
@@ -451,6 +489,10 @@ def main(argv: list[str]) -> int:
         # is how a stale desktop from an earlier run turns into
         # "GrpcApiError: ... GetName / project closed!" — the session is there,
         # answers the handshake, and then fails on the first real call.
+        emit(
+            "session_starting",
+            message="starting AEDT - this takes about a minute before anything else happens",
+        )
         desktop = Desktop(
             version=args.version,
             non_graphical=not args.graphical,
