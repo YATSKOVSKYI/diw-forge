@@ -6,6 +6,8 @@
 mod ansys;
 mod ansys_analysis;
 mod ansys_cmd;
+mod ansys_derive;
+mod ansys_export;
 mod ansys_grid;
 mod ansys_load;
 mod ansys_surface;
@@ -96,6 +98,9 @@ pub fn run() {
             ansys_cmd::ansys_slice,
             ansys_cmd::ansys_surface,
             ansys_cmd::ansys_probe,
+            ansys_cmd::ansys_derived_summary,
+            ansys_export::ansys_export_available,
+            ansys_export::ansys_batch_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DIW Forge");

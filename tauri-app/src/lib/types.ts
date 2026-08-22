@@ -384,6 +384,23 @@ export const DEFAULT_ANSYS_RESULTS: AnsysResultsState = {
 
 export type AnsysSeedMode = "uniform" | "magnitude" | "cross_layer" | "rake" | "points";
 export type AnsysGlyphColorMode = "magnitude" | "direction" | "fixed";
+
+/** Scalars that can drive glyph colour or placement density.
+ *  The feature fields are zero wherever the flow is uniform, which is what lets
+ *  a scaffold's straight interior fall away and its junctions stand out. */
+export type AnsysDerived =
+  | "magnitude"
+  | "curvature"
+  | "transverse"
+  | "alignment"
+  | "crowding";
+
+export type AnsysPlacement = "lattice" | "poisson" | "poisson_weighted";
+
+/** How arrow length encodes magnitude. `percentile` uses the rank rather than
+ *  the value, which is the only mode that shows contrast when the distribution
+ *  is as narrow as |J| inside a conductor. */
+export type AnsysLengthMode = "linear" | "log" | "percentile" | "fixed";
 export type AnsysShellStyle = "ghost" | "solid";
 export type AnsysShellColorSource = "fixed" | "field";
 
@@ -435,6 +452,16 @@ export interface AnsysGridState {
   glyphMinMagnitudePct: number;
   glyphColorMode: AnsysGlyphColorMode;
   glyphColor: string;
+  /** Which scalar colours the arrows when `glyphColorMode` is "magnitude". */
+  glyphColorBy: AnsysDerived;
+  glyphPlacement: AnsysPlacement;
+  /** Importance field for weighted placement. */
+  glyphWeightBy: AnsysDerived;
+  /** Hide glyphs below this percentile of the colour field. */
+  glyphMinColorPct: number;
+  glyphLengthMode: AnsysLengthMode;
+  /** Upper percentile of the colour field mapped to the top of the colormap. */
+  glyphContrastPct: number;
   /** Confine glyphs to the slice slab when a slice is shown. */
   glyphsFollowSlice: boolean;
 
@@ -463,7 +490,11 @@ export interface AnsysGridState {
   // Hotspots
   showHotspots: boolean;
   hotspotPercentile: number;
-  hotspotMinCells: number;
+  /** Smallest cluster worth reporting, in mm³.
+   *  Expressed as a volume rather than a cell count so the same setting means
+   *  the same thing at any export resolution — 8 cells is a sixth of a filament
+   *  at 0.2 mm and an invisible speck at 0.05 mm. */
+  hotspotMinVolumeMm3: number;
   hotspotLimit: number;
 
   /** Quadrature refinement for plane-current integrals. */
@@ -498,7 +529,7 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   shellSmooth: 3,
 
   showGlyphs: true,
-  glyphBudget: 20000,
+  glyphBudget: 60000,
   glyphStride: null,
   glyphLengthScale: 1.0,
   glyphNormalize: false,
@@ -507,6 +538,12 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   glyphMinMagnitudePct: 0,
   glyphColorMode: "magnitude",
   glyphColor: "#38bdf8",
+  glyphColorBy: "magnitude",
+  glyphPlacement: "poisson",
+  glyphWeightBy: "curvature",
+  glyphMinColorPct: 0,
+  glyphLengthMode: "percentile",
+  glyphContrastPct: 99,
   glyphsFollowSlice: false,
 
   showStreamlines: false,
@@ -529,7 +566,7 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
 
   showHotspots: false,
   hotspotPercentile: 99,
-  hotspotMinCells: 8,
+  hotspotMinVolumeMm3: 0.005,
   hotspotLimit: 12,
 
   currentRefine: 3,

@@ -65,6 +65,30 @@ pub struct ScanEntry {
 
 const FIELD_EXT: [&str; 5] = ["fld", "csv", "txt", "dat", "reg"];
 
+/// What a scan found, including why it found nothing.
+///
+/// Returning a bare list made an empty folder indistinguishable from a broken
+/// button: the panel simply showed nothing. The counts below let the UI say
+/// which directories it walked, how many candidate files it opened, and --
+/// the case that actually bites -- that the folder holds AEDT *projects* but no
+/// exported fields, which means the export step was never run.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResult {
+    pub entries: Vec<ScanEntry>,
+    pub dirs_scanned: usize,
+    /// Files whose extension made them worth opening.
+    pub examined: usize,
+    /// Candidates whose header is not a field export after all.
+    pub rejected: usize,
+    /// `.aedt` projects seen anywhere in the sweep.
+    pub projects: Vec<String>,
+    /// The linked folder is an `.aedtresults` directory -- AEDT's solver state,
+    /// which never contains field exports. Easy folder to pick by mistake, so
+    /// it is worth naming rather than leaving the user to guess.
+    pub root_is_results_folder: bool,
+}
+
 /// Scan a folder for ANSYS field exports.
 ///
 /// This is the "link the folder where the ANSYS files live" entry point: point
@@ -76,11 +100,26 @@ const FIELD_EXT: [&str; 5] = ["fld", "csv", "txt", "dat", "reg"];
 /// `.aedtresults`), skips anything that does not parse as a field export, and
 /// never reads more than the first few KB of a candidate.
 #[tauri::command]
-pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<Vec<ScanEntry>, String> {
+pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<ScanResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let root = std::path::PathBuf::from(&path);
+        if !root.is_dir() {
+            return Err(format!("{path} is not a folder"));
+        }
         let mut out: Vec<ScanEntry> = Vec::new();
-        let mut dirs = vec![std::path::PathBuf::from(&path)];
-        let mut depth_left = if recursive { 2usize } else { 1 };
+        let mut projects: Vec<String> = Vec::new();
+        let mut dirs_scanned = 0usize;
+        let mut examined = 0usize;
+        let mut rejected = 0usize;
+        let root_is_results_folder = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase().ends_with(".aedtresults"))
+            .unwrap_or(false);
+        let mut dirs = vec![root];
+        // Three levels: a study folder often holds one directory per variant,
+        // each with its own project directory underneath.
+        let mut depth_left = if recursive { 3usize } else { 1 };
 
         while depth_left > 0 && !dirs.is_empty() {
             let mut next: Vec<std::path::PathBuf> = Vec::new();
@@ -88,6 +127,7 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<Vec<Scan
                 let Ok(rd) = std::fs::read_dir(&d) else {
                     continue;
                 };
+                dirs_scanned += 1;
                 for entry in rd.flatten() {
                     let p = entry.path();
                     let Ok(md) = entry.metadata() else { continue };
@@ -100,11 +140,21 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<Vec<Scan
                         .and_then(|e| e.to_str())
                         .unwrap_or("")
                         .to_ascii_lowercase();
+                    if ext == "aedt" {
+                        projects.push(
+                            p.file_name()
+                                .map(|f| f.to_string_lossy().to_string())
+                                .unwrap_or_default(),
+                        );
+                        continue;
+                    }
                     if !FIELD_EXT.contains(&ext.as_str()) || md.len() == 0 {
                         continue;
                     }
+                    examined += 1;
                     let ps = p.to_string_lossy().to_string();
                     let Ok((h1, h2)) = peek_header(&ps) else {
+                        rejected += 1;
                         continue;
                     };
                     let spec = crate::ansys_grid::parse_grid_spec(&h1);
@@ -114,6 +164,7 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<Vec<Scan
                     let looks_like_field = spec.is_some()
                         || (low.contains('x') && low.contains('y') && low.contains('z'));
                     if !looks_like_field {
+                        rejected += 1;
                         continue;
                     }
                     out.push(ScanEntry {
@@ -143,7 +194,16 @@ pub async fn ansys_scan_folder(path: String, recursive: bool) -> Result<Vec<Scan
 
         // Newest first: after a re-solve the fresh export is what you want.
         out.sort_by(|a, b| b.mtime.cmp(&a.mtime));
-        Ok(out)
+        projects.sort();
+        projects.dedup();
+        Ok(ScanResult {
+            entries: out,
+            dirs_scanned,
+            examined,
+            rejected,
+            projects,
+            root_is_results_folder,
+        })
     })
     .await
     .map_err(|e| format!("scan task failed: {e}"))?
@@ -224,6 +284,29 @@ pub async fn ansys_load_grid(
 #[tauri::command]
 pub fn ansys_release(id: u64) {
     registry().lock().unwrap().remove(&id);
+    // Derived fields are cached per (field, kind, axis) and are worth tens of
+    // megabytes each; they have to go with the field they belong to.
+    crate::ansys_derive::forget(id);
+}
+
+/// Summarise a derived field -- range, percentiles, and how much of the
+/// conductor it is even defined on.
+///
+/// The UI needs this before it can offer a sensible colour range: curvature and
+/// |J| differ by orders of magnitude and neither shares a scale with the other.
+#[tauri::command]
+pub async fn ansys_derived_summary(
+    id: u64,
+    kind: crate::ansys_derive::Derived,
+    axis: usize,
+) -> Result<crate::ansys_derive::DerivedSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = get_field(id)?;
+        let d = crate::ansys_derive::get(id, &f, kind, axis);
+        Ok(crate::ansys_derive::summarise(&d))
+    })
+    .await
+    .map_err(|e| format!("derived-field task failed: {e}"))?
 }
 
 /// Has the source file changed since it was imported? Drives "re-import" in the
@@ -285,7 +368,7 @@ pub async fn ansys_current_summary(id: u64, refine: usize) -> Result<an::Current
 pub async fn ansys_glyphs(id: u64, options: an::GlyphOptions) -> Result<tauri::ipc::Response, String> {
     let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
         let f = get_field(id)?;
-        Ok::<_, String>(an::glyphs(&f, &options))
+        Ok::<_, String>(an::glyphs(id, &f, &options))
     })
     .await
     .map_err(|e| format!("glyph task failed: {e}"))??;
