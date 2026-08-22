@@ -249,6 +249,8 @@ export interface ScanResult {
   /** `.aedt` projects seen. Projects but no exports means the Field Calculator
    *  export step was never run. */
   projects: string[];
+  /** A cap stopped the sweep; the listing is partial. */
+  truncated: boolean;
   /** The linked folder is AEDT's solver-state directory, which never holds
    *  field exports — an easy folder to pick by mistake. */
   rootIsResultsFolder: boolean;
@@ -442,11 +444,20 @@ export interface ExportOutcome {
   python: string;
 }
 
-/** One streamed line from the exporter, delivered on the `ansys-export` channel. */
-export interface ExportEvent {
+/** One line of the exporter's output. */
+export interface ExportLine {
   payload: Record<string, unknown> | null;
   raw: string;
   isStderr: boolean;
+}
+
+/** A tick's worth of lines, delivered on the `ansys-export` channel.
+ *
+ *  Batched on the Rust side: PyAEDT writes dozens of lines a second, and one
+ *  event per line saturates the WebView's message queue to the point where
+ *  Windows declares the window unresponsive. */
+export interface ExportBatch {
+  lines: ExportLine[];
 }
 
 /** Resolves to the Python interpreter that will be used, or rejects with a

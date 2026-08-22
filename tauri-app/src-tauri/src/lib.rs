@@ -11,6 +11,7 @@ mod ansys_export;
 mod ansys_grid;
 mod ansys_load;
 mod ansys_surface;
+mod ansys_trace;
 #[cfg(test)]
 mod ansys_tests;
 mod commands;

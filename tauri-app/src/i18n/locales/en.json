@@ -1313,5 +1313,8 @@
   "resg.hist_linear": "linear bins",
   "resg.use_hist_range": "Use this range for colour",
   "resg.where_current_goes": "Where the current goes",
-  "resg.volume_share": "The quiet half of the conductor carries {{weak}} % of the current; the busiest 30 % carries {{strong}} %. Bars are volume tenths, weakest first."
+  "resg.volume_share": "The quiet half of the conductor carries {{weak}} % of the current; the busiest 30 % carries {{strong}} %. Bars are volume tenths, weakest first.",
+  "resg.scan_truncated": "The folder was too large to sweep completely, so this list is partial. Link a narrower folder — the one you export into, not a whole drive.",
+  "resg.export_overwrite": "Replace existing exports",
+  "resg.export_overwrite_hint": "Off by default, so a re-run cannot silently overwrite an hour of work. With it off, projects that already have an export are reported and skipped immediately, without starting AEDT."
 }
