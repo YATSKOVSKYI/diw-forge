@@ -253,6 +253,8 @@ pub async fn ansys_load_grid(
     window: tauri::Window,
     path: String,
 ) -> Result<GridSummary, String> {
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    trace("load", &format!("begin {path} ({size} bytes)"));
     let p = path.clone();
     let loaded = tauri::async_runtime::spawn_blocking(move || {
         let w = window;
@@ -306,6 +308,13 @@ pub async fn ansys_load_grid(
         );
     }
 
+    trace(
+        "load",
+        &format!(
+            "done id={id} dims={:?} valid={} rows={}",
+            summary.dims, summary.valid_cells, loaded.rows
+        ),
+    );
     registry().lock().unwrap().insert(id, std::sync::Arc::new(f));
     Ok(summary)
 }
@@ -331,8 +340,10 @@ pub async fn ansys_derived_summary(
     axis: usize,
 ) -> Result<crate::ansys_derive::DerivedSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        trace("derived", &format!("begin id={id} kind={kind:?}"));
         let f = get_field(id)?;
         let d = crate::ansys_derive::get(id, &f, kind, axis);
+        trace("derived", "done");
         Ok(crate::ansys_derive::summarise(&d))
     })
     .await
@@ -361,8 +372,11 @@ pub fn ansys_is_stale(id: u64) -> Result<bool, String> {
 #[tauri::command]
 pub async fn ansys_stats(id: u64, bins: usize) -> Result<an::FieldStats, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        trace("stats", &format!("begin id={id}"));
         let f = get_field(id)?;
-        Ok(an::field_stats(&f, bins))
+        let r = an::field_stats(&f, bins);
+        trace("stats", "done");
+        Ok(r)
     })
     .await
     .map_err(|e| format!("stats task failed: {e}"))?
@@ -387,8 +401,11 @@ pub async fn ansys_plane_currents(
 #[tauri::command]
 pub async fn ansys_current_summary(id: u64, refine: usize) -> Result<an::CurrentSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        trace("current_summary", &format!("begin id={id}"));
         let f = get_field(id)?;
-        Ok(an::current_summary(&f, refine))
+        let r = an::current_summary(&f, refine);
+        trace("current_summary", &format!("done axis={}", r.axis));
+        Ok(r)
     })
     .await
     .map_err(|e| format!("current-summary task failed: {e}"))?
@@ -397,8 +414,14 @@ pub async fn ansys_current_summary(id: u64, refine: usize) -> Result<an::Current
 #[tauri::command]
 pub async fn ansys_glyphs(id: u64, options: an::GlyphOptions) -> Result<tauri::ipc::Response, String> {
     let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        trace(
+            "glyphs",
+            &format!("begin id={id} budget={} placement", options.budget),
+        );
         let f = get_field(id)?;
-        Ok::<_, String>(an::glyphs(id, &f, &options))
+        let r = an::glyphs(id, &f, &options);
+        trace("glyphs", &format!("done count={}", r.0.count));
+        Ok::<_, String>(r)
     })
     .await
     .map_err(|e| format!("glyph task failed: {e}"))??;
@@ -411,8 +434,14 @@ pub async fn ansys_streamlines(
     options: an::StreamlineOptions,
 ) -> Result<tauri::ipc::Response, String> {
     let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        trace("streamlines", &format!("begin id={id} count={}", options.count));
         let f = get_field(id)?;
-        an::streamlines(&f, &options)
+        let r = an::streamlines(&f, &options);
+        trace(
+            "streamlines",
+            &format!("done ok={}", r.as_ref().map(|x| x.0.line_count).unwrap_or(0)),
+        );
+        r
     })
     .await
     .map_err(|e| format!("streamline task failed: {e}"))??;
@@ -425,8 +454,11 @@ pub async fn ansys_hotspots(
     options: an::HotspotOptions,
 ) -> Result<an::HotspotReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        trace("hotspots", &format!("begin id={id} pct={}", options.percentile));
         let f = get_field(id)?;
-        Ok(an::hotspots(&f, &options))
+        let r = an::hotspots(&f, &options);
+        trace("hotspots", &format!("done clusters={}", r.cluster_count));
+        Ok(r)
     })
     .await
     .map_err(|e| format!("hotspot task failed: {e}"))?
@@ -440,8 +472,11 @@ pub async fn ansys_slice(
     refine: usize,
 ) -> Result<tauri::ipc::Response, String> {
     let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        trace("slice", &format!("begin id={id} axis={axis} pos={position}"));
         let f = get_field(id)?;
-        Ok::<_, String>(an::slice(&f, axis, position, refine))
+        let r = an::slice(&f, axis, position, refine);
+        trace("slice", "done");
+        Ok::<_, String>(r)
     })
     .await
     .map_err(|e| format!("slice task failed: {e}"))??;
@@ -455,11 +490,70 @@ pub async fn ansys_surface(
     options: crate::ansys_surface::SurfaceOptions,
 ) -> Result<tauri::ipc::Response, String> {
     let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        trace("surface", &format!("begin id={id} budget={}", options.budget_tris));
         let f = get_field(id)?;
-        Ok::<_, String>(crate::ansys_surface::conductor_surface(&f, &options))
+        let r = crate::ansys_surface::conductor_surface(&f, &options);
+        trace("surface", &format!("done tris={}", r.0.triangle_count));
+        Ok::<_, String>(r)
     })
     .await
     .map_err(|e| format!("surface task failed: {e}"))??;
+    packed(&meta, body)
+}
+
+/// Load a STEP body and check it against the field's own mask.
+///
+/// Returns the geometry only when the two agree; the report always comes back,
+/// so a refusal explains itself in millimetres instead of just failing.
+#[tauri::command]
+pub async fn ansys_load_step(
+    id: u64,
+    path: String,
+    options: crate::ansys_step::StepOptions,
+) -> Result<tauri::ipc::Response, String> {
+    let loaded = tauri::async_runtime::spawn_blocking(move || {
+        trace("step", &format!("begin id={id} {path}"));
+        let f = get_field(id)?;
+        let r = crate::ansys_step::load_and_check(&path, &f, &options);
+        trace(
+            "step",
+            &match &r {
+                Ok(l) => format!(
+                    "done accepted={} on_surface={:.3} tris={} faces={}/{} open={}",
+                    l.report.accepted,
+                    l.report.on_surface,
+                    l.report.triangles,
+                    l.import.faces_meshed,
+                    l.import.faces_total,
+                    l.import.open_edges
+                ),
+                Err(e) => format!("failed: {e}"),
+            },
+        );
+        r
+    })
+    .await
+    .map_err(|e| format!("step task failed: {e}"))??;
+
+    // u32 vcount | u32 tcount | f32[v*3] pos | f32[v*3] normal | u32[t*3] index
+    let v = loaded.positions.len() / 3;
+    let t = loaded.indices.len() / 3;
+    let mut body = Vec::with_capacity(8 + v * 24 + t * 12);
+    body.extend_from_slice(&(v as u32).to_le_bytes());
+    body.extend_from_slice(&(t as u32).to_le_bytes());
+    for x in &loaded.positions {
+        body.extend_from_slice(&x.to_le_bytes());
+    }
+    for x in &loaded.normals {
+        body.extend_from_slice(&x.to_le_bytes());
+    }
+    for i in &loaded.indices {
+        body.extend_from_slice(&i.to_le_bytes());
+    }
+    let meta = crate::ansys_step::StepReport {
+        alignment: loaded.report,
+        import: loaded.import,
+    };
     packed(&meta, body)
 }
 

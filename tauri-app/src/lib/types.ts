@@ -401,6 +401,12 @@ export type AnsysPlacement = "lattice" | "poisson" | "poisson_weighted";
  *  the value, which is the only mode that shows contrast when the distribution
  *  is as narrow as |J| inside a conductor. */
 export type AnsysLengthMode = "linear" | "log" | "percentile" | "fixed";
+
+/** How a single vector is drawn.
+ *  A solid arrow is ~48 triangles; a line segment is two vertices. That is a
+ *  25x difference per glyph, and it is what decides whether a hundred thousand
+ *  vectors or several million are on the table. */
+export type AnsysGlyphStyle = "arrow" | "line";
 export type AnsysShellStyle = "ghost" | "solid";
 export type AnsysShellColorSource = "fixed" | "field";
 
@@ -460,6 +466,7 @@ export interface AnsysGridState {
   /** Hide glyphs below this percentile of the colour field. */
   glyphMinColorPct: number;
   glyphLengthMode: AnsysLengthMode;
+  glyphStyle: AnsysGlyphStyle;
   /** Upper percentile of the colour field mapped to the top of the colormap. */
   glyphContrastPct: number;
   /** Confine glyphs to the slice slab when a slice is shown. */
@@ -543,6 +550,7 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   glyphWeightBy: "curvature",
   glyphMinColorPct: 0,
   glyphLengthMode: "percentile",
+  glyphStyle: "arrow",
   glyphContrastPct: 99,
   glyphsFollowSlice: false,
 

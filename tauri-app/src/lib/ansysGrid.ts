@@ -419,6 +419,80 @@ export async function surface(
   return { meta, positions, normals, scalars, indices };
 }
 
+/** What the STEP importer made of the file itself, before any question of
+ *  whether it lines up with the field. */
+export interface ImportReport {
+  solids: number;
+  facesTotal: number;
+  facesMeshed: number;
+  facesFailed: number;
+  triangles: number;
+  vertices: number;
+  /** Millimetres per file unit, read from the file's own unit context. */
+  lengthScaleMm: number;
+  /** Triangle edges used by only one triangle. Zero for a closed solid. */
+  openEdges: number;
+  /** Edges whose two triangles run the same way — a patch that is inside out. */
+  inconsistentEdges: number;
+  /** Faces the importer refused to draw, with the reason. */
+  failures: string[];
+  warnings: string[];
+  bboxMin: [number, number, number];
+  bboxMax: [number, number, number];
+}
+
+export interface AlignmentReport {
+  vertices: number;
+  triangles: number;
+  /** Fraction of CAD vertices sitting on the solved boundary. */
+  onSurface: number;
+  outside: number;
+  inside: number;
+  stepBoundsMin: [number, number, number];
+  stepBoundsMax: [number, number, number];
+  fieldBoundsMin: [number, number, number];
+  fieldBoundsMax: [number, number, number];
+  centreOffset: [number, number, number];
+  sizeRatio: number;
+  suggestedScale: number | null;
+  accepted: boolean;
+  verdict: string;
+  import: ImportReport;
+}
+
+export interface StepBody {
+  report: AlignmentReport;
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+}
+
+/** Load a CAD body and check it against the field's mask.
+ *  Geometry comes back empty when the check fails — the report always says why. */
+export async function loadStep(
+  id: number,
+  path: string,
+  options: { scale: number; offset: [number, number, number]; force: boolean },
+): Promise<StepBody> {
+  const resp = await invoke<ArrayBuffer | ArrayBufferView>("ansys_load_step", {
+    id,
+    path,
+    options,
+  });
+  const { meta, buf, offset } = unpack<AlignmentReport>(resp);
+  let o = offset;
+  const dv = new DataView(buf);
+  const v = dv.getUint32(o, true);
+  const t = dv.getUint32(o + 4, true);
+  o += 8;
+  const positions = floats(buf, o, v * 3);
+  o += v * 12;
+  const normals = floats(buf, o, v * 3);
+  o += v * 12;
+  const indices = new Uint32Array(buf.slice(o, o + t * 12));
+  return { report: meta, positions, normals, indices };
+}
+
 // ── Driving AEDT to produce the exports ──────────────────────────────────────
 
 export interface ExportRequest {

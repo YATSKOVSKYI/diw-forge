@@ -1,6 +1,7 @@
 pub mod toolpath;
 pub mod electrodes;
 pub mod pipeline;
+pub mod step_import;
 pub mod step_reader;
 pub mod tessellate;
 pub mod voxelizer;
@@ -15,6 +16,7 @@ pub use electrodes::{
     ElectrodeSpec, Envelope, Plate,
 };
 pub use toolpath::extract_toolpaths;
+pub use step_import::{import_step, mesh_volume, ImportOptions, ImportReport};
 pub use step_reader::read_step_to_brep;
 pub use tessellate::{tessellate_brep, FaceMesh};
 pub use voxelizer::{build_voxel_mesh_from_brep, build_tet_mesh_from_brep};

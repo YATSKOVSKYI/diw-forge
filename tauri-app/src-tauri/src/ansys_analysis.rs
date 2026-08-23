@@ -512,6 +512,43 @@ impl BlueNoise {
 ///
 /// Whatever the placement, the rule that produced it is reported back in the
 /// metadata: the picture must never imply a density the data does not have.
+/// Conductor volume inside the requested slab, or the whole conductor when no
+/// slab was asked for.
+///
+/// Counted from the mask rather than assumed uniform: a scaffold is mostly air,
+/// and the fraction of it that is metal varies a great deal between one height
+/// and the next.
+fn slab_volume(f: &GridField, o: &GlyphOptions, half: f32) -> f64 {
+    let full = f.conductor_volume().max(1e-9);
+    let (a, c) = match (o.clip_axis, o.clip_pos) {
+        (Some(a), Some(c)) if half > 0.0 => (a.min(2), c),
+        _ => return full,
+    };
+    let step = f.step[a].max(1e-9);
+    let lo = (((c - half - f.origin[a]) / step).floor()).max(0.0) as usize;
+    let hi = (((c + half - f.origin[a]) / step).ceil()).max(0.0) as usize;
+    let hi = hi.min(f.dims[a].saturating_sub(1));
+    if lo > hi {
+        return f.cell_volume().max(1e-9);
+    }
+    let (nx, ny, nz) = (f.dims[0], f.dims[1], f.dims[2]);
+    let mut count = 0usize;
+    let range = |k: usize| if k == a { (lo, hi) } else { (0, [nx, ny, nz][k].saturating_sub(1)) };
+    let (x0, x1) = range(0);
+    let (y0, y1) = range(1);
+    let (z0, z1) = range(2);
+    for ix in x0..=x1 {
+        for iy in y0..=y1 {
+            for iz in z0..=z1 {
+                if f.slot(f.linear(ix, iy, iz)).is_some() {
+                    count += 1;
+                }
+            }
+        }
+    }
+    (count as f64 * f.cell_volume()).max(f.cell_volume())
+}
+
 pub fn glyphs(field_id: u64, f: &GridField, o: &GlyphOptions) -> (GlyphMeta, Vec<u8>) {
     let p99 = f.percentile(99.0).max(1e-30);
     let min_mag = o.min_magnitude_frac.clamp(0.0, 1.0) * p99;
@@ -583,11 +620,26 @@ pub fn glyphs(field_id: u64, f: &GridField, o: &GlyphOptions) -> (GlyphMeta, Vec
                 None
             };
 
-            // Spacing that packs `budget` points into the conductor. The 0.75
-            // factor accounts for Poisson-disk packing being looser than the
-            // cubic lattice the naive cube root assumes.
-            let vol = f.conductor_volume().max(1e-9);
+            // Spacing that packs `budget` points into the region the caller
+            // asked about. The 0.75 factor accounts for Poisson-disk packing
+            // being looser than the cubic lattice the naive cube root assumes.
+            //
+            // When a slab is requested the spacing must come from **the slab**,
+            // not from the whole body. Sizing it on the body and then throwing
+            // away everything outside the slab delivers a few per cent of the
+            // budget: a section asked for four thousand arrows and got eight
+            // hundred, which is not a sparse picture of the field, it is a
+            // picture of the wrong volume.
+            let vol = slab_volume(f, o, half);
             let mut r_base = ((vol / budget as f64).cbrt() as f32) * 0.75;
+            // A slab thinner than that spacing is packed in two dimensions, not
+            // three, and the cube-root estimate would space the arrows far too
+            // widely across the face of it.
+            let thickness = (2.0 * half) as f64;
+            if half > 0.0 && (r_base as f64) > thickness {
+                let area = vol / thickness.max(1e-9);
+                r_base = ((area / budget as f64).sqrt() as f32) * 0.85;
+            }
             let (mut r_min, mut r_max) = (r_base * 0.45, r_base * 2.2);
 
             // Reference for the importance mapping: p95, so a handful of
@@ -1391,9 +1443,13 @@ pub fn slice(f: &GridField, axis: usize, position: f32, refine: usize) -> (Slice
                     mn = mn.min(s);
                     mx = mx.max(s);
                 }
-                _ => {
+                // Outside the conductor the field has no value, but the
+                // occupancy still does — and it is what the drawing code
+                // contours to find the wall. Zeroing it here would round every
+                // outline to the nearest whole cell.
+                other => {
                     scal.push(f32::NAN);
-                    occs.push(0.0);
+                    occs.push(other.map(|(_, _, o)| o).unwrap_or(0.0));
                 }
             }
         }
