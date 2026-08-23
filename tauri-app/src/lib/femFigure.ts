@@ -169,6 +169,11 @@ export interface SectionArrow {
   mag: number;
   /** Fraction of the vector that lies out of the plane, 0 to 1. */
   outOfPlane: number;
+  /** Where the arrow sits in world millimetres, and which way it points there.
+   *  Kept so the body panel can draw the same arrows in three dimensions
+   *  instead of a second, differently-derived set. */
+  world: [number, number, number];
+  dir: [number, number, number];
 }
 
 export interface SectionData {
@@ -233,6 +238,8 @@ export function projectArrows(g: GlyphData, m: SliceMeta): SectionArrow[] {
       dv: av,
       mag,
       outOfPlane: mag > 0 ? Math.min(1, Math.sqrt(Math.max(0, 1 - (inPlane / mag) ** 2))) : 0,
+      world: [g.positions[i * 3], g.positions[i * 3 + 1], g.positions[i * 3 + 2]],
+      dir: mag > 0 ? [vx / mag, vy / mag, vz / mag] : [0, 0, 0],
     });
   }
   return out;
@@ -437,8 +444,10 @@ function place(st: SectionStyle, d: SectionData, u: number, v: number): [number,
 }
 
 /** The conductor outline on the plane. */
-export function outlineSvg(d: SectionData, st: SectionStyle): string {
-  const path = outlinePath(d.occupancy ?? d.inside, d.nu, d.nv, 0.5, st.outlineSmooth);
+export function outlineSvg(d: SectionData, st: SectionStyle, meshPath?: string): string {
+  // The CAD outline wins whenever there is one: it is where the plane meets the
+  // body, not where it meets a 0.05 mm sampling of the body.
+  const path = meshPath || outlinePath(d.occupancy ?? d.inside, d.nu, d.nv, 0.5, st.outlineSmooth);
   if (!path) return "";
   const flip = st.flipV
     ? `translate(${f(st.ox)} ${f(st.oy + (d.nv - 1) * st.scale)}) scale(${f(st.scale)} ${f(-st.scale)})`

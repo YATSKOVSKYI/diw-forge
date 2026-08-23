@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/Button";
 import { useApp } from "@/store";
 import { cn } from "@/lib/utils";
 import { sceneRef } from "@/lib/sceneRef";
+import { ansysBodyRef } from "@/lib/ansysBodyRef";
 import * as ag from "@/lib/ansysGrid";
 import {
   ARROW_STYLE_CEILING,
@@ -512,9 +513,25 @@ export function ResultsTab() {
       try {
         const body = await ag.loadStep(active.id, path, { scale, offset: [0, 0, 0], force });
         setStepBody(body);
+        // Publish the CAD to the figure code: a section outline taken from the
+        // real geometry beats one contoured out of the export's own sampling of
+        // it, and only the Results tab knows the file was loaded.
+        ansysBodyRef.set(
+          active?.id ?? null,
+          body.report.accepted && body.indices.length
+            ? {
+                positions: body.positions,
+                indices: body.indices,
+                normals: body.normals,
+                source: "step",
+                tolerance: 0.01,
+              }
+            : null,
+        );
       } catch (e) {
         setError(String(e));
         setStepBody(null);
+        ansysBodyRef.set(null, null);
       } finally {
         setStepBusy(false);
       }

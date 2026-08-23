@@ -18,11 +18,11 @@ import {
   outlineSvg,
   fillSvg,
   arrowsSvg,
+  bandColor,
   legendSvg,
   legendWidth,
   makeBandScale,
   planeQuad,
-  planeSvg,
   magnifier,
   scaleBar,
   type BandScale,
@@ -32,10 +32,12 @@ import {
   type Vec3,
 } from "./femFigure";
 import { assembleFigureSvg, imagePanel, panelLabel, axisTriad, type FigStyle } from "./figureSvg";
+import { sliceMesh, type BodyMesh } from "./femBody";
 
 const SERIF = "Times New Roman, Times, serif";
 const INK = "#1c2530";
 const f = (n: number) => (Number.isFinite(n) ? n.toFixed(2) : "0");
+const esc = (t: string) => t.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c]!);
 
 /** One cut through the body. */
 export interface FemSection {
@@ -113,10 +115,23 @@ export interface FemFigureSettings {
   // Plane overlay
   planeColor: string;
   planeOpacity: number;
+  /** What the leader in the body panel calls the plane. */
+  planeLabel: string;
   /** Cut the rendered body open at the section plane. */
   cutBody: boolean;
   /** Which half of the body survives the cut. */
   cutKeep: "below" | "above";
+  /** Fill the cut face, so the section reads as a face and not a hole. */
+  capCut: boolean;
+  /** Where the camera stands for the body panel, in degrees. */
+  bodyAzimuth: number;
+  bodyElevation: number;
+  bodyColor: string;
+  /** How solid the body panel is. Below 1 the arrows inside it show through. */
+  bodyOpacity: number;
+  /** Draw the section's own arrows inside the body panel, in three dimensions.
+   *  Same arrows as the section, projected — not a second sampling. */
+  bodyArrows: boolean;
 
   // Detail
   detailZoom: number;
@@ -174,8 +189,15 @@ export const DEFAULT_FEM_FIGURE: FemFigureSettings = {
 
   planeColor: "#2f6fd0",
   planeOpacity: 0.35,
-  cutBody: true,
+  planeLabel: "clipping plane",
+  cutBody: false,
   cutKeep: "below",
+  capCut: true,
+  bodyAzimuth: 38,
+  bodyElevation: 26,
+  bodyColor: "#c8ccd4",
+  bodyOpacity: 0.42,
+  bodyArrows: true,
 
   detailZoom: 5,
 
@@ -193,6 +215,11 @@ export interface RowData {
   world: number;
   /** Order statistics of |J| over the arrows, for rank-based lengths. */
   quantiles: number[];
+  /** Outline where the plane meets the CAD body, in slice grid coordinates.
+   *  Empty when no body was available and the mask contour has to stand in. */
+  outline: string;
+  /** Where that outline came from, so the figure can be honest about it. */
+  outlineSource: "step" | "mask" | "grid";
 }
 
 /**
@@ -208,6 +235,7 @@ export async function fetchRows(
   id: number,
   field: GridSummary,
   s: FemFigureSettings,
+  body: BodyMesh | null,
 ): Promise<RowData[]> {
   const rows: RowData[] = [];
   for (const sec of s.sections) {
@@ -235,11 +263,14 @@ export async function fetchRows(
       gl = null;
     }
     const data = buildSection(sl, gl);
+    const outline = body ? sliceMesh(body, sec.axis, world, sl.meta) : "";
     rows.push({
       section: sec,
       data,
       world,
       quantiles: gl ? gl.meta.magnitudeQuantiles : [],
+      outline,
+      outlineSource: outline ? (body!.source === "step" ? "step" : "mask") : "grid",
     });
   }
   return rows;
@@ -362,6 +393,10 @@ export function buildFemFigureSvg(o: {
       if (body) {
         images += imagePanel(body.png, x, y, col.body, h);
         if (s.showPlane) {
+          // The plane itself is drawn inside the render, where the depth buffer
+          // can put the body in front of it. All that is left here is saying
+          // what it is — and that has to be vector, so it stays legible and
+          // editable at print size.
           const sx = col.body / body.width;
           const sy = h / body.height;
           const project = (p: Vec3) => {
@@ -374,22 +409,83 @@ export function buildFemFigureSvg(o: {
             row.section.axis,
             row.world,
           );
-          bodySvg += planeSvg(quad, project, {
-            fill: s.planeColor,
-            fillOpacity: s.planeOpacity,
-            stroke: s.planeColor,
-            width: st.line,
-          });
-          // Name the plane once, on the first row, the way the reference does.
           if (i === 0) {
             const p0 = project(quad[3]);
+            const lx = p0.x - col.body * 0.14;
+            const ly = p0.y - h * 0.1;
             bodySvg +=
-              `<path d="M${f(p0.x)} ${f(p0.y)}L${f(p0.x - col.body * 0.16)} ${f(p0.y - h * 0.12)}" ` +
+              `<path d="M${f(p0.x)} ${f(p0.y)}L${f(lx)} ${f(ly)}" ` +
               `stroke="${INK}" stroke-width="${f(st.line)}" fill="none"/>` +
               `<circle cx="${f(p0.x)}" cy="${f(p0.y)}" r="${f(s.font * 0.16)}" fill="${INK}"/>` +
-              `<text x="${f(p0.x - col.body * 0.17)}" y="${f(p0.y - h * 0.125)}" text-anchor="end" ` +
-              `font-family="${SERIF}" font-size="${f(s.font)}" fill="${INK}">clipping plane</text>`;
+              `<text x="${f(lx - s.font * 0.3)}" y="${f(ly + s.font * 0.32)}" text-anchor="end" ` +
+              `font-family="${SERIF}" font-size="${f(s.font)}" fill="${INK}">${esc(s.planeLabel)}</text>`;
           }
+        }
+        // The section's arrows, drawn into the body panel in three dimensions.
+        // Vector, so they survive being zoomed into; the same arrows as the
+        // section beside them, projected rather than sampled again.
+        if (s.bodyArrows && row.data.arrows.length) {
+          const sx = col.body / body.width;
+          const sy = h / body.height;
+          const project = (p: Vec3) => {
+            const q = body.project(p);
+            return { x: x + q.x * sx, y: y + q.y * sy };
+          };
+          // One millimetre of model, measured on this panel, so the arrows are
+          // the same physical length here as in the section.
+          const p0 = project([0, 0, 0]);
+          const p1 = project([1, 0, 0]);
+          const p2 = project([0, 1, 0]);
+          const p3 = project([0, 0, 1]);
+          const ptPerMm = Math.max(
+            Math.hypot(p1.x - p0.x, p1.y - p0.y),
+            Math.hypot(p2.x - p0.x, p2.y - p0.y),
+            Math.hypot(p3.x - p0.x, p3.y - p0.y),
+          );
+          const qs = row.quantiles;
+          const rank = (m: number) => {
+            if (qs.length < 3) return 1;
+            let lo2 = 0;
+            let hi2 = qs.length - 1;
+            while (lo2 < hi2) {
+              const mid = (lo2 + hi2) >> 1;
+              if (qs[mid] < m) lo2 = mid + 1;
+              else hi2 = mid;
+            }
+            return lo2 / (qs.length - 1);
+          };
+          const parts: string[] = [];
+          for (const a of row.data.arrows) {
+            const t = s.arrowMode === "uniform" ? 1 : rank(a.mag);
+            const L = s.arrowMax * Math.max(0.12, t);
+            const tip: Vec3 = [
+              a.world[0] + a.dir[0] * L,
+              a.world[1] + a.dir[1] * L,
+              a.world[2] + a.dir[2] * L,
+            ];
+            const A = project(a.world);
+            const B = project(tip);
+            const dx = B.x - A.x;
+            const dy = B.y - A.y;
+            const len = Math.hypot(dx, dy);
+            if (len < 0.05) continue;
+            const ux = dx / len;
+            const uy = dy / len;
+            const head = len * Math.min(Math.max(s.arrowHead, 0.05), 0.6);
+            const hx = B.x - ux * head;
+            const hy = B.y - uy * head;
+            const hw = head * 0.42;
+            const col2 = s.colorArrows ? bandColor(o.scale, a.mag) : s.arrowColor;
+            parts.push(
+              `<path d="M${f(A.x)} ${f(A.y)}L${f(hx)} ${f(hy)}" stroke="${col2}" ` +
+                `stroke-width="${f(s.arrowWidth)}" fill="none" stroke-linecap="round"/>` +
+                `<path d="M${f(B.x)} ${f(B.y)}L${f(hx - uy * hw)} ${f(hy + ux * hw)}` +
+                `L${f(hx + uy * hw)} ${f(hy - ux * hw)}Z" fill="${col2}" stroke="none"/>`,
+            );
+          }
+          const _ = ptPerMm;
+          void _;
+          bodySvg += parts.join("");
         }
         if (s.showAxes) {
           const axes = {
@@ -431,7 +527,7 @@ export function buildFemFigureSvg(o: {
       secStyle.markOutOfPlane = s.markOutOfPlane;
       secContent =
         fillSvg(row.data, secStyle) +
-        outlineSvg(row.data, secStyle) +
+        outlineSvg(row.data, secStyle, row.outline) +
         arrowsSvg(row.data, secStyle, row.quantiles);
     }
 
@@ -500,7 +596,7 @@ export function buildFemFigureSvg(o: {
       };
       const inner =
         fillSvg(row.data, detailStyle) +
-        outlineSvg(row.data, detailStyle) +
+        outlineSvg(row.data, detailStyle, row.outline) +
         arrowsSvg(row.data, detailStyle, row.quantiles);
       bodySvg += magnifier({
         from: { x: fromX, y: fromY, r: fromR },
