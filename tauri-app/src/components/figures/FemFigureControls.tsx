@@ -188,6 +188,14 @@ export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: 
             disabled={!s.showBody}
           />
           {s.showBody && s.cutBody && (
+            <Switch
+              label={t("femfig.cap_cut")}
+              hint={t("femfig.cap_cut_hint")}
+              checked={s.capCut}
+              onChange={(v) => onChange({ capCut: v })}
+            />
+          )}
+          {s.showBody && s.cutBody && (
             <Segmented
               label={t("femfig.cut_keep")}
               value={s.cutKeep}
@@ -205,6 +213,54 @@ export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: 
           <Switch label={t("femfig.show_scale_bar")} checked={s.showScaleBar} onChange={(v) => onChange({ showScaleBar: v })} />
           <Switch label={t("femfig.panel_labels")} checked={s.panelLabels} onChange={(v) => onChange({ panelLabels: v })} />
         </div>
+        {s.showBody && (
+          <>
+            <Slider
+              label={t("femfig.body_azimuth")}
+              unit="°"
+              value={s.bodyAzimuth}
+              min={-180}
+              max={180}
+              step={1}
+              digits={0}
+              onChange={(v) => onChange({ bodyAzimuth: v })}
+            />
+            <Slider
+              label={t("femfig.body_elevation")}
+              unit="°"
+              value={s.bodyElevation}
+              min={-85}
+              max={85}
+              step={1}
+              digits={0}
+              onChange={(v) => onChange({ bodyElevation: v })}
+            />
+            <Slider
+              label={t("femfig.body_opacity")}
+              value={s.bodyOpacity * 100}
+              min={5}
+              max={100}
+              step={5}
+              digits={0}
+              onChange={(v) => onChange({ bodyOpacity: v / 100 })}
+            />
+            <Switch
+              label={t("femfig.body_arrows")}
+              hint={t("femfig.body_arrows_hint")}
+              checked={s.bodyArrows}
+              onChange={(v) => onChange({ bodyArrows: v })}
+            />
+            <div className="flex items-center gap-2">
+              <label className="text-[11px] text-muted-foreground flex-1">{t("femfig.body_colour")}</label>
+              <input
+                type="color"
+                value={s.bodyColor}
+                onChange={(e) => onChange({ bodyColor: e.target.value })}
+                className="h-7 w-12 rounded border border-border/50 bg-transparent"
+              />
+            </div>
+          </>
+        )}
         {s.showDetail && (
           <Slider
             label={t("femfig.detail_zoom")}
@@ -471,6 +527,14 @@ export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: 
         />
         {s.showPlane && (
           <>
+            <div className="space-y-1">
+              <label className="text-[10px] text-muted-foreground">{t("femfig.plane_label")}</label>
+              <input
+                value={s.planeLabel}
+                onChange={(e) => onChange({ planeLabel: e.target.value })}
+                className="w-full h-7 px-2 rounded-md bg-card/60 border border-border/50 text-[11px] outline-none focus:border-primary"
+              />
+            </div>
             <div className="flex items-center gap-2">
               <label className="text-[11px] text-muted-foreground flex-1">{t("femfig.plane_colour")}</label>
               <input

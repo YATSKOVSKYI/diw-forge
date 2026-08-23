@@ -11,6 +11,7 @@
 use diw_forge_lib::ansys_analysis::{self, GlyphOptions, Placement};
 use diw_forge_lib::ansys_derive::Derived;
 use diw_forge_lib::ansys_load::load_grid;
+use diw_forge_lib::ansys_surface::{conductor_surface, SurfaceOptions};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -77,7 +78,32 @@ loaded in {:.1}s: {} rows, conductor bounds {lo:?}..{hi:?}",
     let vec: Vec<f32> = (0..gc * 3).map(|i| flo(8 + gc * 12, i)).collect();
     eprintln!("slice {}x{} covered {}, glyphs {}", sm.nu, sm.nv, sm.covered, gc);
 
+    // The body the figure draws: the same surface the app would fetch. Dumping
+    // it here is what makes the outline and the 3-D panel checkable outside the
+    // application.
+    let (surf_meta, surf_bytes) = conductor_surface(
+        &f,
+        &SurfaceOptions {
+            stride: None,
+            budget_tris: 400_000,
+            smooth_iterations: 3,
+        },
+    );
+    let vc = surf_meta.vertex_count;
+    let tc = surf_meta.triangle_count;
+    let rf = |base: usize, i: usize| {
+        f32::from_le_bytes(surf_bytes[base + i * 4..base + 4 + i * 4].try_into().unwrap())
+    };
+    let spos: Vec<f32> = (0..vc * 3).map(|i| rf(8, i)).collect();
+    let snor: Vec<f32> = (0..vc * 3).map(|i| rf(8 + vc * 12, i)).collect();
+    let ibase = 8 + vc * 12 + vc * 12 + vc * 4;
+    let sidx: Vec<u32> = (0..tc * 3)
+        .map(|i| u32::from_le_bytes(surf_bytes[ibase + i * 4..ibase + 4 + i * 4].try_into().unwrap()))
+        .collect();
+    eprintln!("surface {vc} vertices, {tc} triangles");
+
     let json = serde_json::json!({
+        "body": { "positions": spos, "normals": snor, "indices": sidx },
         "field": {
             "boundsMin": [lo[0], lo[1], lo[2]],
             "boundsMax": [hi[0], hi[1], hi[2]],

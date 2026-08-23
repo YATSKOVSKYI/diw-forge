@@ -23,6 +23,9 @@ import {
   DEFAULT_FEM_FIGURE, buildFemFigureSvg, fetchRows, scaleFromRows,
   type FemFigureSettings, type RowData,
 } from "@/lib/femFigureBuild";
+import { renderBody, type BodyMesh } from "@/lib/femBody";
+import { ansysBodyRef } from "@/lib/ansysBodyRef";
+import { surface as fetchSurface } from "@/lib/ansysGrid";
 
 type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly" | "fem";
 
@@ -306,6 +309,7 @@ export function FiguresTab() {
   // the scaffold parameters, so it keeps its own settings and its own build.
   const [femSettings, setFemSettings] = useState<FemFigureSettings>({ ...DEFAULT_FEM_FIGURE });
   const [femRows, setFemRows] = useState<RowData[] | null>(null);
+  const [femBody, setFemBody] = useState<BodyMesh | null>(null);
   const [femBusy, setFemBusy] = useState(false);
   const [femError, setFemError] = useState<string | null>(null);
   const patchFem = (patch: Partial<FemFigureSettings>) =>
@@ -426,7 +430,35 @@ export function FiguresTab() {
     let cancelled = false;
     setFemBusy(true);
     setFemError(null);
-    fetchRows(id, field, femSettings)
+    // The body the figure is drawn from: the imported CAD when Results has one,
+    // otherwise the surface the export's own mask defines. Both give an outline
+    // that follows the wall; only the second one is limited by the export grid.
+    const body = async (): Promise<BodyMesh | null> => {
+      const step = ansysBodyRef.get(id);
+      if (step) return step;
+      try {
+        const s = await fetchSurface(id, {
+          stride: null,
+          budgetTris: 400_000,
+          smoothIterations: 3,
+        });
+        return {
+          positions: s.positions,
+          indices: s.indices,
+          normals: s.normals,
+          source: "mask",
+          tolerance: 0.05,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    body()
+      .then((b) => {
+        if (!cancelled) setFemBody(b);
+        return fetchRows(id, field, femSettings, b);
+      })
       .then((rows) => {
         if (!cancelled) setFemRows(rows);
       })
@@ -1009,29 +1041,31 @@ export function FiguresTab() {
       setFigure(null);
       return;
     }
-    const scene = sceneRef.get();
     const r = RES[resIdx];
-    // The 3-D panel is a render of whatever the viewport is showing, which is
-    // the point: the figure documents the view the user set up, not a
-    // reconstruction of it. Each row gets its own render, cut open at its own
-    // plane, so the panel shows where the section came from rather than
-    // asserting it with an overlay.
-    const side = Math.round(r.w * 0.4);
+    // The 3-D panel is rendered here, from the same mesh the outline is cut
+    // from — not captured from the viewport. A capture shows whatever the user
+    // last switched on, which may be a different model or nothing at all, and
+    // it cannot be reproduced from the files the figure claims to describe.
+    const side = Math.round(r.w * 0.42);
     const bodies = femRows.map((row) => {
-      if (!femSettings.showBody || !scene) return null;
-      const opts = femSettings.cutBody
-        ? {
-            cutPlane: {
-              axis: row.section.axis,
-              position: row.world,
-              keep: femSettings.cutKeep,
-            },
-          }
-        : undefined;
-      const v = getCachedFigureView("iso", side, side, opts);
-      return v
-        ? { png: v.png, project: v.project, axes: v.axes, width: v.width, height: v.height }
-        : null;
+      if (!femSettings.showBody || !femBody) return null;
+      return renderBody(femBody, [field.boundsMin, field.boundsMax], {
+        width: side,
+        height: side,
+        azimuth: femSettings.bodyAzimuth,
+        elevation: femSettings.bodyElevation,
+        cut: femSettings.cutBody
+          ? { axis: row.section.axis, position: row.world, keep: femSettings.cutKeep }
+          : null,
+        bodyColor: femSettings.bodyColor,
+        bodyOpacity: femSettings.bodyOpacity,
+        cutColor: femSettings.planeColor,
+        background: null,
+        capCut: femSettings.capCut,
+        showPlane: femSettings.showPlane,
+        planeColor: femSettings.planeColor,
+        planeOpacity: femSettings.planeOpacity,
+      });
     });
 
     const scale = scaleFromRows(femRows, femSettings);
@@ -1150,6 +1184,17 @@ export function FiguresTab() {
           )}
           {femBusy && (
             <p className="px-3 pb-2 text-[11px] text-muted-foreground">{t("femfig.sampling_busy")}</p>
+          )}
+          {/* Where the outline came from. The imported CAD is exact; the mask
+              surface is limited by the export grid and smoothed, so it is worth
+              saying which one the figure is showing. */}
+          {femRows?.[0] && (
+            <p className="px-3 pb-2 text-[11px] text-muted-foreground">
+              {t("femfig.outline_from")}:{" "}
+              <span className={femRows[0].outlineSource === "step" ? "text-emerald-400" : "text-amber-400"}>
+                {t(`femfig.from_${femRows[0].outlineSource}`)}
+              </span>
+            </p>
           )}
           <FemFigureControls
             value={femSettings}
