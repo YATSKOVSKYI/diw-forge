@@ -539,9 +539,10 @@ pub fn fem_export_results(result_id: u64, format: String, path: String) -> Resul
 pub fn fem_import_step_file(path: String) -> Result<Vec<brep::FaceMesh>, String> {
     let contents = std::fs::read_to_string(&path)
         .map_err(|e| format!("failed to read STEP file: {}", e))?;
-    let brep = brep::read_step_to_brep(&contents)
+    // Trimmed-surface import: the faces come back as the file describes them
+    // rather than as the nearest primitive the old reader recognised.
+    let (meshes, _report) = brep::import_step(&contents, &brep::ImportOptions::default())
         .map_err(|e| format!("failed to parse STEP: {}", e))?;
-    let meshes = brep::tessellate_brep(&brep);
     Ok(meshes)
 }
 

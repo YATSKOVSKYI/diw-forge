@@ -107,3 +107,14 @@ Project directory: C:\Users\Dmytr\Documents\Ansoft
 [info] GRPC server running on port: 53488.
 
 Stopping Batch Run: 5:56:32 PM  Aug 22, 2026
+ 
+Ansys Electronics Desktop Version 2025.2.0, Build: 2025-05-16 12:03:40
+Location: C:\Program Files\ANSYS Inc\v252\AnsysEM\ansysedt.exe
+Non Graphical Mode: No Project??
+Starting Batch Run: 10:04:25 PM  Aug 22, 2026
+Running as user : DMYTRO_LAB\Dmytr
+Temp directory: C:\Users\Dmytr\AppData\Local\Temp
+Project directory: C:\Users\Dmytr\Documents\Ansoft
+[info] GRPC server running on port: 51029.
+
+Stopping Batch Run: 10:07:25 PM  Aug 22, 2026

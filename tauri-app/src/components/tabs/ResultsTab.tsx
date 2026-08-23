@@ -24,11 +24,13 @@ import { cn } from "@/lib/utils";
 import { sceneRef } from "@/lib/sceneRef";
 import * as ag from "@/lib/ansysGrid";
 import {
+  ARROW_STYLE_CEILING,
   buildGlyphs,
   buildStreamlines,
   buildSlicePlane,
   buildHotspotMarkers,
   buildConductorShell,
+  buildStepBody,
 } from "@/lib/ansysGridViz";
 import * as THREE from "three";
 import {
@@ -329,8 +331,15 @@ export function ResultsTab() {
   const [current, setCurrent] = useState<ag.CurrentSummary | null>(null);
   const [glyphMeta, setGlyphMeta] = useState<ag.GlyphMeta | null>(null);
   const [streamMeta, setStreamMeta] = useState<ag.StreamlineMeta | null>(null);
+  const [streamBuild, setStreamBuild] = useState<{ linesDrawn: number; linesRequested: number; vertices: number; reduced: boolean } | null>(null);
   const [hotspots, setHotspots] = useState<ag.HotspotReport | null>(null);
   const [shellMeta, setShellMeta] = useState<ag.SurfaceMeta | null>(null);
+  // The CAD body, kept outside the overlay effect: it is loaded once per file
+  // rather than rebuilt whenever a display option moves.
+  const [stepBody, setStepBody] = useState<ag.StepBody | null>(null);
+  const [stepPath, setStepPath] = useState<string | null>(null);
+  const [stepScale, setStepScale] = useState(1);
+  const [stepBusy, setStepBusy] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   // AEDT batch export
@@ -484,6 +493,35 @@ export function ResultsTab() {
     [addField, removeField],
   );
 
+  const loadStepBody = useCallback(
+    async (scale: number, force: boolean) => {
+      if (!active) return;
+      let path = stepPath;
+      if (!path) {
+        const picked = await open({
+          title: t("resg.step_pick"),
+          multiple: false,
+          filters: [{ name: "STEP", extensions: ["step", "stp"] }],
+        });
+        if (typeof picked !== "string") return;
+        path = picked;
+        setStepPath(picked);
+      }
+      setStepBusy(true);
+      setError(null);
+      try {
+        const body = await ag.loadStep(active.id, path, { scale, offset: [0, 0, 0], force });
+        setStepBody(body);
+      } catch (e) {
+        setError(String(e));
+        setStepBody(null);
+      } finally {
+        setStepBusy(false);
+      }
+    },
+    [active, stepPath, t],
+  );
+
   const importSingleFile = useCallback(async () => {
     try {
       const picked = await open({
@@ -605,7 +643,18 @@ export function ResultsTab() {
           (active.boundsMax[g.sliceAxis] - active.boundsMin[g.sliceAxis]) * g.slicePos;
 
         await layer("shell", async () => {
-        if (g.showShell) {
+        if (g.showShell && stepBody?.report.accepted && stepBody.indices.length > 0) {
+          // The CAD stands in for the mask shell; the field layers are
+          // untouched and still stop at the solved boundary.
+          const body = buildStepBody(stepBody, {
+            style: g.shellStyle,
+            fixedColor: g.shellColor,
+            opacity: g.shellOpacity,
+            rimStrength: g.shellRim,
+          });
+          if (body) group.add(body);
+          setShellMeta(null);
+        } else if (g.showShell) {
           const data = await cached(
             `shell|${active.id}|${Math.round(g.shellBudgetTris)}|${Math.round(g.shellSmooth)}`,
             () =>
@@ -665,6 +714,7 @@ export function ResultsTab() {
             headSize: g.glyphHeadSize,
             colorMode: g.glyphColorMode,
             fixedColor: g.glyphColor,
+            style: g.glyphStyle,
             scalarMin: cLo,
             scalarMax: cHi,
           });
@@ -705,9 +755,13 @@ export function ResultsTab() {
           if (built) {
             group.add(built.object);
             flow = built.flow;
+            setStreamBuild(built.report);
+          } else {
+            setStreamBuild(null);
           }
         } else {
           setStreamMeta(null);
+          setStreamBuild(null);
         }
         });
 
@@ -773,11 +827,12 @@ export function ResultsTab() {
   }, [
     active?.id,
     g.colormap, g.colormapReverse, g.clampMin, g.clampMax, g.logScale,
+    stepBody,
     g.showShell, g.shellStyle, g.shellColorSource, g.shellColor, g.shellOpacity,
     g.shellRim, g.shellBudgetTris, g.shellSmooth,
     g.showGlyphs, g.glyphBudget, g.glyphStride, g.glyphLengthScale, g.glyphLengthMode,
     g.glyphThickness, g.glyphHeadSize, g.glyphMinMagnitudePct, g.glyphColorMode, g.glyphColor,
-    g.glyphsFollowSlice, g.glyphPlacement, g.glyphColorBy, g.glyphWeightBy,
+    g.glyphsFollowSlice, g.glyphPlacement, g.glyphColorBy, g.glyphWeightBy, g.glyphStyle,
     g.glyphMinColorPct, g.glyphContrastPct, current?.axis,
     g.showStreamlines, g.seedMode, g.seedCount, g.maxLengthMm, g.stepFrac, g.bidirectional,
     g.streamMinMagnitudePct, g.streamRadiusScale, g.streamColorMode, g.streamColor, g.streamAnimate,
@@ -1353,6 +1408,146 @@ export function ResultsTab() {
                   digits={0}
                   onChange={(v) => setG({ shellSmooth: v })}
                 />
+                <div className="pt-1 border-t border-border/30 space-y-1.5">
+                  <span className="text-[9px] uppercase tracking-wider text-muted-foreground">
+                    {t("resg.step_section")}
+                  </span>
+                  <p className="text-[9px] text-muted-foreground leading-normal">
+                    {t("resg.step_hint")}
+                  </p>
+                  <div className="flex gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1"
+                      disabled={stepBusy}
+                      onClick={() => void loadStepBody(stepScale, false)}
+                    >
+                      {stepBusy ? <RefreshCw className="w-3 h-3 animate-spin" /> : null}
+                      {stepPath ? t("resg.step_reload") : t("resg.step_load")}
+                    </Button>
+                    {stepBody && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setStepBody(null);
+                          setStepPath(null);
+                        }}
+                      >
+                        {t("resg.step_clear")}
+                      </Button>
+                    )}
+                  </div>
+                  {stepPath && (
+                    <p className="text-[8px] text-muted-foreground font-mono break-all">
+                      {stepPath.split(/[\\/]/).pop()}
+                    </p>
+                  )}
+                  {stepBody && (
+                    <div
+                      className={cn(
+                        "rounded-lg border p-2 space-y-1",
+                        stepBody.report.accepted
+                          ? "border-emerald-500/25 bg-emerald-500/5"
+                          : "border-amber-500/25 bg-amber-500/5",
+                      )}
+                    >
+                      <div className="flex items-start gap-1.5">
+                        {stepBody.report.accepted ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        )}
+                        <p className="text-[9px] text-muted-foreground leading-normal">
+                          {stepBody.report.verdict}
+                        </p>
+                      </div>
+                      <p className="text-[8px] text-muted-foreground/80 leading-tight">
+                        {t("resg.step_numbers", {
+                          on: (stepBody.report.onSurface * 100).toFixed(0),
+                          out: (stepBody.report.outside * 100).toFixed(0),
+                          deep: (stepBody.report.inside * 100).toFixed(0),
+                          tris: stepBody.report.triangles.toLocaleString(),
+                        })}
+                      </p>
+                      {/* How the file was read, separately from whether it lines
+                          up: a body that only partly imported is worth knowing
+                          about before it is trusted as the solved shape. */}
+                      {stepBody.report.import && (
+                        <div className="border-t border-border/40 pt-1 space-y-0.5">
+                          <p className="text-[8px] text-muted-foreground/80 leading-tight">
+                            {t("resg.step_import", {
+                              meshed: stepBody.report.import.facesMeshed.toLocaleString(),
+                              total: stepBody.report.import.facesTotal.toLocaleString(),
+                              solids: stepBody.report.import.solids,
+                              tris: stepBody.report.import.triangles.toLocaleString(),
+                              unit: stepBody.report.import.lengthScaleMm,
+                            })}
+                          </p>
+                          <p
+                            className={cn(
+                              "text-[8px] leading-tight",
+                              stepBody.report.import.openEdges === 0
+                                ? "text-emerald-400/80"
+                                : "text-amber-400/90",
+                            )}
+                          >
+                            {stepBody.report.import.openEdges === 0
+                              ? t("resg.step_closed")
+                              : t("resg.step_gaps", {
+                                  open: stepBody.report.import.openEdges.toLocaleString(),
+                                })}
+                          </p>
+                          {stepBody.report.import.facesFailed > 0 && (
+                            <div className="text-[8px] text-amber-400/90 leading-tight">
+                              <p>
+                                {t("resg.step_refused", {
+                                  n: stepBody.report.import.facesFailed.toLocaleString(),
+                                })}
+                              </p>
+                              <ul className="list-disc pl-3">
+                                {stepBody.report.import.failures.slice(0, 4).map((f) => (
+                                  <li key={f}>{f}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {stepBody.report.import.warnings.map((w) => (
+                            <p key={w} className="text-[8px] text-muted-foreground/70 leading-tight">
+                              {w}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                      {!stepBody.report.accepted && stepBody.report.suggestedScale != null && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="w-full"
+                          onClick={() => {
+                            const sc = stepBody.report.suggestedScale!;
+                            setStepScale(sc);
+                            void loadStepBody(sc, false);
+                          }}
+                        >
+                          {t("resg.step_try_scale", { scale: stepBody.report.suggestedScale })}
+                        </Button>
+                      )}
+                      {!stepBody.report.accepted && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="w-full text-amber-400"
+                          onClick={() => void loadStepBody(stepScale, true)}
+                        >
+                          {t("resg.step_force")}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {shellMeta && (
                   <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
                     {t("resg.shell_report", {
@@ -1409,12 +1604,37 @@ export function ResultsTab() {
                     </>
                   )}
 
+                  <Pills
+                    label={t("resg.glyph_style")}
+                    cols={2}
+                    items={[
+                      { key: "arrow" as const, label: t("resg.style_arrow") },
+                      { key: "line" as const, label: t("resg.style_line") },
+                    ]}
+                    value={g.glyphStyle}
+                    onChange={(v) => setG({ glyphStyle: v })}
+                  />
+                  <p className="text-[9px] text-muted-foreground leading-normal">
+                    {t(`resg.style_${g.glyphStyle}_hint`)}
+                  </p>
+                  {g.glyphStyle === "arrow" && g.glyphBudget > ARROW_STYLE_CEILING && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <p className="text-[9px] text-amber-300/90 leading-normal">
+                        {t("resg.arrow_ceiling", {
+                          n: ARROW_STYLE_CEILING.toLocaleString(),
+                          tris: Math.round((g.glyphBudget * 48) / 1e6),
+                        })}
+                      </p>
+                    </div>
+                  )}
+
                   <Slider
                     label={t("resg.glyph_budget")}
                     unit=""
                     value={g.glyphBudget}
                     min={500}
-                    max={1000000}
+                    max={5000000}
                     step={500}
                     digits={0}
                     onChange={(v) => setG({ glyphBudget: v, glyphStride: null })}
@@ -1614,6 +1834,17 @@ export function ResultsTab() {
                         points: streamMeta.pointCount.toLocaleString(),
                         step: streamMeta.stepMm.toFixed(3),
                       })}
+                      {streamBuild?.reduced && (
+                        <>
+                          {" "}
+                          <span className="text-amber-400">
+                            {t("resg.stream_reduced", {
+                              drawn: streamBuild.linesDrawn.toLocaleString(),
+                              asked: streamBuild.linesRequested.toLocaleString(),
+                            })}
+                          </span>
+                        </>
+                      )}
                       {streamMeta.truncated > 0 && (
                         <>
                           {" "}

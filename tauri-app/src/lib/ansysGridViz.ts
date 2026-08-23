@@ -42,6 +42,22 @@ function norm(v: number, o: ColorOptions): number {
 
 export type LengthMode = "linear" | "log" | "percentile" | "fixed";
 
+/** Where solid arrows start costing real frame time.
+ *
+ *  Measured, not assumed — an earlier guess here was wrong by more than an
+ *  order of magnitude. Instanced arrows benchmarked on an RTX 5080 through
+ *  ANGLE/D3D11 (`public/glyphbench.html`, re-runnable on any machine):
+ *
+ *      100k …  1M arrows   ~100 fps   (vsync-capped; the GPU is not the limit)
+ *              2M arrows     85 fps
+ *              4M arrows     49 fps   at 128M triangles per frame
+ *
+ *  So the ceiling is set where the frame rate first visibly moves, with the
+ *  understanding that the real panel adds a PBR material and a transparent
+ *  shell on top and will run somewhat below the bare benchmark. Line glyphs
+ *  remain worth having above this, and on weaker hardware well below it. */
+export const ARROW_STYLE_CEILING = 1_500_000;
+
 export interface GlyphViewOptions extends ColorOptions {
   /** Arrow length as a fraction of the sample spacing. 1 = arrows just touch. */
   lengthScale: number;
@@ -50,6 +66,8 @@ export interface GlyphViewOptions extends ColorOptions {
   headSize: number;
   colorMode: "magnitude" | "direction" | "fixed";
   fixedColor: string;
+  /** Solid arrow, or a two-vertex line segment. */
+  style: "arrow" | "line";
   /** Colour-scale window for the per-glyph scalar. When the scalar is a feature
    *  field this is its own range, not the |J| range — they share no scale. */
   scalarMin: number;
@@ -93,7 +111,119 @@ const _zAxis = new THREE.Vector3(0, 0, 1);
  * magnitude against the p99 reference, not the max, so one hot cell cannot
  * shrink every other arrow to nothing.
  */
-export function buildGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.InstancedMesh | null {
+/**
+ * Draw the sampled vectors, as solid arrows or as line segments.
+ *
+ * The two modes carry exactly the same data — same positions, same directions,
+ * same colours, same length rule. Only the primitive differs, so switching is a
+ * rendering-cost decision and never changes what the picture claims.
+ */
+export function buildGlyphs(
+  data: GlyphData,
+  o: GlyphViewOptions,
+): THREE.InstancedMesh | THREE.LineSegments | null {
+  return o.style === "line" ? buildLineGlyphs(data, o) : buildArrowGlyphs(data, o);
+}
+
+/**
+ * One line segment per vector: tail at the sample point, head along the field.
+ *
+ * A line cannot be tapered, so direction is carried by shading instead — the
+ * tail vertex is darkened and the head left at full colour, which reads as a
+ * gradient pointing the way the current flows. Two vertices per glyph is what
+ * puts millions of vectors within reach.
+ */
+function buildLineGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.LineSegments | null {
+  const n = data.meta.count;
+  if (n === 0) return null;
+
+  const baseLen = data.meta.sampleSpacing * 0.9 * o.lengthScale;
+  const ref = data.meta.magnitudeP99 || 1;
+  const quantiles = data.meta.magnitudeQuantiles ?? [];
+  const cmap = getColormap(o.colormap);
+  const fixed = new THREE.Color(o.fixedColor);
+  const sLo = o.scalarMin;
+  const sHi = o.scalarMax;
+  const scalarT = (v: number) => {
+    if (!(sHi > sLo)) return 0.5;
+    const t = Math.min(1, Math.max(0, (v - sLo) / (sHi - sLo)));
+    return o.reverse ? 1 - t : t;
+  };
+
+  const pos = new Float32Array(n * 6);
+  const col = new Float32Array(n * 6);
+  let w = 0;
+
+  for (let i = 0; i < n; i++) {
+    const jx = data.vectors[i * 3];
+    const jy = data.vectors[i * 3 + 1];
+    const jz = data.vectors[i * 3 + 2];
+    const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
+    if (mag <= 0) continue;
+
+    let frac: number;
+    switch (o.lengthMode) {
+      case "fixed":
+        frac = 1;
+        break;
+      case "log":
+        frac = Math.min(1, Math.log1p(mag) / Math.log1p(ref));
+        break;
+      case "percentile":
+        frac = 0.2 + 0.8 * rank01(mag, quantiles);
+        break;
+      default:
+        frac = Math.min(1, mag / ref);
+    }
+    const len = baseLen * frac;
+
+    const px = data.positions[i * 3];
+    const py = data.positions[i * 3 + 1];
+    const pz = data.positions[i * 3 + 2];
+    const ux = jx / mag;
+    const uy = jy / mag;
+    const uz = jz / mag;
+
+    let rgb: Rgb;
+    if (o.colorMode === "fixed") {
+      rgb = [fixed.r, fixed.g, fixed.b];
+    } else if (o.colorMode === "direction") {
+      rgb = [Math.abs(ux), Math.abs(uy), Math.abs(uz)];
+    } else {
+      const sv = data.scalars[i];
+      rgb = Number.isFinite(sv) ? cmap(scalarT(sv)) : [0.45, 0.45, 0.48];
+    }
+
+    // Tail
+    pos[w] = px;
+    pos[w + 1] = py;
+    pos[w + 2] = pz;
+    col[w] = rgb[0] * 0.35;
+    col[w + 1] = rgb[1] * 0.35;
+    col[w + 2] = rgb[2] * 0.35;
+    // Head
+    pos[w + 3] = px + ux * len;
+    pos[w + 4] = py + uy * len;
+    pos[w + 5] = pz + uz * len;
+    col[w + 3] = rgb[0];
+    col[w + 4] = rgb[1];
+    col[w + 5] = rgb[2];
+    w += 6;
+  }
+
+  if (w === 0) return null;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos.subarray(0, w), 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(col.subarray(0, w), 3));
+  const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: false });
+  const lines = new THREE.LineSegments(geo, mat);
+  lines.name = "ansysGridGlyphLines";
+  lines.frustumCulled = false;
+  return lines;
+}
+
+function buildArrowGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.InstancedMesh | null {
   const n = data.meta.count;
   if (n === 0) return null;
 
@@ -207,25 +337,120 @@ export interface StreamlineObject {
  * followed; the Catmull-Rom pass only adds tube cross-sections between existing
  * points.
  */
+/** Ceiling on the geometry one streamline layer may allocate.
+ *
+ *  Every tube costs `(tubular+1) * (radial+1)` vertices, so the cost is
+ *  quadratic in the two sliders that look independent — seed count and line
+ *  length. At the seed slider's maximum the old code asked for 14 million
+ *  vertices and accumulated them in plain `number[]`, which is eight bytes and
+ *  a boxing allowance per component: several gigabytes, on top of one throwaway
+ *  `TubeGeometry` per line. That does not throw — it kills the WebView renderer,
+ *  and a dead renderer takes the window with it silently: no Rust panic, no
+ *  Windows event, just a program that "vanishes".
+ *
+ *  Three million vertices is roughly 50 MB of packed float data and renders
+ *  comfortably. */
+const STREAMLINE_VERTEX_BUDGET = 3_000_000;
+
+export interface StreamlineBuildReport {
+  linesDrawn: number;
+  linesRequested: number;
+  vertices: number;
+  radialSegments: number;
+  /** True when the budget forced a coarser tube or dropped lines. */
+  reduced: boolean;
+}
+
+/**
+ * Loft each traced polyline into a lit tube, all merged into one mesh.
+ *
+ * The vertices come straight from the Rust integrator, so no resampling or
+ * smoothing happens here that could push a line off the path it actually
+ * followed; the Catmull-Rom pass only adds tube cross-sections between existing
+ * points.
+ *
+ * Geometry is bounded (see `STREAMLINE_VERTEX_BUDGET`) by first coarsening the
+ * cross-section, then, if that is not enough, by drawing fewer lines — and the
+ * report says which happened, because a picture showing half the lines you
+ * asked for must not look like a picture showing all of them.
+ */
 export function buildStreamlines(
   data: StreamlineData,
   o: StreamlineViewOptions,
-): StreamlineObject | null {
+): (StreamlineObject & { report: StreamlineBuildReport }) | null {
   if (data.meta.lineCount === 0) return null;
+
+  // Plan the tessellation before allocating anything.
+  const counts = data.counts;
+  const tubularOf = (n: number, scale: number) =>
+    Math.min(400, Math.max(3, Math.floor(n * scale)));
+
+  let radial = 6;
+  let scale = 0.8;
+  let usable = data.meta.lineCount;
+
+  const vertsFor = (rad: number, sc: number, lines: number) => {
+    let v = 0;
+    for (let i = 0; i < lines; i++) {
+      const c = counts[i];
+      if (c < 2) continue;
+      v += (tubularOf(c, sc) + 1) * (rad + 1);
+    }
+    return v;
+  };
+
+  let verts = vertsFor(radial, scale, usable);
+  let reduced = false;
+
+  // A thin tube reads fine with fewer sides, so spend that before dropping data.
+  for (const [r, sc] of [
+    [6, 0.8],
+    [5, 0.6],
+    [4, 0.45],
+    [3, 0.3],
+  ] as const) {
+    radial = r;
+    scale = sc;
+    verts = vertsFor(radial, scale, usable);
+    if (verts <= STREAMLINE_VERTEX_BUDGET) break;
+    reduced = true;
+  }
+
+  // Still over: keep whole lines until the budget runs out.
+  if (verts > STREAMLINE_VERTEX_BUDGET) {
+    let acc = 0;
+    let keep = 0;
+    for (let i = 0; i < data.meta.lineCount; i++) {
+      const c = counts[i];
+      if (c < 2) continue;
+      const cost = (tubularOf(c, scale) + 1) * (radial + 1);
+      if (acc + cost > STREAMLINE_VERTEX_BUDGET) break;
+      acc += cost;
+      keep = i + 1;
+    }
+    usable = keep;
+    verts = acc;
+    reduced = true;
+  }
+
+  if (verts === 0) return null;
 
   const cmap = getColormap(o.colormap);
   const fixed = new THREE.Color(o.fixedColor);
-  const radialSegments = 6;
 
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const params: number[] = [];
+  // Packed buffers, sized exactly. `number[]` here costs eight bytes and a
+  // boxing allowance per component, which is what made the old path fatal.
+  const positions = new Float32Array(verts * 3);
+  const colors = new Float32Array(verts * 3);
+  const params = new Float32Array(verts);
   const indices: number[] = [];
-  let vbase = 0;
+  let vhead = 0;
   let cursor = 0;
+  let linesDrawn = 0;
 
   for (let li = 0; li < data.meta.lineCount; li++) {
-    const count = data.counts[li];
+    const count = counts[li];
+    if (li >= usable) break;
     if (count < 2) {
       cursor += count;
       continue;
@@ -238,56 +463,62 @@ export function buildStreamlines(
     }
 
     const curve = new THREE.CatmullRomCurve3(pts, false, "centripetal");
-    const tubular = Math.min(400, Math.max(4, Math.floor(count * 0.8)));
-    const tube = new THREE.TubeGeometry(curve, tubular, o.radius, radialSegments, false);
+    const tubular = tubularOf(count, scale);
+    const tube = new THREE.TubeGeometry(curve, tubular, o.radius, radial, false);
     const tp = tube.getAttribute("position");
+    const base = vhead;
 
-    let ok = true;
-    for (let i = 0; i < tp.count; i++) {
-      const x = tp.getX(i);
-      if (!Number.isFinite(x)) {
-        ok = false;
-        break;
-      }
-      positions.push(x, tp.getY(i), tp.getZ(i));
-      const ring = Math.floor(i / (radialSegments + 1));
-      const t = tubular > 0 ? ring / tubular : 0;
-      params.push(t);
+    let ok = tp.count > 0 && vhead + tp.count <= verts;
+    if (ok) {
+      for (let i = 0; i < tp.count; i++) {
+        const x = tp.getX(i);
+        if (!Number.isFinite(x)) {
+          ok = false;
+          break;
+        }
+        const w = (base + i) * 3;
+        positions[w] = x;
+        positions[w + 1] = tp.getY(i);
+        positions[w + 2] = tp.getZ(i);
 
-      let rgb: Rgb;
-      if (o.colorMode === "fixed") {
-        rgb = [fixed.r, fixed.g, fixed.b];
-      } else {
-        // Magnitude at the nearest traced vertex — the value the integrator
-        // actually saw there, not a re-interpolation.
-        const k = Math.min(count - 1, Math.round(t * (count - 1)));
-        rgb = cmap(norm(data.magnitudes[cursor + k], o));
+        const ring = Math.floor(i / (radial + 1));
+        const t = tubular > 0 ? ring / tubular : 0;
+        params[base + i] = t;
+
+        let rgb: Rgb;
+        if (o.colorMode === "fixed") {
+          rgb = [fixed.r, fixed.g, fixed.b];
+        } else {
+          // Magnitude at the nearest traced vertex — the value the integrator
+          // actually saw there, not a re-interpolation.
+          const k = Math.min(count - 1, Math.round(t * (count - 1)));
+          rgb = cmap(norm(data.magnitudes[cursor + k], o));
+        }
+        colors[w] = rgb[0];
+        colors[w + 1] = rgb[1];
+        colors[w + 2] = rgb[2];
       }
-      colors.push(rgb[0], rgb[1], rgb[2]);
     }
 
-    if (ok && positions.length / 3 - vbase === tp.count) {
+    if (ok) {
       const idx = tube.getIndex();
       if (idx) {
-        for (let i = 0; i < idx.count; i++) indices.push(vbase + idx.getX(i));
+        for (let i = 0; i < idx.count; i++) indices.push(base + idx.getX(i));
       }
-      vbase += tp.count;
-    } else {
-      // Discard a malformed tube rather than corrupting the merged buffer.
-      positions.length = vbase * 3;
-      colors.length = vbase * 3;
-      params.length = vbase;
+      vhead += tp.count;
+      linesDrawn++;
     }
     tube.dispose();
     cursor += count;
   }
 
-  if (positions.length === 0 || indices.length === 0) return null;
+  if (vhead === 0 || indices.length === 0) return null;
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  geo.setAttribute("aParam", new THREE.Float32BufferAttribute(params, 1));
+  // `vhead` can land below the plan when a tube comes back degenerate.
+  geo.setAttribute("position", new THREE.BufferAttribute(positions.subarray(0, vhead * 3), 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors.subarray(0, vhead * 3), 3));
+  geo.setAttribute("aParam", new THREE.BufferAttribute(params.subarray(0, vhead), 1));
   geo.setIndex(indices);
   geo.computeVertexNormals();
 
@@ -310,7 +541,17 @@ export function buildStreamlines(
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = "ansysGridStreamlines";
   mesh.frustumCulled = false;
-  return { object: mesh, flow: { uniforms } };
+  return {
+    object: mesh,
+    flow: { uniforms },
+    report: {
+      linesDrawn,
+      linesRequested: data.meta.lineCount,
+      vertices: vhead,
+      radialSegments: radial,
+      reduced,
+    },
+  };
 }
 
 // ── Slice plane ──────────────────────────────────────────────────────────────
@@ -483,6 +724,78 @@ ${shader.fragmentShader.replace(
   mesh.frustumCulled = false;
   // Draw after the opaque field layers so they show through rather than being
   // hidden behind the shell's own fragments.
+  mesh.renderOrder = 10;
+  return mesh;
+}
+
+/**
+ * The CAD body, drawn with the same shading as the mask shell.
+ *
+ * Deliberately shares `ShellViewOptions` and the ghost/solid treatment: the two
+ * are alternative renderings of the same object, and giving the CAD its own
+ * look would make a change of geometry read as a change of result. Colouring by
+ * field is not offered here — the CAD carries no field values of its own, and
+ * sampling them onto it would quietly reintroduce the interpolation this whole
+ * pipeline exists to avoid.
+ */
+export function buildStepBody(
+  data: { positions: Float32Array; normals: Float32Array; indices: Uint32Array },
+  o: Pick<ShellViewOptions, "style" | "fixedColor" | "opacity" | "rimStrength">,
+): THREE.Mesh | null {
+  if (data.indices.length === 0) return null;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
+  if (data.normals.length === data.positions.length) {
+    geo.setAttribute("normal", new THREE.BufferAttribute(data.normals, 3));
+  }
+  geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+  if (data.normals.length !== data.positions.length) geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+
+  const ghost = o.style === "ghost";
+  const opacity = Math.min(1, Math.max(0, o.opacity));
+  const mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(o.fixedColor),
+    roughness: ghost ? 0.35 : 0.55,
+    metalness: 0.0,
+    transparent: opacity < 0.999 || ghost,
+    opacity,
+    side: THREE.DoubleSide,
+    depthWrite: !(opacity < 0.999 || ghost),
+  });
+
+  if (ghost) {
+    const rim = { value: Math.max(0, o.rimStrength) };
+    const base = { value: opacity };
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRim = rim;
+      shader.uniforms.uBase = base;
+      shader.vertexShader = `varying vec3 vWorldNormal;
+varying vec3 vViewDir;
+${shader.vertexShader.replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+  vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+  vViewDir = normalize(cameraPosition - (modelMatrix * vec4(transformed, 1.0)).xyz);`,
+      )}`;
+      shader.fragmentShader = `uniform float uRim;
+uniform float uBase;
+varying vec3 vWorldNormal;
+varying vec3 vViewDir;
+${shader.fragmentShader.replace(
+        "#include <dithering_fragment>",
+        `#include <dithering_fragment>
+  float facing = abs(dot(normalize(vWorldNormal), normalize(vViewDir)));
+  float fres = pow(1.0 - facing, 2.5);
+  gl_FragColor.a = clamp(uBase + uRim * fres, 0.0, 1.0);`,
+      )}`;
+    };
+  }
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = "ansysStepBody";
+  mesh.frustumCulled = false;
   mesh.renderOrder = 10;
   return mesh;
 }

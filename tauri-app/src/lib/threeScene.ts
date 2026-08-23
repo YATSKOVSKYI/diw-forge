@@ -1853,6 +1853,17 @@ export class ThreeScene {
       hatchStripeColor?: string;
       hatchSpacing?: number;
       hatchThickness?: number;
+      /**
+       * Cut the body open at a plane for this render.
+       *
+       * A figure that says "the section was taken here" and shows an intact
+       * body is asking the reader to take the position on trust. Cutting the
+       * model at the same plane the section came from makes the two panels one
+       * statement instead of two.
+       *
+       * `keep` names the side that survives, in world coordinates.
+       */
+      cutPlane?: { axis: 0 | 1 | 2; position: number; keep: "below" | "above" };
     },
   ): {
     png: string;
@@ -1884,6 +1895,8 @@ export class ThreeScene {
     const tempObjects: THREE.Object3D[] = [];
     const tempMaterials: THREE.Material[] = [];
     const tempGeometries: THREE.BufferGeometry[] = [];
+    let figureAnsysClip: THREE.Plane[] | null = null;
+    let cutApplied = false;
 
     this.tempHatchColor = options?.hatchColor;
     this.tempHatchStripeColor = options?.hatchStripeColor;
@@ -1891,6 +1904,37 @@ export class ThreeScene {
     this.tempHatchThickness = options?.hatchThickness;
 
     try {
+      if (options?.cutPlane) {
+        const { axis, position, keep } = options.cutPlane;
+        // The plane is expressed in world millimetres; the model group carries
+        // its own placement transform, so the plane has to travel with it.
+        const nrm = new THREE.Vector3();
+        nrm.setComponent(axis, keep === "below" ? -1 : 1);
+        const plane = new THREE.Plane(nrm, keep === "below" ? position : -position);
+        this.modelGroup.updateMatrixWorld(true);
+        plane.applyMatrix4(this.modelGroup.matrixWorld);
+
+        const withCut = [...(this.material.clippingPlanes ?? []), plane];
+        this.material.clippingPlanes = withCut;
+        this.material.needsUpdate = true;
+        this.edgeMaterial.clippingPlanes = withCut;
+        this.edgeMaterial.needsUpdate = true;
+        if (this.mesh?.customDepthMaterial) {
+          this.mesh.customDepthMaterial.clippingPlanes = withCut;
+          this.mesh.customDepthMaterial.needsUpdate = true;
+        }
+        if (this.mesh?.customDistanceMaterial) {
+          this.mesh.customDistanceMaterial.clippingPlanes = withCut;
+          this.mesh.customDistanceMaterial.needsUpdate = true;
+        }
+        // The field overlay has to be cut too, or the arrows go on hanging in
+        // the air where the body they belong to has been removed.
+        figureAnsysClip = this.ansysClipPlanes;
+        this.ansysClipPlanes = [...(figureAnsysClip ?? []), plane];
+        this.applyAnsysOverlayClip();
+        cutApplied = true;
+      }
+
       if (options?.layerCut !== undefined && s && this.baseBounds) {
         const zMin = this.baseBounds.min.z;
         const filament_diameter = s.filament_diameter;
@@ -2287,6 +2331,11 @@ export class ThreeScene {
       // Restore original scaffold parameters
       if (s) {
         this.setScaffold(s);
+      }
+
+      if (cutApplied) {
+        this.ansysClipPlanes = figureAnsysClip;
+        this.applyAnsysOverlayClip();
       }
 
       // Restore original clipping planes

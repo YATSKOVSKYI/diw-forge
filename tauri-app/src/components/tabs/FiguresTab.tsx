@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import {
   Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
-  Layers, Scissors,
+  Layers, Scissors, Waves,
 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
@@ -18,8 +18,13 @@ import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
 import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
+import { FemFigureControls } from "@/components/figures/FemFigureControls";
+import {
+  DEFAULT_FEM_FIGURE, buildFemFigureSvg, fetchRows, scaleFromRows,
+  type FemFigureSettings, type RowData,
+} from "@/lib/femFigureBuild";
 
-type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly";
+type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly" | "fem";
 
 const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
   { key: "top",            Icon: Grid2x2 },
@@ -28,6 +33,7 @@ const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
   { key: "combined",       Icon: Columns2 },
   { key: "layer_by_layer", Icon: Layers },
   { key: "assembly",       Icon: Scissors },
+  { key: "fem",            Icon: Waves },
 ];
 
 const RES = [
@@ -214,7 +220,10 @@ export function FiguresTab() {
   const structures = useApp((s) => s.structures);
   const activeId = useApp((s) => s.activeId);
   const setFigure = useApp((s) => s.setFigure);
+  const figure = useApp((s) => s.figure);
   const selectedDimIds = useApp((s) => s.selectedDimIds);
+  const ansysGrid = useApp((s) => s.ansysGrid);
+  const ansysFields = useApp((s) => s.ansysFields);
   const setSelectedDimIds = useApp((s) => s.setSelectedDimIds);
   const customDimensions = useApp((s) => s.customDimensions);
   const setCustomDimensions = useApp((s) => s.setCustomDimensions);
@@ -293,6 +302,15 @@ export function FiguresTab() {
 
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
+  // FEM section figure. Its data comes from the solved field rather than from
+  // the scaffold parameters, so it keeps its own settings and its own build.
+  const [femSettings, setFemSettings] = useState<FemFigureSettings>({ ...DEFAULT_FEM_FIGURE });
+  const [femRows, setFemRows] = useState<RowData[] | null>(null);
+  const [femBusy, setFemBusy] = useState(false);
+  const [femError, setFemError] = useState<string | null>(null);
+  const patchFem = (patch: Partial<FemFigureSettings>) =>
+    setFemSettings((prev) => ({ ...prev, ...patch }));
+
   const viewCacheRef = useRef<Record<string, any>>({});
   const blobUrlsRef = useRef<string[]>([]);
   const blobToDataUrlMapRef = useRef<Record<string, string>>({});
@@ -339,19 +357,23 @@ export function FiguresTab() {
     return null;
   };
 
-  const activeViewKey =
+  // Which of the three stored axis configurations the panel is editing. Every
+  // figure type that is not one of the three plain views borrows the isometric
+  // one, so this can never come back empty — reading `.fontPt` off a missing
+  // entry is what took the whole tab down.
+  const activeViewKey: "top" | "front" | "iso" =
     type === "combined"
       ? activeCombinedPanel
-      : type === "layer_by_layer" || type === "assembly"
-      ? "iso"
-      : type;
-  const currentAxisConfig = axisConfigs[activeViewKey as "top" | "front" | "iso"];
+      : type === "top" || type === "front" || type === "iso"
+      ? type
+      : "iso";
+  const currentAxisConfig = axisConfigs[activeViewKey];
 
   const updateAxisConfig = (patch: Partial<AxisConfig>) => {
     setAxisConfigs((prev) => ({
       ...prev,
       [activeViewKey]: {
-        ...prev[activeViewKey as "top" | "front" | "iso"],
+        ...prev[activeViewKey],
         ...patch,
       },
     }));
@@ -389,6 +411,49 @@ export function FiguresTab() {
     };
   }, []);
 
+  // Pulling a slice and a slab of arrows is a round trip to the solver's data,
+  // so it happens only when something that changes the *data* changes — not
+  // when a font size does.
+  useEffect(() => {
+    if (type !== "fem") return;
+    const id = ansysGrid.activeId;
+    const field = ansysFields.find((f) => f.id === id);
+    if (id == null || !field) {
+      setFemRows(null);
+      setFemError(null);
+      return;
+    }
+    let cancelled = false;
+    setFemBusy(true);
+    setFemError(null);
+    fetchRows(id, field, femSettings)
+      .then((rows) => {
+        if (!cancelled) setFemRows(rows);
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setFemRows(null);
+          setFemError(String(e));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setFemBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    type,
+    ansysGrid.activeId,
+    ansysFields,
+    femSettings.sections,
+    femSettings.sliceRefine,
+    femSettings.arrowBudget,
+    femSettings.slabMm,
+    femSettings.minMagnitudeFrac,
+  ]);
+
   useEffect(() => {
     let animFrameId: number;
     const runBuild = () => {
@@ -403,7 +468,8 @@ export function FiguresTab() {
     diameterLayer, cutBaseColorMode, cutStripeColorMode, hatchSpacing, hatchThickness,
     pointerLineW, pointerDotR,
     params, material, parsed, transform,
-    customDimensions, selectedDimIds
+    customDimensions, selectedDimIds,
+    femSettings, femRows,
   ]);
 
   function drawPointer(
@@ -572,6 +638,10 @@ export function FiguresTab() {
   }
 
   function build() {
+    if (type === "fem") {
+      buildFem();
+      return;
+    }
     const scene = sceneRef.get();
     if (!scene || !parsed) {
       setFigure(null);
@@ -922,14 +992,64 @@ export function FiguresTab() {
     const activeSt = { ...st, axisFont: axisConfigs[type as "top" | "front" | "iso"].fontPt };
     const body = annotate(type as "top" | "front" | "iso", proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, activeSt, axisConfigs[type as "top" | "front" | "iso"].offsetX, axisConfigs[type as "top" | "front" | "iso"].offsetY);
 
-    const titles: Record<Exclude<FigType, "combined" | "layer_by_layer" | "assembly">, string> = {
+    const titles: Record<Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "fem">, string> = {
       top: t("figures.top_view_title", { name }),
       front: t("figures.front_view_title", { name }),
       iso: t("figures.iso_view_title", { name }),
     };
-    const activeTitle = customTitle || titles[type as Exclude<FigType, "combined" | "layer_by_layer" | "assembly">];
+    const activeTitle = customTitle || titles[type as Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "fem">];
     const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
     setFigure({ svg, width: r.w, height: r.h, modelPng: fig.png });
+  }
+
+  /** Assemble the section figure from whatever data and viewport are available. */
+  function buildFem() {
+    const field = ansysFields.find((f) => f.id === ansysGrid.activeId);
+    if (!femRows || !femRows.length || !field) {
+      setFigure(null);
+      return;
+    }
+    const scene = sceneRef.get();
+    const r = RES[resIdx];
+    // The 3-D panel is a render of whatever the viewport is showing, which is
+    // the point: the figure documents the view the user set up, not a
+    // reconstruction of it. Each row gets its own render, cut open at its own
+    // plane, so the panel shows where the section came from rather than
+    // asserting it with an overlay.
+    const side = Math.round(r.w * 0.4);
+    const bodies = femRows.map((row) => {
+      if (!femSettings.showBody || !scene) return null;
+      const opts = femSettings.cutBody
+        ? {
+            cutPlane: {
+              axis: row.section.axis,
+              position: row.world,
+              keep: femSettings.cutKeep,
+            },
+          }
+        : undefined;
+      const v = getCachedFigureView("iso", side, side, opts);
+      return v
+        ? { png: v.png, project: v.project, axes: v.axes, width: v.width, height: v.height }
+        : null;
+    });
+
+    const scale = scaleFromRows(femRows, femSettings);
+    const out = buildFemFigureSvg({
+      rows: femRows,
+      scale,
+      settings: femSettings,
+      bodies,
+      field,
+      width: FIGURE_WIDTH_PT,
+    });
+    const px = r.w;
+    setFigure({
+      svg: out.svg,
+      width: px,
+      height: Math.round((px * out.height) / out.width),
+      modelPng: bodies.find((b) => b)?.png ?? "",
+    });
   }
 
   async function dlSvg() {
@@ -1018,7 +1138,29 @@ export function FiguresTab() {
         </p>
       </Section>
 
-      {getDimensionIdsForType(type).length > 0 && (
+      {type === "fem" && (
+        <>
+          {femError && (
+            <p className="px-3 pb-2 text-[11px] text-destructive">{femError}</p>
+          )}
+          {!femError && ansysGrid.activeId == null && (
+            <p className="px-3 pb-2 text-[11px] text-muted-foreground">
+              {t("femfig.no_field")}
+            </p>
+          )}
+          {femBusy && (
+            <p className="px-3 pb-2 text-[11px] text-muted-foreground">{t("femfig.sampling_busy")}</p>
+          )}
+          <FemFigureControls
+            value={femSettings}
+            onChange={patchFem}
+            boundsMin={ansysFields.find((f) => f.id === ansysGrid.activeId)?.boundsMin ?? null}
+            boundsMax={ansysFields.find((f) => f.id === ansysGrid.activeId)?.boundsMax ?? null}
+          />
+        </>
+      )}
+
+      {type !== "fem" && getDimensionIdsForType(type).length > 0 && (
         <Section title={t("figures.dimensions_annotations")}>
           {/* Horizontal Tab Bar */}
           <div className="flex flex-wrap gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10 mb-3.5">
@@ -1724,6 +1866,7 @@ export function FiguresTab() {
         </Section>
       )}
 
+      {type !== "fem" && (
       <Section title={t("figures.axis_triad_layout")}>
         {type === "combined" && (
           <div className="grid grid-cols-2 gap-1.5 mb-2.5">
@@ -1816,7 +1959,9 @@ export function FiguresTab() {
           onChange={(v) => updateAxisConfig({ offsetY: v })}
         />
       </Section>
+      )}
 
+      {type !== "fem" && (
       <Section title={t("figures.titles_labels")}>
         <div className="flex flex-col gap-2">
           <div>
@@ -1861,12 +2006,13 @@ export function FiguresTab() {
           )}
         </div>
       </Section>
+      )}
 
       <Section title={t("figures.export")}>
         <button
           type="button"
           onClick={dlSvg}
-          disabled={!parsed}
+          disabled={type === "fem" ? !figure : !parsed}
           className={cn(
             "w-full h-9 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-primary bg-primary/10 text-foreground hover:bg-primary/20 disabled:opacity-40",
@@ -1878,7 +2024,7 @@ export function FiguresTab() {
         <button
           type="button"
           onClick={dlPng}
-          disabled={!parsed}
+          disabled={type === "fem" ? !figure : !parsed}
           className={cn(
             "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",

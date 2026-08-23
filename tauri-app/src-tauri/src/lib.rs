@@ -4,13 +4,14 @@
 //! via `#[tauri::command]` thin wrappers in `commands.rs`.
 
 mod ansys;
-mod ansys_analysis;
+pub mod ansys_analysis;
 mod ansys_cmd;
-mod ansys_derive;
+pub mod ansys_derive;
 mod ansys_export;
-mod ansys_grid;
-mod ansys_load;
-mod ansys_surface;
+pub mod ansys_grid;
+pub mod ansys_load;
+mod ansys_step;
+pub mod ansys_surface;
 mod ansys_trace;
 #[cfg(test)]
 mod ansys_tests;
@@ -46,6 +47,11 @@ fn prefer_high_performance_gpu() {}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     prefer_high_performance_gpu();
+    ansys_trace::install_panic_hook();
+    ansys_trace::trace(
+        "session",
+        &format!("diw-forge starting, pid {}", std::process::id()),
+    );
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -98,6 +104,7 @@ pub fn run() {
             ansys_cmd::ansys_hotspots,
             ansys_cmd::ansys_slice,
             ansys_cmd::ansys_surface,
+            ansys_cmd::ansys_load_step,
             ansys_cmd::ansys_probe,
             ansys_cmd::ansys_derived_summary,
             ansys_export::ansys_export_available,

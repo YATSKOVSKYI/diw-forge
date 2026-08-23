@@ -27,6 +27,31 @@ fn lock() -> &'static Mutex<()> {
     L.get_or_init(|| Mutex::new(()))
 }
 
+/// Record every panic, wherever it happens, before the process goes.
+///
+/// A panic on the event-loop thread takes the whole window with it and leaves
+/// nothing behind: no Windows Error Reporting entry, no exception code, just a
+/// window that vanishes — which is indistinguishable from the user closing it.
+/// The hook writes the message and source location to the trail first, so the
+/// difference is visible afterwards.
+pub fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let where_ = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "unknown".into());
+        let what = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "<non-string panic>".into());
+        trace("PANIC", &format!("{what}  at {where_}"));
+        previous(info);
+    }));
+}
+
 /// Append one line, with a timestamp and the calling thread, and flush.
 pub fn trace(stage: &str, detail: &str) {
     let _g = lock().lock();

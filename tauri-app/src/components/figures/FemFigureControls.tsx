@@ -1,0 +1,552 @@
+// Controls for the FEM section figure.
+//
+// Kept out of FiguresTab because the figure has its own vocabulary — planes,
+// slabs, decades, detail circles — that has nothing to say about the scaffold
+// drawings the rest of that tab makes.
+
+import { Plus, Trash2 } from "lucide-react";
+import { Section } from "@/components/ui/Section";
+import { Slider } from "@/components/ui/Slider";
+import { Switch } from "@/components/ui/Toggle";
+import { Segmented } from "@/components/ui/Segmented";
+import { Button } from "@/components/ui/Button";
+import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next";
+import type { FemFigureSettings, FemSection } from "@/lib/femFigureBuild";
+import type { RampName } from "@/lib/femFigure";
+import { rampAt } from "@/lib/femFigure";
+
+const AXES = ["X", "Y", "Z"] as const;
+
+interface Props {
+  value: FemFigureSettings;
+  onChange: (patch: Partial<FemFigureSettings>) => void;
+  /** World extent of the field, so a plane position can be shown in mm. */
+  boundsMin: [number, number, number] | null;
+  boundsMax: [number, number, number] | null;
+}
+
+/** A small strip of the ramp, so the choice is made by eye rather than by name. */
+function RampSwatch({ name }: { name: RampName }) {
+  const stops = Array.from({ length: 12 }, (_, i) => rampAt(name, i / 11));
+  return (
+    <span className="flex h-2.5 w-full overflow-hidden rounded-[3px]">
+      {stops.map((c, i) => (
+        <span key={i} className="flex-1" style={{ background: c }} />
+      ))}
+    </span>
+  );
+}
+
+export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: Props) {
+  const { t } = useTranslation();
+
+  const patchSection = (id: string, patch: Partial<FemSection>) =>
+    onChange({ sections: s.sections.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
+
+  const addSection = () => {
+    const id = String.fromCharCode(97 + s.sections.length);
+    onChange({
+      sections: [
+        ...s.sections,
+        { id, axis: 2, posFrac: 0.5, caption: "", detailU: 0.5, detailV: 0.5, detailR: 0.12 },
+      ],
+    });
+  };
+
+  // Position is shown in millimetres when the field says how big it is. A
+  // field with no extent along an axis falls back to a percentage rather than
+  // handing the slider a zero-width range.
+  const mmOf = (sec: FemSection) => {
+    if (!boundsMin || !boundsMax) return null;
+    const lo = boundsMin[sec.axis];
+    const hi = boundsMax[sec.axis];
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi - lo <= 1e-9) return null;
+    return lo + (hi - lo) * sec.posFrac;
+  };
+
+  return (
+    <>
+      <Section
+        title={t("femfig.sections")}
+        action={
+          s.sections.length < 4 ? (
+            <button
+              type="button"
+              onClick={addSection}
+              className="flex items-center gap-1 text-[11px] text-primary hover:underline"
+            >
+              <Plus className="w-3 h-3" />
+              {t("femfig.add_section")}
+            </button>
+          ) : undefined
+        }
+      >
+        <div className="space-y-3">
+          {s.sections.map((sec, i) => {
+            const mm = mmOf(sec);
+            return (
+              <div key={sec.id} className="rounded-lg border border-border/50 bg-card/30 p-2 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-foreground">
+                    ({String.fromCharCode(97 + i)})
+                  </span>
+                  {s.sections.length > 1 && (
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-destructive"
+                      onClick={() =>
+                        onChange({ sections: s.sections.filter((x) => x.id !== sec.id) })
+                      }
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <Segmented
+                  label={t("femfig.plane_normal")}
+                  value={String(sec.axis)}
+                  options={AXES.map((a, k) => ({ value: String(k), label: a }))}
+                  onChange={(v) => patchSection(sec.id, { axis: Number(v) as 0 | 1 | 2 })}
+                />
+                <Slider
+                  label={t("femfig.plane_position")}
+                  unit={mm != null ? "mm" : "%"}
+                  value={mm != null ? mm : sec.posFrac * 100}
+                  min={mm != null && boundsMin ? boundsMin[sec.axis] : 0}
+                  max={mm != null && boundsMax ? boundsMax[sec.axis] : 100}
+                  step={mm != null ? 0.05 : 1}
+                  digits={2}
+                  onChange={(v) => {
+                    if (!boundsMin || !boundsMax) {
+                      patchSection(sec.id, { posFrac: v / 100 });
+                      return;
+                    }
+                    const lo = boundsMin[sec.axis];
+                    const hi = boundsMax[sec.axis];
+                    patchSection(sec.id, { posFrac: hi > lo ? (v - lo) / (hi - lo) : 0.5 });
+                  }}
+                />
+                <input
+                  value={sec.caption}
+                  onChange={(e) => patchSection(sec.id, { caption: e.target.value })}
+                  placeholder={t("femfig.caption_placeholder")}
+                  className="w-full h-7 px-2 rounded-md bg-card/60 border border-border/50 text-[11px] outline-none focus:border-primary"
+                />
+                {s.showDetail && (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <Slider
+                      label="u"
+                      value={sec.detailU * 100}
+                      min={0}
+                      max={100}
+                      step={1}
+                      digits={0}
+                      onChange={(v) => patchSection(sec.id, { detailU: v / 100 })}
+                    />
+                    <Slider
+                      label="v"
+                      value={sec.detailV * 100}
+                      min={0}
+                      max={100}
+                      step={1}
+                      digits={0}
+                      onChange={(v) => patchSection(sec.id, { detailV: v / 100 })}
+                    />
+                    <Slider
+                      label="r"
+                      value={sec.detailR * 100}
+                      min={2}
+                      max={40}
+                      step={1}
+                      digits={0}
+                      onChange={(v) => patchSection(sec.id, { detailR: v / 100 })}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </Section>
+
+      <Section title={t("femfig.panels")}>
+        <div className="space-y-2">
+          <Switch label={t("femfig.show_body")} checked={s.showBody} onChange={(v) => onChange({ showBody: v })} />
+          <Switch
+            label={t("femfig.show_plane")}
+            hint={t("femfig.show_plane_hint")}
+            checked={s.showPlane}
+            onChange={(v) => onChange({ showPlane: v })}
+            disabled={!s.showBody}
+          />
+          <Switch
+            label={t("femfig.cut_body")}
+            hint={t("femfig.cut_body_hint")}
+            checked={s.cutBody}
+            onChange={(v) => onChange({ cutBody: v })}
+            disabled={!s.showBody}
+          />
+          {s.showBody && s.cutBody && (
+            <Segmented
+              label={t("femfig.cut_keep")}
+              value={s.cutKeep}
+              options={[
+                { value: "below", label: t("femfig.keep_below") },
+                { value: "above", label: t("femfig.keep_above") },
+              ]}
+              onChange={(v) => onChange({ cutKeep: v as "below" | "above" })}
+            />
+          )}
+          <Switch label={t("femfig.show_section")} checked={s.showSection} onChange={(v) => onChange({ showSection: v })} />
+          <Switch label={t("femfig.show_detail")} checked={s.showDetail} onChange={(v) => onChange({ showDetail: v })} />
+          <Switch label={t("femfig.show_legend")} checked={s.showLegend} onChange={(v) => onChange({ showLegend: v })} />
+          <Switch label={t("femfig.show_axes")} checked={s.showAxes} onChange={(v) => onChange({ showAxes: v })} />
+          <Switch label={t("femfig.show_scale_bar")} checked={s.showScaleBar} onChange={(v) => onChange({ showScaleBar: v })} />
+          <Switch label={t("femfig.panel_labels")} checked={s.panelLabels} onChange={(v) => onChange({ panelLabels: v })} />
+        </div>
+        {s.showDetail && (
+          <Slider
+            label={t("femfig.detail_zoom")}
+            unit="×"
+            value={s.detailZoom}
+            min={1.5}
+            max={20}
+            step={0.5}
+            digits={1}
+            onChange={(v) => onChange({ detailZoom: v })}
+          />
+        )}
+      </Section>
+
+      <Section title={t("femfig.sampling")}>
+        <Slider
+          label={t("femfig.slice_refine")}
+          value={s.sliceRefine}
+          min={1}
+          max={6}
+          step={1}
+          digits={0}
+          onChange={(v) => onChange({ sliceRefine: v })}
+        />
+        <p className="text-[11px] text-muted-foreground -mt-1">{t("femfig.slice_refine_hint")}</p>
+        <Slider
+          label={t("femfig.arrow_budget")}
+          value={s.arrowBudget}
+          min={200}
+          max={40000}
+          step={200}
+          digits={0}
+          onChange={(v) => onChange({ arrowBudget: Math.round(v) })}
+        />
+        <Slider
+          label={t("femfig.slab")}
+          unit="mm"
+          value={s.slabMm}
+          min={0.02}
+          max={2}
+          step={0.01}
+          digits={2}
+          onChange={(v) => onChange({ slabMm: v })}
+        />
+        <p className="text-[11px] text-muted-foreground -mt-1">{t("femfig.slab_hint")}</p>
+        <Slider
+          label={t("femfig.min_magnitude")}
+          unit="%"
+          value={s.minMagnitudeFrac * 100}
+          min={0}
+          max={50}
+          step={1}
+          digits={0}
+          onChange={(v) => onChange({ minMagnitudeFrac: v / 100 })}
+        />
+      </Section>
+
+      <Section title={t("femfig.colour")}>
+        <div className="grid grid-cols-2 gap-1.5">
+          {(["solver", "viridis", "inferno", "grey"] as RampName[]).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => onChange({ ramp: r })}
+              className={cn(
+                "rounded-md border p-1.5 space-y-1 transition-colors",
+                s.ramp === r ? "border-primary bg-primary/10" : "border-border/50 bg-card/40 hover:bg-card/70",
+              )}
+            >
+              <RampSwatch name={r} />
+              <span className="block text-[10px] text-muted-foreground">{t(`femfig.ramp_${r}`)}</span>
+            </button>
+          ))}
+        </div>
+        <Switch
+          label={t("femfig.log_scale")}
+          hint={t("femfig.log_scale_hint")}
+          checked={s.log}
+          onChange={(v) => onChange({ log: v })}
+        />
+        <Slider
+          label={t("femfig.bands")}
+          value={s.bands}
+          min={3}
+          max={20}
+          step={1}
+          digits={0}
+          onChange={(v) => onChange({ bands: Math.round(v) })}
+        />
+        <div className="grid grid-cols-2 gap-1.5">
+          <Slider
+            label={t("femfig.range_lo")}
+            unit="%"
+            value={s.rangeLoPct}
+            min={0}
+            max={20}
+            step={0.5}
+            digits={1}
+            onChange={(v) => onChange({ rangeLoPct: v })}
+          />
+          <Slider
+            label={t("femfig.range_hi")}
+            unit="%"
+            value={s.rangeHiPct}
+            min={80}
+            max={100}
+            step={0.1}
+            digits={1}
+            onChange={(v) => onChange({ rangeHiPct: v })}
+          />
+        </div>
+        <p className="text-[11px] text-muted-foreground -mt-1">{t("femfig.range_hint")}</p>
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="space-y-1">
+            <label className="text-[10px] text-muted-foreground">{t("femfig.scale_min")}</label>
+            <input
+              value={s.scaleMin ?? ""}
+              placeholder={t("femfig.auto")}
+              onChange={(e) => {
+                const v = e.target.value.trim();
+                onChange({ scaleMin: v === "" ? null : Number(v) });
+              }}
+              className="w-full h-7 px-2 rounded-md bg-card/60 border border-border/50 text-[11px] outline-none focus:border-primary"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[10px] text-muted-foreground">{t("femfig.scale_max")}</label>
+            <input
+              value={s.scaleMax ?? ""}
+              placeholder={t("femfig.auto")}
+              onChange={(e) => {
+                const v = e.target.value.trim();
+                onChange({ scaleMax: v === "" ? null : Number(v) });
+              }}
+              className="w-full h-7 px-2 rounded-md bg-card/60 border border-border/50 text-[11px] outline-none focus:border-primary"
+            />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="space-y-1">
+            <label className="text-[10px] text-muted-foreground">{t("femfig.legend_title")}</label>
+            <input
+              value={s.legendTitle}
+              onChange={(e) => onChange({ legendTitle: e.target.value })}
+              className="w-full h-7 px-2 rounded-md bg-card/60 border border-border/50 text-[11px] outline-none focus:border-primary"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[10px] text-muted-foreground">{t("femfig.legend_unit")}</label>
+            <input
+              value={s.legendUnit}
+              onChange={(e) => onChange({ legendUnit: e.target.value })}
+              className="w-full h-7 px-2 rounded-md bg-card/60 border border-border/50 text-[11px] outline-none focus:border-primary"
+            />
+          </div>
+        </div>
+        <Switch label={t("femfig.legend_boxed")} checked={s.legendBoxed} onChange={(v) => onChange({ legendBoxed: v })} />
+      </Section>
+
+      <Section title={t("femfig.arrows")}>
+        <Segmented
+          label={t("femfig.arrow_mode")}
+          hint={t("femfig.arrow_mode_hint")}
+          value={s.arrowMode}
+          options={[
+            { value: "rank", label: t("femfig.mode_rank") },
+            { value: "linear", label: t("femfig.mode_linear") },
+            { value: "uniform", label: t("femfig.mode_uniform") },
+          ]}
+          onChange={(v) => onChange({ arrowMode: v as FemFigureSettings["arrowMode"] })}
+        />
+        <Slider
+          label={t("femfig.arrow_length")}
+          unit="mm"
+          value={s.arrowMax}
+          min={0.05}
+          max={3}
+          step={0.05}
+          digits={2}
+          onChange={(v) => onChange({ arrowMax: v })}
+        />
+        <p className="text-[11px] text-muted-foreground -mt-1">{t("femfig.arrow_length_hint")}</p>
+        <Slider
+          label={t("femfig.arrow_width")}
+          unit="pt"
+          value={s.arrowWidth}
+          min={0.1}
+          max={2}
+          step={0.05}
+          digits={2}
+          onChange={(v) => onChange({ arrowWidth: v })}
+        />
+        <Slider
+          label={t("femfig.arrow_head")}
+          unit="%"
+          value={s.arrowHead * 100}
+          min={10}
+          max={60}
+          step={1}
+          digits={0}
+          onChange={(v) => onChange({ arrowHead: v / 100 })}
+        />
+        <Switch
+          label={t("femfig.colour_arrows")}
+          checked={s.colorArrows}
+          onChange={(v) => onChange({ colorArrows: v })}
+        />
+        {!s.colorArrows && (
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-muted-foreground flex-1">{t("femfig.arrow_colour")}</label>
+            <input
+              type="color"
+              value={s.arrowColor}
+              onChange={(e) => onChange({ arrowColor: e.target.value })}
+              className="h-7 w-12 rounded border border-border/50 bg-transparent"
+            />
+          </div>
+        )}
+        <Switch
+          label={t("femfig.mark_out_of_plane")}
+          hint={t("femfig.mark_out_of_plane_hint")}
+          checked={s.markOutOfPlane}
+          onChange={(v) => onChange({ markOutOfPlane: v })}
+        />
+      </Section>
+
+      <Section title={t("femfig.section_body")}>
+        <Switch
+          label={t("femfig.fill_section")}
+          hint={t("femfig.fill_section_hint")}
+          checked={s.fillSection}
+          onChange={(v) => onChange({ fillSection: v })}
+        />
+        {s.fillSection && (
+          <Slider
+            label={t("femfig.fill_opacity")}
+            value={s.fillOpacity * 100}
+            min={10}
+            max={100}
+            step={5}
+            digits={0}
+            onChange={(v) => onChange({ fillOpacity: v / 100 })}
+          />
+        )}
+        <Slider
+          label={t("femfig.outline_smooth")}
+          value={s.outlineSmooth}
+          min={0}
+          max={3}
+          step={1}
+          digits={0}
+          onChange={(v) => onChange({ outlineSmooth: Math.round(v) })}
+        />
+        <p className="text-[11px] text-muted-foreground -mt-1">{t("femfig.outline_smooth_hint")}</p>
+        <Slider
+          label={t("femfig.outline_width")}
+          unit="pt"
+          value={s.outlineWidth}
+          min={0.1}
+          max={3}
+          step={0.05}
+          digits={2}
+          onChange={(v) => onChange({ outlineWidth: v })}
+        />
+        {s.showPlane && (
+          <>
+            <div className="flex items-center gap-2">
+              <label className="text-[11px] text-muted-foreground flex-1">{t("femfig.plane_colour")}</label>
+              <input
+                type="color"
+                value={s.planeColor}
+                onChange={(e) => onChange({ planeColor: e.target.value })}
+                className="h-7 w-12 rounded border border-border/50 bg-transparent"
+              />
+            </div>
+            <Slider
+              label={t("femfig.plane_opacity")}
+              value={s.planeOpacity * 100}
+              min={5}
+              max={90}
+              step={5}
+              digits={0}
+              onChange={(v) => onChange({ planeOpacity: v / 100 })}
+            />
+          </>
+        )}
+      </Section>
+
+      <Section title={t("femfig.typography")}>
+        <div className="space-y-1">
+          <label className="text-[10px] text-muted-foreground">{t("femfig.title")}</label>
+          <input
+            value={s.title}
+            onChange={(e) => onChange({ title: e.target.value })}
+            className="w-full h-7 px-2 rounded-md bg-card/60 border border-border/50 text-[11px] outline-none focus:border-primary"
+          />
+        </div>
+        <Slider
+          label={t("femfig.font")}
+          unit="pt"
+          value={s.font}
+          min={5}
+          max={18}
+          step={0.5}
+          digits={1}
+          onChange={(v) => onChange({ font: v })}
+        />
+        <Slider
+          label={t("femfig.label_size")}
+          unit="pt"
+          value={s.labelPt}
+          min={7}
+          max={24}
+          step={0.5}
+          digits={1}
+          onChange={(v) => onChange({ labelPt: v })}
+        />
+        <Slider
+          label={t("femfig.title_size")}
+          unit="pt"
+          value={s.titlePt}
+          min={7}
+          max={24}
+          step={0.5}
+          digits={1}
+          onChange={(v) => onChange({ titlePt: v })}
+        />
+      </Section>
+
+      <p className="px-3 pb-2 text-[10px] leading-relaxed text-muted-foreground">
+        {t("femfig.footnote")}
+      </p>
+      <div className="px-3 pb-3">
+        <Button
+          variant="outline"
+          size="sm"
+          className="w-full"
+          onClick={() => onChange({ scaleMin: null, scaleMax: null })}
+        >
+          {t("femfig.reset_scale")}
+        </Button>
+      </div>
+    </>
+  );
+}

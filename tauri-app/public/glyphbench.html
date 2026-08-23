@@ -1,0 +1,217 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Glyph throughput</title>
+<style>
+  body { margin: 0; background: #111; color: #ddd; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+  #out { position: fixed; left: 12px; top: 12px; z-index: 2; white-space: pre; text-shadow: 0 1px 2px #000; }
+  canvas { display: block; }
+</style>
+<div id="out">starting…</div>
+<canvas id="c"></canvas>
+<script>
+// Instanced-arrow throughput, measured rather than guessed.
+//
+// The arrow is the same shape the viewer draws: an 8-sided cylinder plus an
+// 8-sided cone, ~48 triangles. Each instance carries a full transform and a
+// colour, exactly as THREE.InstancedMesh uploads them, so the per-frame GPU
+// work here is the same work the real panel would do. What this does NOT
+// include is three.js's per-instance JS setup, which is measured separately as
+// "build" below — on large counts that cost is often the one that actually
+// hurts, and it is paid once per rebuild rather than once per frame.
+
+const canvas = document.getElementById('c');
+const out = document.getElementById('out');
+const gl = canvas.getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
+if (!gl) { out.textContent = 'WebGL2 unavailable'; throw new Error('no webgl2'); }
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(innerWidth * dpr);
+  canvas.height = Math.floor(innerHeight * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+addEventListener('resize', resize); resize();
+
+const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'unknown';
+
+// ---- arrow geometry: cylinder shaft + cone head, 8 radial segments --------
+function arrow(seg = 8, headLen = 0.3, shaftR = 0.07, headR = 0.16) {
+  const pos = [], nor = [], idx = [];
+  const shaftLen = 1 - headLen;
+  const ring = (z, r) => {
+    const base = pos.length / 3;
+    for (let i = 0; i < seg; i++) {
+      const a = (i / seg) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+      pos.push(c * r, s * r, z); nor.push(c, s, 0);
+    }
+    return base;
+  };
+  const r0 = ring(0, shaftR), r1 = ring(shaftLen, shaftR);
+  for (let i = 0; i < seg; i++) {
+    const j = (i + 1) % seg;
+    idx.push(r0 + i, r0 + j, r1 + j, r0 + i, r1 + j, r1 + i);
+  }
+  const r2 = ring(shaftLen, headR);
+  const tip = pos.length / 3; pos.push(0, 0, 1); nor.push(0, 0, 1);
+  for (let i = 0; i < seg; i++) {
+    const j = (i + 1) % seg;
+    idx.push(r2 + i, r2 + j, tip);
+  }
+  const rb = ring(shaftLen, headR);
+  const ctr = pos.length / 3; pos.push(0, 0, shaftLen); nor.push(0, 0, -1);
+  for (let i = 0; i < seg; i++) {
+    const j = (i + 1) % seg;
+    idx.push(rb + j, rb + i, ctr);
+  }
+  return { pos: new Float32Array(pos), nor: new Float32Array(nor), idx: new Uint16Array(idx) };
+}
+const G = arrow();
+const TRIS_PER_ARROW = G.idx.length / 3;
+
+const vs = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNor;
+layout(location=2) in vec4 m0;
+layout(location=3) in vec4 m1;
+layout(location=4) in vec4 m2;
+layout(location=5) in vec4 m3;
+layout(location=6) in vec3 aCol;
+uniform mat4 uVP;
+out vec3 vN; out vec3 vC;
+void main(){
+  mat4 M = mat4(m0,m1,m2,m3);
+  vN = normalize(mat3(M) * aNor);
+  vC = aCol;
+  gl_Position = uVP * M * vec4(aPos,1.0);
+}`;
+const fs = `#version 300 es
+precision highp float;
+in vec3 vN; in vec3 vC; out vec4 o;
+void main(){
+  float l = 0.35 + 0.65 * max(dot(normalize(vN), normalize(vec3(0.4,0.6,0.7))), 0.0);
+  o = vec4(vC * l, 1.0);
+}`;
+function sh(t, src){ const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s);
+  if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs));
+gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(prog);
+if(!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+const uVP = gl.getUniformLocation(prog, 'uVP');
+
+const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+function buf(data, loc, size, div){
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  if (div) gl.vertexAttribDivisor(loc, div);
+  return b;
+}
+buf(G.pos, 0, 3, 0); buf(G.nor, 1, 3, 0);
+const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, G.idx, gl.STATIC_DRAW);
+
+let matBuf = null, colBuf = null;
+function makeInstances(n){
+  const t0 = performance.now();
+  const m = new Float32Array(n * 16), c = new Float32Array(n * 3);
+  // Positions spread through a 15x15x5 mm box, like the scaffold.
+  let s = 12345;
+  const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  for (let i = 0; i < n; i++) {
+    const len = 0.03 + rnd() * 0.02;
+    // A random unit direction, then a basis around it (same work three.js does
+    // via setFromUnitVectors + compose).
+    let dx = rnd()*2-1, dy = rnd()*2-1, dz = rnd()*2-1;
+    const dl = Math.hypot(dx,dy,dz) || 1; dx/=dl; dy/=dl; dz/=dl;
+    let ax = 0, ay = 0, az = 1;
+    if (Math.abs(dz) > 0.9) { ax = 1; az = 0; }
+    let ux = ay*dz - az*dy, uy = az*dx - ax*dz, uz = ax*dy - ay*dx;
+    const ul = Math.hypot(ux,uy,uz) || 1; ux/=ul; uy/=ul; uz/=ul;
+    const wx = dy*uz - dz*uy, wy = dz*ux - dx*uz, wz = dx*uy - dy*ux;
+    const o = i*16, r = len*0.25;
+    m[o+0]=ux*r; m[o+1]=uy*r; m[o+2]=uz*r; m[o+3]=0;
+    m[o+4]=wx*r; m[o+5]=wy*r; m[o+6]=wz*r; m[o+7]=0;
+    m[o+8]=dx*len; m[o+9]=dy*len; m[o+10]=dz*len; m[o+11]=0;
+    m[o+12]=rnd()*15-7.5; m[o+13]=rnd()*15-7.5; m[o+14]=rnd()*5-2.5; m[o+15]=1;
+    c[i*3]=0.2+rnd()*0.8; c[i*3+1]=0.4+rnd()*0.6; c[i*3+2]=0.9-rnd()*0.5;
+  }
+  if (matBuf) gl.deleteBuffer(matBuf);
+  if (colBuf) gl.deleteBuffer(colBuf);
+  const mb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, mb);
+  gl.bufferData(gl.ARRAY_BUFFER, m, gl.STATIC_DRAW);
+  for (let k = 0; k < 4; k++) {
+    gl.enableVertexAttribArray(2+k);
+    gl.vertexAttribPointer(2+k, 4, gl.FLOAT, false, 64, k*16);
+    gl.vertexAttribDivisor(2+k, 1);
+  }
+  const cb = buf(c, 6, 3, 1);
+  matBuf = mb; colBuf = cb;
+  return performance.now() - t0;
+}
+
+function vp(t){
+  const aspect = canvas.width / canvas.height;
+  const f = 1/Math.tan(0.5*Math.PI/4), near=0.1, far=200;
+  const P=[f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0];
+  const r = 22, cx = Math.cos(t)*r, cz = Math.sin(t)*r, cy = 9;
+  let zx=cx, zy=cy, zz=cz; const zl=Math.hypot(zx,zy,zz); zx/=zl; zy/=zl; zz/=zl;
+  let xx=zz, xy=0, xz=-zx; const xl=Math.hypot(xx,xy,xz)||1; xx/=xl; xy/=xl; xz/=xl;
+  const yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
+  const V=[xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+           -(xx*cx+xy*cy+xz*cz), -(yx*cx+yy*cy+yz*cz), -(zx*cx+zy*cy+zz*cz), 1];
+  const M=new Float32Array(16);
+  for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=P[k*4+j]*V[i*4+k];M[i*4+j]=s;}
+  return M;
+}
+
+gl.enable(gl.DEPTH_TEST);
+gl.clearColor(0.06,0.06,0.07,1);
+
+const SIZES = [100000, 250000, 500000, 1000000, 2000000, 4000000];
+const results = [];
+let si = 0, buildMs = 0, frames = 0, tStart = 0, warm = 0;
+
+function begin(){
+  if (si >= SIZES.length) { report(true); return; }
+  buildMs = makeInstances(SIZES[si]);
+  frames = 0; warm = 0; tStart = 0;
+  requestAnimationFrame(loop);
+}
+
+function loop(now){
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(uVP, false, vp(now * 0.00015));
+  gl.drawElementsInstanced(gl.TRIANGLES, G.idx.length, gl.UNSIGNED_SHORT, 0, SIZES[si]);
+
+  // Skip the first frames: shader/driver warm-up is not what we are measuring.
+  if (warm < 12) { warm++; requestAnimationFrame(loop); return; }
+  if (!tStart) tStart = now;
+  frames++;
+  if (now - tStart < 1500) { requestAnimationFrame(loop); return; }
+
+  const fps = frames * 1000 / (now - tStart);
+  results.push({ n: SIZES[si], fps, buildMs, tris: SIZES[si] * TRIS_PER_ARROW });
+  si++;
+  report(false);
+  setTimeout(begin, 30);
+}
+
+function report(done){
+  let s = `renderer: ${renderer}\n`;
+  s += `arrow: ${TRIS_PER_ARROW} triangles, instanced\n\n`;
+  s += `      arrows      tris/frame     fps    build(JS)\n`;
+  for (const r of results) {
+    s += `${String(r.n).padStart(12)} ${(r.tris/1e6).toFixed(1).padStart(10)}M ${r.fps.toFixed(1).padStart(8)} ${r.buildMs.toFixed(0).padStart(8)} ms\n`;
+  }
+  if (!done && si < SIZES.length) s += `\nmeasuring ${SIZES[si].toLocaleString()}…`;
+  if (done) s += `\nDONE`;
+  out.textContent = s;
+  if (done) window.__benchResults = results;
+}
+
+begin();
+</script>
