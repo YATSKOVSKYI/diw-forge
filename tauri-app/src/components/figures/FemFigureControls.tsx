@@ -235,6 +235,27 @@ export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: 
               digits={0}
               onChange={(v) => onChange({ bodyElevation: v })}
             />
+            <Segmented
+              label={t("femfig.body_style")}
+              hint={t("femfig.body_style_hint")}
+              value={s.bodyStyle}
+              options={[
+                { value: "vector", label: t("femfig.style_vector") },
+                { value: "shaded", label: t("femfig.style_shaded") },
+              ]}
+              onChange={(v) => onChange({ bodyStyle: v as "vector" | "shaded" })}
+            />
+            {s.bodyStyle === "vector" && (
+              <Slider
+                label={t("femfig.body_facets")}
+                value={s.bodyFacets}
+                min={2000}
+                max={120000}
+                step={1000}
+                digits={0}
+                onChange={(v) => onChange({ bodyFacets: Math.round(v) })}
+              />
+            )}
             <Slider
               label={t("femfig.body_opacity")}
               value={s.bodyOpacity * 100}
