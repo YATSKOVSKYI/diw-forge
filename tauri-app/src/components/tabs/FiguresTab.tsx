@@ -23,7 +23,7 @@ import {
   DEFAULT_FEM_FIGURE, buildFemFigureSvg, fetchRows, scaleFromRows,
   type FemFigureSettings, type RowData,
 } from "@/lib/femFigureBuild";
-import { renderBody, type BodyMesh } from "@/lib/femBody";
+import { renderBody, vectorBody, type BodyMesh } from "@/lib/femBody";
 import { ansysBodyRef } from "@/lib/ansysBodyRef";
 import { surface as fetchSurface } from "@/lib/ansysGrid";
 
@@ -1049,14 +1049,33 @@ export function FiguresTab() {
     const side = Math.round(r.w * 0.42);
     const bodies = femRows.map((row) => {
       if (!femSettings.showBody || !femBody) return null;
+      const cut = femSettings.cutBody
+        ? { axis: row.section.axis, position: row.world, keep: femSettings.cutKeep }
+        : null;
+      if (femSettings.bodyStyle === "vector") {
+        const v = vectorBody(femBody, {
+          width: side,
+          height: side,
+          azimuth: femSettings.bodyAzimuth,
+          elevation: femSettings.bodyElevation,
+          maxTriangles: femSettings.bodyFacets,
+          bodyColor: femSettings.bodyColor,
+          bodyOpacity: femSettings.bodyOpacity,
+          cut,
+          showPlane: femSettings.showPlane,
+          planeColor: femSettings.planeColor,
+          planeOpacity: femSettings.planeOpacity,
+          planeEdge: femSettings.planeColor,
+          bbox: [field.boundsMin, field.boundsMax],
+        });
+        return { svg: v.svg, project: v.project, axes: v.axes, width: v.width, height: v.height };
+      }
       return renderBody(femBody, [field.boundsMin, field.boundsMax], {
         width: side,
         height: side,
         azimuth: femSettings.bodyAzimuth,
         elevation: femSettings.bodyElevation,
-        cut: femSettings.cutBody
-          ? { axis: row.section.axis, position: row.world, keep: femSettings.cutKeep }
-          : null,
+        cut,
         bodyColor: femSettings.bodyColor,
         bodyOpacity: femSettings.bodyOpacity,
         cutColor: femSettings.planeColor,
@@ -1082,7 +1101,9 @@ export function FiguresTab() {
       svg: out.svg,
       width: px,
       height: Math.round((px * out.height) / out.width),
-      modelPng: bodies.find((b) => b)?.png ?? "",
+      // Only a raster body has a thumbnail to hand back; a vector one lives in
+      // the figure itself.
+      modelPng: bodies.map((b) => (b && "png" in b ? b.png : "")).find(Boolean) ?? "",
     });
   }
 

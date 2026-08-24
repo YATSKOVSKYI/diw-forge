@@ -132,6 +132,23 @@ export interface FemFigureSettings {
   /** Draw the section's own arrows inside the body panel, in three dimensions.
    *  Same arrows as the section, projected — not a second sampling. */
   bodyArrows: boolean;
+  /**
+   * How the body panel is drawn.
+   *
+   * `shaded` renders it as an image. That is a raster, and it is the right
+   * answer here despite the word: a shaded solid is a per-pixel visibility
+   * problem, and at the export's own resolution the panel lands at roughly
+   * eight hundred dots to the inch, which no reader will out-zoom.
+   *
+   * `vector` draws every facet as a polygon. It survives magnification, and it
+   * costs the model: the mesh has to be decimated to keep the file openable,
+   * and at any size that is openable a woodpile stops looking like filaments
+   * and starts looking like frosted glass. Kept because the choice should be
+   * the author's, not recommended.
+   */
+  bodyStyle: "shaded" | "vector";
+  /** Facets kept when drawing the body as vector. */
+  bodyFacets: number;
 
   // Detail
   detailZoom: number;
@@ -198,6 +215,8 @@ export const DEFAULT_FEM_FIGURE: FemFigureSettings = {
   bodyColor: "#c8ccd4",
   bodyOpacity: 0.42,
   bodyArrows: true,
+  bodyStyle: "shaded",
+  bodyFacets: 24000,
 
   detailZoom: 5,
 
@@ -308,7 +327,10 @@ export function scaleFromRows(rows: RowData[], s: FemFigureSettings): BandScale 
 }
 
 export interface BodyView {
-  png: string;
+  /** Raster panel, when the body was rendered as an image. */
+  png?: string;
+  /** Vector panel, drawn in a `0 0 width height` box. */
+  svg?: string;
   project: (p: Vec3) => { x: number; y: number };
   axes: Record<"x" | "y" | "z", { sx: number; sy: number; depth: number }>;
   width: number;
@@ -391,7 +413,19 @@ export function buildFemFigureSvg(o: {
     const body = o.bodies[i] ?? null;
     if (s.showBody) {
       if (body) {
-        images += imagePanel(body.png, x, y, col.body, h);
+        if (body.png) {
+          images += imagePanel(body.png, x, y, col.body, h);
+        } else if (body.svg) {
+          // The vector panel is placed by transform rather than by an <image>
+          // box, so its coordinates stay in the same document as the rest of
+          // the annotations and nothing is resampled.
+          const sx = col.body / body.width;
+          const sy = h / body.height;
+          bodySvg +=
+            `<g transform="translate(${f(x)} ${f(y)}) scale(${sx.toFixed(5)} ${sy.toFixed(5)})">` +
+            body.svg +
+            `</g>`;
+        }
         if (s.showPlane) {
           // The plane itself is drawn inside the render, where the depth buffer
           // can put the body in front of it. All that is left here is saying
@@ -410,14 +444,19 @@ export function buildFemFigureSvg(o: {
             row.world,
           );
           if (i === 0) {
-            const p0 = project(quad[3]);
-            const lx = p0.x - col.body * 0.14;
-            const ly = p0.y - h * 0.1;
+            // Anchor on whichever corner of the plane sits highest on the page,
+            // so the leader always leaves the body upwards into clear paper
+            // instead of crossing it.
+            const p0 = quad
+              .map(project)
+              .reduce((best, q) => (q.y < best.y ? q : best));
+            const lx = p0.x + col.body * 0.1;
+            const ly = p0.y - h * 0.12;
             bodySvg +=
               `<path d="M${f(p0.x)} ${f(p0.y)}L${f(lx)} ${f(ly)}" ` +
               `stroke="${INK}" stroke-width="${f(st.line)}" fill="none"/>` +
               `<circle cx="${f(p0.x)}" cy="${f(p0.y)}" r="${f(s.font * 0.16)}" fill="${INK}"/>` +
-              `<text x="${f(lx - s.font * 0.3)}" y="${f(ly + s.font * 0.32)}" text-anchor="end" ` +
+              `<text x="${f(lx + s.font * 0.3)}" y="${f(ly + s.font * 0.32)}" text-anchor="start" ` +
               `font-family="${SERIF}" font-size="${f(s.font)}" fill="${INK}">${esc(s.planeLabel)}</text>`;
           }
         }

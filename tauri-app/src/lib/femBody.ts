@@ -437,3 +437,326 @@ export function renderBody(mesh: BodyMesh, bbox: [Vec3, Vec3], o: BodyRenderOpti
 
   return { png, width: canvas.width, height: canvas.height, project, axes };
 }
+
+// ─────────────────────────── the panel as vector ─────────────────────────────
+
+export interface VectorBodyOptions {
+  width: number;
+  height: number;
+  azimuth: number;
+  elevation: number;
+  /** Triangles to keep. The mesh is reduced to this before drawing, because
+   *  every triangle becomes a polygon in the file. */
+  maxTriangles: number;
+  bodyColor: string;
+  bodyOpacity: number;
+  cut?: { axis: 0 | 1 | 2; position: number; keep: "below" | "above" } | null;
+  showPlane: boolean;
+  planeColor: string;
+  planeOpacity: number;
+  planeEdge: string;
+  /** Bounding box to frame on. */
+  bbox: [Vec3, Vec3];
+}
+
+export interface VectorBody {
+  /** SVG fragment in a `0 0 width height` box. */
+  svg: string;
+  width: number;
+  height: number;
+  project: (p: Vec3) => { x: number; y: number };
+  axes: Record<"x" | "y" | "z", { sx: number; sy: number; depth: number }>;
+  triangles: number;
+}
+
+/**
+ * Draw the body as vector geometry rather than as a rendered image.
+ *
+ * A shaded render is a photograph: enlarge it and it turns to porridge, which
+ * is exactly what a reader does to a figure when they want to check something.
+ * Here every facet is a polygon, sorted back to front and filled, so the panel
+ * is as sharp at eight times magnification as it is on the page, and it prints
+ * at the press's resolution rather than at the screen's.
+ *
+ * The price is that the mesh has to be reduced first — a polygon per triangle
+ * means the file grows with the model — so this trades surface detail for being
+ * able to zoom at all. On a scaffold that is the right trade: the shape that
+ * matters is the filament, and a filament survives being drawn with eighty
+ * facets.
+ */
+export function vectorBody(mesh: BodyMesh, o: VectorBodyOptions): VectorBody {
+  const W = Math.max(16, o.width);
+  const H = Math.max(16, o.height);
+  const f2 = (n: number) => (Number.isFinite(n) ? n.toFixed(1) : "0");
+
+  // ── camera ────────────────────────────────────────────────────────────────
+  const az = (o.azimuth * Math.PI) / 180;
+  const el = (o.elevation * Math.PI) / 180;
+  const fwd: Vec3 = [Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)];
+  // Z is up in this application, so the screen's right is the horizontal
+  // perpendicular to the view and its up follows from that.
+  let right: Vec3 = [-fwd[1], fwd[0], 0];
+  const rl = Math.hypot(right[0], right[1], right[2]) || 1;
+  right = [right[0] / rl, right[1] / rl, right[2] / rl];
+  // up = fwd x right, not right x fwd. The other way round is a left-handed
+  // frame: the picture comes out mirrored and the z axis points at the floor.
+  const up: Vec3 = [
+    fwd[1] * right[2] - fwd[2] * right[1],
+    fwd[2] * right[0] - fwd[0] * right[2],
+    fwd[0] * right[1] - fwd[1] * right[0],
+  ];
+
+  const [lo, hi] = o.bbox;
+  const centre: Vec3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+  // Frame on the projected extent of the box, so the body fills the panel
+  // whichever way the camera is turned.
+  let ex = 0;
+  let ey = 0;
+  for (let i = 0; i < 8; i++) {
+    const c: Vec3 = [i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]];
+    const d: Vec3 = [c[0] - centre[0], c[1] - centre[1], c[2] - centre[2]];
+    ex = Math.max(ex, Math.abs(d[0] * right[0] + d[1] * right[1] + d[2] * right[2]));
+    ey = Math.max(ey, Math.abs(d[0] * up[0] + d[1] * up[1] + d[2] * up[2]));
+  }
+  const scale = Math.min(W / (2 * ex * 1.06 || 1), H / (2 * ey * 1.06 || 1));
+  const project = (p: Vec3) => {
+    const d: Vec3 = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+    return {
+      x: W / 2 + (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) * scale,
+      y: H / 2 - (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) * scale,
+    };
+  };
+  const depthOf = (p: Vec3) => p[0] * fwd[0] + p[1] * fwd[1] + p[2] * fwd[2];
+
+  // ── reduce ────────────────────────────────────────────────────────────────
+  const reduced = decimate(mesh, o.maxTriangles);
+  const P = reduced.positions;
+  const I = reduced.indices;
+
+  // ── clip to the kept half ─────────────────────────────────────────────────
+  const tris: { pts: [Vec3, Vec3, Vec3]; depth: number }[] = [];
+  const keepSign = o.cut ? (o.cut.keep === "below" ? -1 : 1) : 0;
+  const side = (p: Vec3) => (o.cut ? (p[o.cut.axis] - o.cut.position) * keepSign : 1);
+  const lerp3 = (a: Vec3, b: Vec3, t: number): Vec3 => [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+  const push = (a: Vec3, b: Vec3, c: Vec3) => {
+    tris.push({ pts: [a, b, c], depth: (depthOf(a) + depthOf(b) + depthOf(c)) / 3 });
+  };
+
+  for (let t = 0; t < I.length; t += 3) {
+    const v: Vec3[] = [0, 1, 2].map((k) => {
+      const i = I[t + k];
+      return [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]] as Vec3;
+    });
+    if (!o.cut) {
+      push(v[0], v[1], v[2]);
+      continue;
+    }
+    const s = v.map(side);
+    const inside = s.filter((x) => x >= 0).length;
+    if (inside === 0) continue;
+    if (inside === 3) {
+      push(v[0], v[1], v[2]);
+      continue;
+    }
+    // Straddling triangles are cut, not dropped: dropping them leaves the cut
+    // ragged at the scale of the mesh instead of flat at the plane.
+    const keep: Vec3[] = [];
+    for (let k = 0; k < 3; k++) {
+      const a = v[k];
+      const b = v[(k + 1) % 3];
+      const sa = s[k];
+      const sb = s[(k + 1) % 3];
+      if (sa >= 0) keep.push(a);
+      if (sa >= 0 !== sb >= 0) keep.push(lerp3(a, b, sa / (sa - sb)));
+    }
+    for (let k = 1; k + 1 < keep.length; k++) push(keep[0], keep[k], keep[k + 1]);
+  }
+
+  // ── the section plane, as one more thing to sort ──────────────────────────
+  let planeQuadPts: Vec3[] | null = null;
+  let planeDepth = 0;
+  if (o.showPlane) {
+    const a = o.cut ? o.cut.axis : 2;
+    const at = o.cut ? o.cut.position : (lo[a] + hi[a]) / 2;
+    const a1 = a === 0 ? 1 : 0;
+    const a2 = a === 2 ? 1 : 2;
+    const pad1 = (hi[a1] - lo[a1]) * 0.04;
+    const pad2 = (hi[a2] - lo[a2]) * 0.04;
+    const mk = (x: number, y: number): Vec3 => {
+      const p: Vec3 = [0, 0, 0];
+      p[a] = at;
+      p[a1] = x;
+      p[a2] = y;
+      return p;
+    };
+    planeQuadPts = [
+      mk(lo[a1] - pad1, lo[a2] - pad2),
+      mk(hi[a1] + pad1, lo[a2] - pad2),
+      mk(hi[a1] + pad1, hi[a2] + pad2),
+      mk(lo[a1] - pad1, hi[a2] + pad2),
+    ];
+    planeDepth = depthOf(mk((lo[a1] + hi[a1]) / 2, (lo[a2] + hi[a2]) / 2));
+  }
+
+  // ── shade and emit, far to near ──────────────────────────────────────────
+  tris.sort((a, b) => b.depth - a.depth);
+  const la = az + 0.6;
+  const le = el + 0.5;
+  const light: Vec3 = [Math.cos(le) * Math.cos(la), Math.cos(le) * Math.sin(la), Math.sin(le)];
+  const base = hexToRgb(o.bodyColor);
+  const parts: string[] = [];
+  let planeDrawn = false;
+
+  const emitPlane = () => {
+    if (!planeQuadPts || planeDrawn) return;
+    planeDrawn = true;
+    const pts = planeQuadPts.map(project).map((p) => `${f2(p.x)},${f2(p.y)}`).join(" ");
+    parts.push(
+      `<polygon points="${pts}" fill="${o.planeColor}" fill-opacity="${o.planeOpacity}" ` +
+        `stroke="${o.planeEdge}" stroke-width="0.9" stroke-linejoin="round"/>`,
+    );
+  };
+
+  for (const tr of tris) {
+    if (planeQuadPts && !planeDrawn && tr.depth < planeDepth) emitPlane();
+    const [a, b, c] = tr.pts;
+    const nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
+    const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+    const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    const lam = Math.abs((nx * light[0] + ny * light[1] + nz * light[2]) / nl);
+    const k = 0.42 + 0.58 * lam;
+    const col = `rgb(${Math.round(base[0] * k)},${Math.round(base[1] * k)},${Math.round(base[2] * k)})`;
+    const pa = project(a);
+    const pb = project(b);
+    const pc = project(c);
+    // A hairline stroke in the fill colour closes the seams between adjacent
+    // polygons; without it the body shows a mesh of pale cracks where the
+    // anti-aliased edges do not quite meet.
+    parts.push(
+      `<polygon points="${f2(pa.x)},${f2(pa.y)} ${f2(pb.x)},${f2(pb.y)} ${f2(pc.x)},${f2(pc.y)}" ` +
+        `fill="${col}" stroke="${col}" stroke-width="0.4"/>`,
+    );
+  }
+  emitPlane();
+
+  const svg =
+    o.bodyOpacity < 0.999
+      ? `<g fill-opacity="${o.bodyOpacity}" stroke-opacity="${o.bodyOpacity}">${parts.join("")}</g>`
+      : parts.join("");
+
+  const axisDir = (k: 0 | 1 | 2) => {
+    const a = project(centre);
+    const e: Vec3 = [centre[0], centre[1], centre[2]];
+    e[k] += Math.max(hi[k] - lo[k], 1) * 0.2;
+    const b = project(e);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return { sx: dx / len, sy: dy / len, depth: fwd[k] };
+  };
+
+  return {
+    svg,
+    width: W,
+    height: H,
+    project,
+    axes: { x: axisDir(0), y: axisDir(1), z: axisDir(2) },
+    triangles: tris.length,
+  };
+}
+
+function hexToRgb(c: string): [number, number, number] {
+  const h = c.replace("#", "");
+  const s = h.length === 3 ? h.split("").map((x) => x + x).join("") : h;
+  return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
+}
+
+/**
+ * Reduce a mesh by clustering its vertices onto a grid.
+ *
+ * Crude next to a proper edge collapse, and right for this job: the target is a
+ * drawing, the feature that matters is a whole filament, and a cluster a
+ * fraction of a filament across cannot merge two of them into one. It runs in a
+ * single pass, which matters when the input is half a million triangles and the
+ * user is dragging a slider.
+ */
+export function decimate(mesh: BodyMesh, maxTriangles: number): BodyMesh {
+  const triCount = mesh.indices.length / 3;
+  if (triCount <= maxTriangles) return mesh;
+
+  const P = mesh.positions;
+  const lo: Vec3 = [Infinity, Infinity, Infinity];
+  const hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < P.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      if (P[i + k] < lo[k]) lo[k] = P[i + k];
+      if (P[i + k] > hi[k]) hi[k] = P[i + k];
+    }
+  }
+  const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+
+  // How fine the grid must be is found by trying: the relation between cell
+  // size and surviving triangles depends on how the surface folds, and guessing
+  // it from a formula is less reliable than measuring it twice.
+  let cells = Math.max(8, Math.round(Math.cbrt(maxTriangles) * 3));
+  let best: BodyMesh | null = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const step = diag / cells;
+    const map = new Map<number, number>();
+    const sx: number[] = [];
+    const sy: number[] = [];
+    const sz: number[] = [];
+    const counts: number[] = [];
+    const remap = new Int32Array(P.length / 3);
+    for (let v = 0; v < P.length / 3; v++) {
+      const ix = Math.floor((P[v * 3] - lo[0]) / step);
+      const iy = Math.floor((P[v * 3 + 1] - lo[1]) / step);
+      const iz = Math.floor((P[v * 3 + 2] - lo[2]) / step);
+      const key = (ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791);
+      let id = map.get(key);
+      if (id === undefined) {
+        id = sx.length;
+        map.set(key, id);
+        sx.push(0);
+        sy.push(0);
+        sz.push(0);
+        counts.push(0);
+      }
+      remap[v] = id;
+      sx[id] += P[v * 3];
+      sy[id] += P[v * 3 + 1];
+      sz[id] += P[v * 3 + 2];
+      counts[id] += 1;
+    }
+    const pos = new Float32Array(sx.length * 3);
+    for (let i = 0; i < sx.length; i++) {
+      const n = counts[i] || 1;
+      pos[i * 3] = sx[i] / n;
+      pos[i * 3 + 1] = sy[i] / n;
+      pos[i * 3 + 2] = sz[i] / n;
+    }
+    const idx: number[] = [];
+    for (let t = 0; t < mesh.indices.length; t += 3) {
+      const a = remap[mesh.indices[t]];
+      const b = remap[mesh.indices[t + 1]];
+      const c = remap[mesh.indices[t + 2]];
+      if (a === b || b === c || c === a) continue;
+      idx.push(a, b, c);
+    }
+    best = {
+      positions: pos,
+      indices: Uint32Array.from(idx),
+      source: mesh.source,
+      tolerance: mesh.tolerance + step * 0.5,
+    };
+    const got = idx.length / 3;
+    if (got <= maxTriangles) break;
+    cells = Math.max(8, Math.round(cells * Math.cbrt(maxTriangles / Math.max(got, 1)) * 0.95));
+  }
+  return best ?? mesh;
+}
