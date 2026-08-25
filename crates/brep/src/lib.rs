@@ -1,6 +1,7 @@
 pub mod toolpath;
 pub mod electrodes;
 pub mod pipeline;
+pub mod section;
 pub mod step_import;
 pub mod step_reader;
 pub mod tessellate;
@@ -16,6 +17,7 @@ pub use electrodes::{
     ElectrodeSpec, Envelope, Plate,
 };
 pub use toolpath::extract_toolpaths;
+pub use section::{plane_axes, section_outline, SectionOptions, SectionOutline};
 pub use step_import::{import_step, mesh_volume, ImportOptions, ImportReport};
 pub use step_reader::read_step_to_brep;
 pub use tessellate::{tessellate_brep, FaceMesh};

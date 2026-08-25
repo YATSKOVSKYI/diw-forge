@@ -60,8 +60,11 @@ fn diamond() -> PShapeScaffoldParams {
         pattern:          ScaffoldPattern::Diamond,
         structure_length: 15.55,
         structure_width:  15.55,
-        filament_spacing: 1.51,
-        u_shape_width:    1.51,
+        // Measured on Grid-for-FEA.stp (the file Maxwell imported): the
+        // perpendicular spacing of adjacent parallel diagonals is 1.5152 mm on
+        // 10 of 12 gaps.  Table 1 rounds it to 1.51.
+        filament_spacing: 1.515,
+        u_shape_width:    1.515,
         diamond_angle_1:  45.0,
         diamond_angle_2:  135.0,
         line_path_radius: 0.50,
@@ -73,11 +76,21 @@ fn diamond() -> PShapeScaffoldParams {
 fn honeycomb() -> PShapeScaffoldParams {
     PShapeScaffoldParams {
         pattern:          ScaffoldPattern::Honeycomb,
-        structure_length: 15.51,
-        structure_width:  15.56,
-        filament_spacing: 2.07,        // hₚ — the row pitch
-        u_shape_width:    2.07,
-        honeycomb_wall_length: 1.0,
+        // Table 1 lists L along the current direction (+y) and W across it; this
+        // generator's `structure_length` is the X extent, so the two swap.
+        // Leff = L0 + 2·te = 16.11 pins L0 = 15.51 to y.
+        structure_length: 15.56,   // paper's W (x)
+        structure_width:  15.51,   // paper's L (y, current direction)
+        // Read straight off the geometry Maxwell imported
+        // (OneDrive/study/MODELS/shienshi/Honey-cumb-test.stp): cylinder radius
+        // 0.275, wall families ±60° from the bond axis, half period 1.039 mm.
+        // → ℓ = 1.039/cos30 = 1.200 and a row pitch of ℓ·(1+sin30) = 1.800, i.e.
+        // a *regular* cell (bond h = 1.200 = ℓ).  Table 1's "hₚ 2.07" is the cell
+        // *width* 2a = 2·ℓ·cos30 = 2.078 — for a grid that equals the filament
+        // pitch, which is why the same column carries both.
+        filament_spacing: 1.80,        // row pitch
+        u_shape_width:    1.80,
+        honeycomb_wall_length: 1.2,
         honeycomb_cell_angle:  120.0,
         line_path_radius: 0.45,
         ..base()

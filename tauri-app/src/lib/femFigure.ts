@@ -453,8 +453,13 @@ export function outlineSvg(d: SectionData, st: SectionStyle, meshPath?: string):
     ? `translate(${f(st.ox)} ${f(st.oy + (d.nv - 1) * st.scale)}) scale(${f(st.scale)} ${f(-st.scale)})`
     : `translate(${f(st.ox)} ${f(st.oy)}) scale(${f(st.scale)})`;
   return (
+    // Round joins as well as round caps. The outline is a closed curve with
+    // corners as sharp as the geometry makes them, and a mitre on a corner of a
+    // couple of degrees — which the union produces wherever two filaments meet
+    // at a shallow angle — throws a spike several times the line width long.
     `<g transform="${flip}" fill="none" stroke="${st.outlineColor}" ` +
-    `stroke-width="${(st.outlineWidth / st.scale).toFixed(4)}" stroke-linecap="round">` +
+    `stroke-width="${(st.outlineWidth / st.scale).toFixed(4)}" ` +
+    `stroke-linecap="round" stroke-linejoin="round">` +
     `<path d="${path}"/></g>`
   );
 }

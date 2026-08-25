@@ -29,6 +29,52 @@ export interface BodyMesh {
   tolerance: number;
 }
 
+// ─────────────────────── the outline, computed in Rust ───────────────────────
+
+/**
+ * Turn the section curves the Rust side returns into one SVG path, in the
+ * slice's grid coordinates.
+ *
+ * The curves arrive in millimetres, in the two model axes the section plane
+ * keeps. The slice frame is axis aligned — `origin` sits at grid (0, 0) and
+ * `du`, `dv` run along those same two axes — so the map is one subtraction and
+ * one division per coordinate.
+ *
+ * Every curve closes with `Z`. That matters beyond tidiness: a closed subpath
+ * joins its last segment to its first with a proper corner, where an open one
+ * leaves two line caps sitting on top of each other, which at a hair's width on
+ * a 300 mm plot is a visible pimple on every pore.
+ */
+export function sectionToGridPath(
+  loops: Float32Array[],
+  closed: boolean[],
+  planeAxes: [number, number],
+  m: SliceMeta,
+): string {
+  const o = m.origin as Vec3;
+  const du = m.du as Vec3;
+  const dv = m.dv as Vec3;
+  const su = Math.hypot(du[0], du[1], du[2]) || 1;
+  const sv = Math.hypot(dv[0], dv[1], dv[2]) || 1;
+  const [a1, a2] = planeAxes;
+  const out: string[] = [];
+  for (let k = 0; k < loops.length; k++) {
+    const l = loops[k];
+    if (l.length < 4) continue;
+    let d = "M";
+    for (let i = 0; i < l.length; i += 2) {
+      const u = (l[i] - o[a1]) / su;
+      const v = (l[i + 1] - o[a2]) / sv;
+      d += `${i ? "L" : ""}${u.toFixed(4)} ${v.toFixed(4)}`;
+    }
+    // Only a curve that actually closed is closed here. Putting `Z` on the rest
+    // would draw a straight line across whatever gap the body has, which is the
+    // one kind of mark a reader would take for geometry.
+    out.push(closed[k] === false ? d : d + "Z");
+  }
+  return out.join("");
+}
+
 // ───────────────────────────── plane × mesh ──────────────────────────────────
 
 /**

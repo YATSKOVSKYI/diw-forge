@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import {
   Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
-  Layers, Scissors, Waves,
+  Layers, Scissors, Waves, Presentation,
 } from "lucide-react";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
@@ -14,7 +14,7 @@ import {
   drawHandle,
 } from "@/lib/figureSvg";
 import { planElectrodePlates } from "@/lib/electrodes";
-import { saveSvgFile, savePngFile, rasterizeSvg } from "@/lib/figureExport";
+import { saveSvgFile, savePngFile, savePptxFile, rasterizeSvg } from "@/lib/figureExport";
 import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
@@ -25,7 +25,7 @@ import {
 } from "@/lib/femFigureBuild";
 import { renderBody, vectorBody, type BodyMesh } from "@/lib/femBody";
 import { ansysBodyRef } from "@/lib/ansysBodyRef";
-import { surface as fetchSurface, loadStep as loadStepBody } from "@/lib/ansysGrid";
+import { surface as fetchSurface, loadStep as loadStepBody, clearBody } from "@/lib/ansysGrid";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly" | "fem";
@@ -47,6 +47,15 @@ const RES = [
 ];
 
 const FIGURE_WIDTH_PT = 720;
+
+/** Raster export densities. A figure is measured in inches on the page, so the
+ *  honest control is dots per inch and not a multiplier. 300 is what journals
+ *  ask for; 600 is what they ask for when the figure is mostly line work. */
+const DPI = [150, 300, 600, 1200];
+
+/** Where the deck's picture goes. `figure` makes the slide the figure's own
+ *  size, which is the one option where nothing is scaled at all. */
+const SLIDES = ["widescreen", "standard", "figure"] as const;
 
 type Proj = (p: [number, number, number]) => Pt;
 type Bounds = { min: [number, number, number]; max: [number, number, number] };
@@ -265,6 +274,8 @@ export function FiguresTab() {
 
   const [type, setType] = useState<FigType>("combined");
   const [resIdx, setResIdx] = useState(1);
+  const [dpiIdx, setDpiIdx] = useState(1);
+  const [slideIdx, setSlideIdx] = useState(0);
   const [lineW, setLineW] = useState(1);
   const [axisW, setAxisW] = useState(1);
   const [fontPt, setFontPt] = useState(12);
@@ -352,7 +363,12 @@ export function FiguresTab() {
   };
 
   const femClearStep = () => {
+    const id = ansysGrid.activeId;
     ansysBodyRef.set(null, null);
+    // The Rust side keeps its own copy for sectioning; clearing one and not the
+    // other would leave the figure drawing an outline from a body the panel no
+    // longer shows.
+    if (id != null) void clearBody(id).catch(() => {});
     setFemStepNote(null);
     setFemBodyEpoch((n) => n + 1);
   };
@@ -1200,17 +1216,62 @@ export function FiguresTab() {
     }
   }
 
-  async function dlPng() {
+  /** The figure as one self-contained SVG: every embedded raster inlined as a
+   *  data URI, so the file carries its own pictures instead of pointing at
+   *  blobs that only exist while the app is running. */
+  function standaloneSvg(): string | null {
     const fig = useApp.getState().figure;
-    if (!fig) return;
+    if (!fig) return null;
+    let svg = fig.svg;
+    for (const [blobUrl, dataUrl] of Object.entries(blobToDataUrlMapRef.current)) {
+      svg = svg.split(blobUrl).join(dataUrl);
+    }
+    return svg;
+  }
+
+  /** The figure's size on the page, in points, read from its own viewBox. */
+  function figureSizePt(svg: string): { w: number; h: number } {
+    const m = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg);
+    const fig = useApp.getState().figure;
+    if (m) return { w: parseFloat(m[1]), h: parseFloat(m[2]) };
+    // Fall back to the raster's aspect at the nominal page width.
+    const h = fig ? (FIGURE_WIDTH_PT * fig.height) / Math.max(1, fig.width) : FIGURE_WIDTH_PT;
+    return { w: FIGURE_WIDTH_PT, h };
+  }
+
+  /** Pixel width for a raster export at the chosen density. */
+  function exportPixels(svg: string): { w: number; h: number } {
+    const pt = figureSizePt(svg);
+    const dpi = DPI[dpiIdx];
+    const w = Math.round((pt.w / 72) * dpi);
+    return { w, h: Math.round((w * pt.h) / pt.w) };
+  }
+
+  async function dlPng() {
+    const svg = standaloneSvg();
+    if (!svg) return;
     try {
-      let svgContent = fig.svg;
-      for (const [blobUrl, dataUrl] of Object.entries(blobToDataUrlMapRef.current)) {
-        svgContent = svgContent.split(blobUrl).join(dataUrl);
-      }
-      const png = await rasterizeSvg(svgContent, fig.width, fig.height);
+      const px = exportPixels(svg);
+      const png = await rasterizeSvg(svg, px.w, px.h);
       const p = await savePngFile(png, `${name}_${type}`);
-      if (p) setStatus({ ok: true, msg: t("figures.saved_png") });
+      if (p) setStatus({ ok: true, msg: t("figures.saved_png", { w: px.w, h: px.h }) });
+    } catch (e) {
+      setStatus({ ok: false, msg: String(e) });
+    }
+  }
+
+  async function dlPptx() {
+    const svg = standaloneSvg();
+    if (!svg) return;
+    try {
+      const pt = figureSizePt(svg);
+      const px = exportPixels(svg);
+      const p = await savePptxFile(svg, pt.w, pt.h, `${name}_${type}`, {
+        slide: SLIDES[slideIdx],
+        pixelWidth: px.w,
+        title: customTitle || `${name} — ${type}`,
+      });
+      if (p) setStatus({ ok: true, msg: t("figures.saved_pptx") });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
     }
@@ -1293,6 +1354,35 @@ export function FiguresTab() {
               <span className={femRows[0].outlineSource === "step" ? "text-emerald-400" : "text-amber-400"}>
                 {t(`femfig.from_${femRows[0].outlineSource}`)}
               </span>
+              {/* Whether the crossings were resolved, and whether the body was
+                  closed enough to resolve them — the two things that decide
+                  whether the section is a section or a pile of outlines. */}
+              {femRows[0].outlineMethod === "union" && (
+                <>
+                  {" · "}
+                  <span className="text-emerald-400">{t("femfig.outline_union")}</span>
+                  {femRows[0].outlineDropped > 0 && (
+                    <span className="opacity-70">
+                      {" "}
+                      ({femRows[0].outlineDropped})
+                    </span>
+                  )}
+                </>
+              )}
+              {femRows[0].outlineMethod === "chain" && (
+                <>
+                  {" · "}
+                  <span className="text-amber-400">{t("femfig.outline_chain")}</span>
+                </>
+              )}
+              {femRows[0].outlineOpen > 0 && (
+                <>
+                  {" · "}
+                  <span className="text-amber-400">
+                    {t("femfig.outline_open", { count: femRows[0].outlineOpen })}
+                  </span>
+                </>
+              )}
             </p>
           )}
           <FemFigureControls
@@ -2182,7 +2272,64 @@ export function FiguresTab() {
           <FileImage className="w-3.5 h-3.5" />
           {t("figures.download_png")}
         </button>
-        <p className="text-[11px] text-muted-foreground mt-1">
+        <button
+          type="button"
+          onClick={dlPptx}
+          disabled={type === "fem" ? !figure : !parsed}
+          className={cn(
+            "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
+            "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",
+          )}
+        >
+          <Presentation className="w-3.5 h-3.5" />
+          {t("figures.download_pptx")}
+        </button>
+
+        {/* Raster density. A figure has a size on the page, so the control that
+            means anything is dots per inch — the number a journal asks for. */}
+        <div className="mt-2.5 space-y-1">
+          <p className="text-[11px] text-muted-foreground">{t("figures.export_dpi")}</p>
+          <div className="grid grid-cols-4 gap-1.5">
+            {DPI.map((d, i) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDpiIdx(i)}
+                className={cn(
+                  "h-7 rounded-md text-[11px] font-medium border transition-colors",
+                  dpiIdx === i
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-card/40 border-border/60 text-muted-foreground hover:bg-accent/40",
+                )}
+              >
+                {d}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-2.5 space-y-1">
+          <p className="text-[11px] text-muted-foreground">{t("figures.export_slide")}</p>
+          <div className="grid grid-cols-3 gap-1.5">
+            {SLIDES.map((k, i) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setSlideIdx(i)}
+                className={cn(
+                  "h-7 rounded-md text-[11px] font-medium border transition-colors",
+                  slideIdx === i
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-card/40 border-border/60 text-muted-foreground hover:bg-accent/40",
+                )}
+              >
+                {t(`figures.slide_${k}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <p className="text-[11px] text-muted-foreground mt-2">
           {t("figures.export_hint")}
         </p>
         {status && (

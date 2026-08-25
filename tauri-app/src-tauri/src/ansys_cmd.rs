@@ -498,7 +498,50 @@ pub async fn ansys_surface(
     })
     .await
     .map_err(|e| format!("surface task failed: {e}"))??;
+
+    // The mask shell stands in for the CAD when there is none, so sections are
+    // cut from it the same way. It only claims the slot if no STEP has been
+    // accepted: an imported body is the better outline and should not be
+    // silently replaced by rebuilding the shell.
+    if crate::ansys_body::get(id).map_or(true, |b| b.source != "step") {
+        if let Some((positions, indices)) = unpack_surface_mesh(&body) {
+            crate::ansys_body::set(
+                id,
+                Some(crate::ansys_body::Body {
+                    positions,
+                    indices,
+                    source: "mask",
+                }),
+            );
+        }
+    }
     packed(&meta, body)
+}
+
+/// Pull the positions and indices back out of the surface blob.
+///
+/// Layout, from `ansys_surface`:
+/// `u32 v | u32 t | f32[v*3] pos | f32[v*3] normal | f32[v] scalar | u32[t*3] idx`
+fn unpack_surface_mesh(blob: &[u8]) -> Option<(Vec<f32>, Vec<u32>)> {
+    if blob.len() < 8 {
+        return None;
+    }
+    let v = u32::from_le_bytes(blob[0..4].try_into().ok()?) as usize;
+    let t = u32::from_le_bytes(blob[4..8].try_into().ok()?) as usize;
+    let pos_at = 8;
+    let idx_at = 8 + v * 28;
+    if blob.len() < idx_at + t * 12 {
+        return None;
+    }
+    let positions = blob[pos_at..pos_at + v * 12]
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .collect();
+    let indices = blob[idx_at..idx_at + t * 12]
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .collect();
+    Some((positions, indices))
 }
 
 /// Load a STEP body and check it against the field's own mask.
@@ -535,6 +578,22 @@ pub async fn ansys_load_step(
     .await
     .map_err(|e| format!("step task failed: {e}"))??;
 
+    // Keep the triangles here too: the figure's section outline is cut from
+    // them, and shipping them back over the IPC for every plane move is what
+    // made that slow enough to matter.
+    crate::ansys_body::set(
+        id,
+        if loaded.report.accepted && !loaded.indices.is_empty() {
+            Some(crate::ansys_body::Body {
+                positions: loaded.positions.clone(),
+                indices: loaded.indices.clone(),
+                source: "step",
+            })
+        } else {
+            None
+        },
+    );
+
     // u32 vcount | u32 tcount | f32[v*3] pos | f32[v*3] normal | u32[t*3] index
     let v = loaded.positions.len() / 3;
     let t = loaded.indices.len() / 3;
@@ -555,6 +614,46 @@ pub async fn ansys_load_step(
         import: loaded.import,
     };
     packed(&meta, body)
+}
+
+/// The outline the plane cuts out of the loaded body.
+///
+/// Not a slice of the mask and not a chain of the raw cut: the boundary of the
+/// material, with the filament crossings resolved. See [`crate::ansys_body`].
+#[tauri::command]
+pub async fn ansys_body_section(
+    id: u64,
+    axis: usize,
+    position: f64,
+    options: crate::ansys_body::SectionRequest,
+) -> Result<tauri::ipc::Response, String> {
+    let (meta, body) = tauri::async_runtime::spawn_blocking(move || {
+        trace("section", &format!("begin id={id} axis={axis} pos={position}"));
+        let r = crate::ansys_body::section(id, axis, position, &options);
+        trace(
+            "section",
+            &match &r {
+                Ok((m, _)) => format!(
+                    "done loops={} open={} dropped={} segs={}",
+                    m.loops.len(),
+                    m.open_chains,
+                    m.interior_dropped,
+                    m.segments
+                ),
+                Err(e) => format!("failed: {e}"),
+            },
+        );
+        r
+    })
+    .await
+    .map_err(|e| format!("section task failed: {e}"))??;
+    packed(&meta, body)
+}
+
+/// Forget the body kept for sectioning, when the user clears the CAD.
+#[tauri::command]
+pub fn ansys_clear_body(id: u64) {
+    crate::ansys_body::set(id, None);
 }
 
 #[tauri::command]

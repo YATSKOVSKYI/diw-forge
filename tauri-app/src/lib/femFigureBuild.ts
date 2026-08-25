@@ -10,7 +10,7 @@
 //
 // Everything except the rendered body is vector. See `femFigure.ts` for why.
 
-import { slice as fetchSlice, glyphs as fetchGlyphs } from "./ansysGrid";
+import { slice as fetchSlice, glyphs as fetchGlyphs, bodySection } from "./ansysGrid";
 import type { GridSummary } from "./ansysGrid";
 import {
   buildSection,
@@ -32,7 +32,7 @@ import {
   type Vec3,
 } from "./femFigure";
 import { assembleFigureSvg, imagePanel, panelLabel, axisTriad, type FigStyle } from "./figureSvg";
-import { sliceMesh, type BodyMesh } from "./femBody";
+import { sliceMesh, sectionToGridPath, type BodyMesh } from "./femBody";
 
 const SERIF = "Times New Roman, Times, serif";
 const INK = "#1c2530";
@@ -111,6 +111,16 @@ export interface FemFigureSettings {
   outlineWidth: number;
   /** Corner-cutting passes over the outline; zero keeps the mask's own line. */
   outlineSmooth: number;
+  /** Millimetres the section outline may be moved by dropping points that lie
+   *  on the line between their neighbours.
+   *
+   *  The cut of a tessellated cylinder repeats the same straight line hundreds
+   *  of times. At two microns — a fifth of the import's own chord tolerance, and
+   *  a fiftieth of a pixel at page size — nothing moves that anyone can see, and
+   *  the exported SVG carries thousands of nodes instead of hundreds of
+   *  thousands, which is the difference between a file Illustrator opens and one
+   *  it stalls on. Zero keeps every point the cut produced. */
+  outlineSimplifyMm: number;
 
   // Plane overlay
   planeColor: string;
@@ -213,6 +223,7 @@ export const DEFAULT_FEM_FIGURE: FemFigureSettings = {
   fillOpacity: 1,
   outlineWidth: 0.6,
   outlineSmooth: 0,
+  outlineSimplifyMm: 0.002,
 
   planeColor: "#2f6fd0",
   planeOpacity: 0.35,
@@ -262,6 +273,16 @@ export interface RowData {
   outline: string;
   /** Where that outline came from, so the figure can be honest about it. */
   outlineSource: "step" | "mask" | "grid";
+  /** How the outline was worked out. `union` is the boundary of the material,
+   *  with filament crossings resolved; `chain` is the raw triangle cut, which
+   *  draws each filament straight through its neighbour and is only used when
+   *  the body could not be sectioned on the Rust side. */
+  outlineMethod: "union" | "chain" | "none";
+  /** Crossing pieces the union removed, and curves that would not close. Both
+   *  are worth showing: the first says the union did something, the second that
+   *  the body has a hole in it. */
+  outlineDropped: number;
+  outlineOpen: number;
 }
 
 /**
@@ -305,14 +326,43 @@ export async function fetchRows(
       gl = null;
     }
     const data = buildSection(sl, gl);
-    const outline = body ? sliceMesh(body, sec.axis, world, sl.meta) : "";
+
+    // The outline comes from the Rust side, which cuts the body and takes the
+    // *union* of what the plane meets. That is the whole difference between a
+    // section and a heap of overlapping filament outlines — see `ansys_body`.
+    let outline = "";
+    let outlineSource: RowData["outlineSource"] = "grid";
+    let outlineMethod: RowData["outlineMethod"] = "none";
+    let outlineDropped = 0;
+    let outlineOpen = 0;
+    try {
+      const cut = await bodySection(id, sec.axis, world, { simplify: s.outlineSimplifyMm });
+      if (cut.loops.length) {
+        outline = sectionToGridPath(cut.loops, cut.meta.closed, cut.meta.planeAxes, sl.meta);
+        outlineSource = cut.meta.source;
+        outlineMethod = "union";
+        outlineDropped = cut.meta.interiorDropped;
+        outlineOpen = cut.meta.openChains;
+      }
+    } catch {
+      // No body registered on the Rust side — an older session, or the mask
+      // surface was never built. The mesh the frontend holds still cuts.
+    }
+    if (!outline && body) {
+      outline = sliceMesh(body, sec.axis, world, sl.meta);
+      outlineSource = body.source;
+      outlineMethod = outline ? "chain" : "none";
+    }
     rows.push({
       section: sec,
       data,
       world,
       quantiles: gl ? gl.meta.magnitudeQuantiles : [],
       outline,
-      outlineSource: outline ? (body!.source === "step" ? "step" : "mask") : "grid",
+      outlineSource: outline ? outlineSource : "grid",
+      outlineMethod,
+      outlineDropped,
+      outlineOpen,
     });
   }
   return rows;
