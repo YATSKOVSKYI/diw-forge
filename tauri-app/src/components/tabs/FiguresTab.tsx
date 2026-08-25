@@ -25,7 +25,8 @@ import {
 } from "@/lib/femFigureBuild";
 import { renderBody, vectorBody, type BodyMesh } from "@/lib/femBody";
 import { ansysBodyRef } from "@/lib/ansysBodyRef";
-import { surface as fetchSurface } from "@/lib/ansysGrid";
+import { surface as fetchSurface, loadStep as loadStepBody } from "@/lib/ansysGrid";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly" | "fem";
 
@@ -310,6 +311,51 @@ export function FiguresTab() {
   const [femSettings, setFemSettings] = useState<FemFigureSettings>({ ...DEFAULT_FEM_FIGURE });
   const [femRows, setFemRows] = useState<RowData[] | null>(null);
   const [femBody, setFemBody] = useState<BodyMesh | null>(null);
+  const [femStepBusy, setFemStepBusy] = useState(false);
+  const [femStepNote, setFemStepNote] = useState<string | null>(null);
+  /** Bumped to re-fetch the body after the CAD source changes. */
+  const [femBodyEpoch, setFemBodyEpoch] = useState(0);
+
+  /** Load the CAD the model was built from, for this field, from here. */
+  const femLoadStep = async () => {
+    const id = ansysGrid.activeId;
+    if (id == null) return;
+    try {
+      const picked = await openDialog({
+        title: t("femfig.load_step"),
+        multiple: false,
+        filters: [{ name: "STEP", extensions: ["step", "stp"] }],
+      });
+      if (typeof picked !== "string") return;
+      setFemStepBusy(true);
+      setFemStepNote(null);
+      const b = await loadStepBody(id, picked, { scale: 1, offset: [0, 0, 0], force: false });
+      setFemStepNote(b.report.verdict);
+      ansysBodyRef.set(
+        id,
+        b.report.accepted && b.indices.length
+          ? {
+              positions: b.positions,
+              indices: b.indices,
+              normals: b.normals,
+              source: "step",
+              tolerance: 0.01,
+            }
+          : null,
+      );
+      setFemBodyEpoch((n) => n + 1);
+    } catch (e) {
+      setFemStepNote(String(e));
+    } finally {
+      setFemStepBusy(false);
+    }
+  };
+
+  const femClearStep = () => {
+    ansysBodyRef.set(null, null);
+    setFemStepNote(null);
+    setFemBodyEpoch((n) => n + 1);
+  };
   const [femBusy, setFemBusy] = useState(false);
   const [femError, setFemError] = useState<string | null>(null);
   const patchFem = (patch: Partial<FemFigureSettings>) =>
@@ -484,6 +530,7 @@ export function FiguresTab() {
     femSettings.arrowBudget,
     femSettings.slabMm,
     femSettings.minMagnitudeFrac,
+    femBodyEpoch,
   ]);
 
   useEffect(() => {
@@ -1046,7 +1093,24 @@ export function FiguresTab() {
     // from — not captured from the viewport. A capture shows whatever the user
     // last switched on, which may be a different model or nothing at all, and
     // it cannot be reproduced from the files the figure claims to describe.
-    const side = Math.round(r.w * 0.42);
+    // The body panel's own resolution, not the export multiplier's: this is the
+    // one part of the figure that cannot be vector, so it is worth the pixels.
+    const side = Math.max(400, Math.round(femSettings.bodyPixels));
+    // Frame on the body's own extent: an imported CAD is not obliged to match
+    // the box the field was exported over.
+    const bodyBox: [[number, number, number], [number, number, number]] = (() => {
+      if (!femBody) return [field.boundsMin, field.boundsMax];
+      const p = femBody.positions;
+      const lo: [number, number, number] = [Infinity, Infinity, Infinity];
+      const hi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < p.length; i += 3) {
+        for (let k = 0; k < 3; k++) {
+          if (p[i + k] < lo[k]) lo[k] = p[i + k];
+          if (p[i + k] > hi[k]) hi[k] = p[i + k];
+        }
+      }
+      return Number.isFinite(lo[0]) ? [lo, hi] : [field.boundsMin, field.boundsMax];
+    })();
     const bodies = femRows.map((row) => {
       if (!femSettings.showBody || !femBody) return null;
       const cut = femSettings.cutBody
@@ -1066,18 +1130,21 @@ export function FiguresTab() {
           planeColor: femSettings.planeColor,
           planeOpacity: femSettings.planeOpacity,
           planeEdge: femSettings.planeColor,
-          bbox: [field.boundsMin, field.boundsMax],
+          bbox: bodyBox,
         });
         return { svg: v.svg, project: v.project, axes: v.axes, width: v.width, height: v.height };
       }
-      return renderBody(femBody, [field.boundsMin, field.boundsMax], {
+      const rb = renderBody(femBody, bodyBox, {
         width: side,
         height: side,
         azimuth: femSettings.bodyAzimuth,
         elevation: femSettings.bodyElevation,
         cut,
         bodyColor: femSettings.bodyColor,
-        bodyOpacity: femSettings.bodyOpacity,
+        opacityBelow: femSettings.bodyOpacity * femSettings.opacityBelow,
+        opacityAbove: femSettings.cutBody
+          ? 0
+          : femSettings.bodyOpacity * femSettings.opacityAbove,
         cutColor: femSettings.planeColor,
         background: null,
         capCut: femSettings.capCut,
@@ -1085,10 +1152,21 @@ export function FiguresTab() {
         planeColor: femSettings.planeColor,
         planeOpacity: femSettings.planeOpacity,
       });
+      return rb
+        ? {
+            png: rb.png,
+            project: rb.project,
+            axes: rb.axes,
+            width: rb.width,
+            height: rb.height,
+            visibleAt: rb.visibleAt,
+          }
+        : null;
     });
 
     const scale = scaleFromRows(femRows, femSettings);
     const out = buildFemFigureSvg({
+      bodyBBox: bodyBox,
       rows: femRows,
       scale,
       settings: femSettings,
@@ -1222,6 +1300,11 @@ export function FiguresTab() {
             onChange={patchFem}
             boundsMin={ansysFields.find((f) => f.id === ansysGrid.activeId)?.boundsMin ?? null}
             boundsMax={ansysFields.find((f) => f.id === ansysGrid.activeId)?.boundsMax ?? null}
+            bodySource={femBody?.source ?? null}
+            onLoadStep={() => void femLoadStep()}
+            onClearStep={femClearStep}
+            stepBusy={femStepBusy}
+            stepNote={femStepNote}
           />
         </>
       )}

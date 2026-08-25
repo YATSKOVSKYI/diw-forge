@@ -161,12 +161,20 @@ export interface BodyRenderOptions {
   /** Camera direction, in degrees. */
   azimuth: number;
   elevation: number;
-  /** Cut the body at this plane and drop the near half. */
+  /** The section plane. The body is always drawn in both halves; how solid
+   *  each half is decides whether it reads as a cut or as a see-through. */
   cut?: { axis: 0 | 1 | 2; position: number; keep: "below" | "above" } | null;
   bodyColor: string;
-  /** How solid the body is drawn. Below 1 the section's arrows show through,
-   *  which is the whole point of drawing them inside it. */
-  bodyOpacity: number;
+  /** How solid each half is drawn, on the near and far side of the plane.
+   *
+   *  Two numbers rather than one because they answer different questions. The
+   *  half the section sits on wants to be solid — it is the model. The half in
+   *  front of it wants to be faint — it is what would otherwise be in the way.
+   *  Setting the front half to zero gives the usual cut-open view; leaving it
+   *  at a fifth keeps the whole model in the picture with the section legible
+   *  through it. */
+  opacityBelow: number;
+  opacityAbove: number;
   cutColor: string;
   background: string | null;
   /** Draw the cut face filled, so the section reads as a face and not a hole. */
@@ -185,6 +193,16 @@ export interface RenderedBody {
   project: (p: Vec3) => { x: number; y: number };
   /** Screen direction and toward-viewer depth of each world axis. */
   axes: Record<"x" | "y" | "z", { sx: number; sy: number; depth: number }>;
+  /**
+   * Is this world point in front of the body, or buried inside it?
+   *
+   * Annotations are drawn on top of the render, so without this every arrow on
+   * the section shows through the solid it is inside — the panel then reads as
+   * a field floating over a model rather than as a field *in* one. With it the
+   * arrows appear where the material has a pore and hide where it does not,
+   * which is what makes the panel look like a section through a real body.
+   */
+  visibleAt: (p: Vec3) => boolean;
 }
 
 /**
@@ -231,28 +249,50 @@ export function renderBody(mesh: BodyMesh, bbox: [Vec3, Vec3], o: BodyRenderOpti
   geom.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
   if (!mesh.normals) geom.computeVertexNormals();
 
+  // The clipping used by the cap and the depth pass: the plane that bounds the
+  // solid half.
   const planes: THREE.Plane[] = [];
   if (o.cut) {
     const n = new THREE.Vector3();
-    n.setComponent(o.cut.axis, o.cut.keep === "below" ? -1 : 1);
-    planes.push(new THREE.Plane(n, o.cut.keep === "below" ? o.cut.position : -o.cut.position));
+    n.setComponent(o.cut.axis, -1);
+    planes.push(new THREE.Plane(n, o.cut.position));
   }
 
-  const translucent = o.bodyOpacity < 0.995;
-  const mat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(o.bodyColor),
-    roughness: 0.62,
-    metalness: 0.05,
-    side: THREE.DoubleSide,
-    clippingPlanes: planes.length ? planes : undefined,
-    clipShadows: false,
-    transparent: translucent,
-    opacity: o.bodyOpacity,
-    // A translucent solid drawn with depth writing hides whatever is behind it
-    // anyway, which defeats making it translucent in the first place.
-    depthWrite: !translucent,
-  });
-  scene.add(new THREE.Mesh(geom, mat));
+  // One mesh per half, each clipped to its own side of the plane.
+  const addHalf = (side: "below" | "above", opacity: number) => {
+    if (opacity <= 0.004) return null;
+    const cp: THREE.Plane[] = [];
+    if (o.cut) {
+      const n = new THREE.Vector3();
+      n.setComponent(o.cut.axis, side === "below" ? -1 : 1);
+      cp.push(new THREE.Plane(n, side === "below" ? o.cut.position : -o.cut.position));
+    } else if (side === "above") {
+      return null; // no plane: one mesh is enough
+    }
+    const translucent = opacity < 0.995;
+    const m = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(o.bodyColor),
+      roughness: 0.62,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+      clippingPlanes: cp.length ? cp : undefined,
+      clipShadows: false,
+      transparent: translucent,
+      opacity,
+      // A translucent solid that writes depth hides whatever is behind it
+      // anyway, which defeats making it translucent in the first place.
+      depthWrite: !translucent,
+    });
+    const mesh = new THREE.Mesh(geom, m);
+    // Solid parts first, then the faint ones over the top.
+    mesh.renderOrder = translucent ? 2 : 0;
+    scene.add(mesh);
+    disposables.push(m);
+    return { mesh, opacity, planes: cp };
+  };
+  const below = addHalf("below", o.opacityBelow);
+  const above = addHalf("above", o.opacityAbove);
+  const mat = new THREE.MeshStandardMaterial();
 
   // The cut face, drawn with a stencil.
   //
@@ -262,8 +302,10 @@ export function renderBody(mesh: BodyMesh, bbox: [Vec3, Vec3], o: BodyRenderOpti
   // exactly where the ray from the camera is inside solid, and the quad is then
   // drawn only there. That is what makes the panel read as a sectioned body
   // rather than as a body with a blue lid on it.
+  // Only meaningful when the far half is not drawn: otherwise the cap would
+  // cover the very thing it is standing in for.
   const capScenes: THREE.Scene[] = [];
-  if (o.cut && o.capCut) {
+  if (o.cut && o.capCut && o.opacityAbove <= 0.02) {
     const stencilScene = new THREE.Scene();
     const mkStencil = (side: THREE.Side, op: THREE.StencilOp) => {
       const m = new THREE.MeshBasicMaterial({
@@ -396,6 +438,55 @@ export function renderBody(mesh: BodyMesh, bbox: [Vec3, Vec3], o: BodyRenderOpti
   // which writes no colour; then the cap, with depth testing off so it paints
   // over the opening the clip left. Drawing the cap before the body puts it
   // behind everything and it never appears.
+  // Depth of the body alone — not the plane, not the cut face, neither of which
+  // should hide anything — read back once so the annotations can be occluded.
+  const DW = 1024;
+  const depthTarget = new THREE.WebGLRenderTarget(DW, DW);
+  const depthScene = new THREE.Scene();
+  const depthMat = new THREE.MeshDepthMaterial({
+    depthPacking: THREE.RGBADepthPacking,
+    side: THREE.DoubleSide,
+  });
+  // Only a half solid enough to hide something is allowed to hide anything. A
+  // faint upper half is there to be seen through, and letting it swallow the
+  // arrows underneath would undo the point of making it faint.
+  const OPAQUE_ENOUGH = 0.85;
+  for (const part of [below, above]) {
+    if (!part || part.opacity < OPAQUE_ENOUGH) continue;
+    const dm = depthMat.clone();
+    dm.clippingPlanes = part.planes.length ? part.planes : null;
+    depthScene.add(new THREE.Mesh(geom, dm));
+    disposables.push(dm);
+  }
+  renderer.setRenderTarget(depthTarget);
+  renderer.setClearColor(0xffffff, 1);
+  renderer.clear(true, true, true);
+  renderer.render(depthScene, cam);
+  const depthPixels = new Uint8Array(DW * DW * 4);
+  renderer.readRenderTargetPixels(depthTarget, 0, 0, DW, DW, depthPixels);
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(0x000000, 0);
+
+  const vpm = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+  const visibleAt = (p: Vec3) => {
+    const v = new THREE.Vector3(p[0], p[1], p[2]).applyMatrix4(vpm);
+    const px = Math.round(((v.x + 1) / 2) * (DW - 1));
+    // readRenderTargetPixels hands back rows bottom-up, which is the same way
+    // up as normalised device coordinates — so no flip here.
+    const py = Math.round(((v.y + 1) / 2) * (DW - 1));
+    if (px < 0 || py < 0 || px >= DW || py >= DW) return true;
+    const o = (py * DW + px) * 4;
+    const packed =
+      depthPixels[o] / 255 +
+      depthPixels[o + 1] / 65025 +
+      depthPixels[o + 2] / 16581375 +
+      depthPixels[o + 3] / 4228250625;
+    const z01 = (v.z + 1) / 2;
+    // A small bias: an arrow sits exactly on the wall it is drawn against as
+    // often as not, and an exact comparison flickers along every surface.
+    return z01 <= packed + 0.0015;
+  };
+
   renderer.autoClear = false;
   renderer.clear(true, true, true);
   renderer.render(scene, cam);
@@ -432,10 +523,16 @@ export function renderBody(mesh: BodyMesh, bbox: [Vec3, Vec3], o: BodyRenderOpti
 
   geom.dispose();
   mat.dispose();
+  depthMat.dispose();
+  depthTarget.dispose();
   for (const d of disposables) d.dispose();
+  // A WebGL context is a scarce resource and this runs on every slider move;
+  // browsers keep only a handful alive and silently kill the oldest, which
+  // would leave an earlier panel blank.
+  renderer.forceContextLoss();
   renderer.dispose();
 
-  return { png, width: canvas.width, height: canvas.height, project, axes };
+  return { png, width: canvas.width, height: canvas.height, project, axes, visibleAt };
 }
 
 // ─────────────────────────── the panel as vector ─────────────────────────────
