@@ -163,6 +163,43 @@ pub fn save_binary_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
     fs::write(&path, bytes).map_err(|e| format!("save failed: {e}"))
 }
 
+/// Save a file the frontend hands over as base64.
+///
+/// The plain byte-array command turns every byte into a JSON number on the way
+/// across, which is fine for a few kilobytes and stalls the WebView on a
+/// twenty-megabyte deck. One base64 string is a third larger on the wire and
+/// hundreds of times cheaper to serialise.
+#[tauri::command]
+pub fn save_base64_file(path: String, data: String) -> Result<(), String> {
+    let bytes = decode_base64(&data)?;
+    fs::write(&path, bytes).map_err(|e| format!("save failed: {e}"))
+}
+
+fn decode_base64(s: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut acc: u32 = 0;
+    let mut bits = 0u32;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            // Padding and any wrapping the encoder inserted carry no bits.
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return Err(format!("not base64: byte {c:#x}")),
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Ok(out)
+}
+
 // ── Mesh building ───────────────────────────────────────────────────────────
 
 /// SoA mesh representation sent to the Three.js viewport.  Each array holds

@@ -469,6 +469,68 @@ export interface StepBody {
 
 /** Load a CAD body and check it against the field's mask.
  *  Geometry comes back empty when the check fails — the report always says why. */
+/** The outline a plane cuts out of the loaded body, as closed curves. */
+export interface SectionMeta {
+  /** `step` when the curves came from imported CAD, `mask` from the export's
+   *  own validity mask. */
+  source: "step" | "mask";
+  axis: number;
+  position: number;
+  /** Points in each curve, in order. */
+  loops: number[];
+  /** Whether each curve closed. One that did not is where the body has a gap. */
+  closed: boolean[];
+  segments: number;
+  /** Curves that did not close — non-zero only when the body has a hole. */
+  openChains: number;
+  /** Cut pieces dropped as interior: the filament crossings that used to be
+   *  drawn straight through one another. */
+  interiorDropped: number;
+  /** The two model axes the coordinates are in. */
+  planeAxes: [number, number];
+}
+
+export interface SectionOutline {
+  meta: SectionMeta;
+  /** One curve per entry, as `[x0, y0, x1, y1, ...]` in millimetres. */
+  loops: Float32Array[];
+}
+
+/**
+ * Cut the loaded body with a plane and get back the boundary of the material.
+ *
+ * Not the same thing as chaining the raw triangle cut. A fused scaffold is
+ * exported as overlapping Z-band shells, so the raw cut draws each filament's
+ * own outline straight through its neighbour's at every crossing; this returns
+ * the union, which is what a section is.
+ */
+export async function bodySection(
+  id: number,
+  axis: 0 | 1 | 2,
+  position: number,
+  options: { weld?: number; simplify?: number; raw?: boolean } = {},
+): Promise<SectionOutline> {
+  const resp = await invoke<ArrayBuffer | ArrayBufferView>("ansys_body_section", {
+    id,
+    axis,
+    position,
+    options,
+  });
+  const { meta, buf, offset } = unpack<SectionMeta>(resp);
+  let o = offset;
+  const loops: Float32Array[] = [];
+  for (const n of meta.loops) {
+    loops.push(floats(buf, o, n * 2));
+    o += n * 8;
+  }
+  return { meta, loops };
+}
+
+/** Forget the body kept for sectioning. */
+export function clearBody(id: number): Promise<void> {
+  return invoke<void>("ansys_clear_body", { id });
+}
+
 export async function loadStep(
   id: number,
   path: string,

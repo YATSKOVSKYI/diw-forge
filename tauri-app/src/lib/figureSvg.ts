@@ -30,8 +30,11 @@ function esc(s: string): string {
   return s.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]!));
 }
 
-const f = (n: number) => n.toFixed(1);
-const pt = (n: number) => `${n.toFixed(1)}`;
+// Two decimals of a point — a third of a micron on the page. One decimal is
+// 35 µm, which is a tenth of a pixel at 300 dpi and a visible step once the
+// figure is enlarged, and the extra digit costs a few kilobytes.
+const f = (n: number) => n.toFixed(2);
+const pt = (n: number) => `${n.toFixed(2)}`;
 
 export function drawHandle(pt: Pt, k: number): string {
   const size = 5.5 * k;
@@ -46,11 +49,18 @@ export function labelWidth(labelSvg: string, fs: number): number {
   return Math.max(fs * 0.9, plain.length * fs * 0.58);
 }
 
-/** Italic symbol + optional subscript, e.g. h, "p" -> h_p. */
+/** Italic symbol + optional subscript, e.g. h, "p" -> h_p.
+ *
+ *  The subscript is dropped with `dy` rather than `baseline-shift`. Browsers
+ *  honour either; PowerPoint and Illustrator ignore `baseline-shift` and set the
+ *  subscript on the baseline, which turns h_p into "hp" in the one place the
+ *  figure is most likely to end up. `dy` is understood everywhere. The drop is
+ *  not cancelled afterwards, which is safe because the result is always a whole
+ *  label; anything appended to it would inherit the shift. */
 export function symTspan(base: string, sub?: string): string {
   const b = `<tspan font-style="italic">${esc(base)}</tspan>`;
   const s = sub
-    ? `<tspan font-style="italic" baseline-shift="sub" font-size="0.66em">${esc(sub)}</tspan>`
+    ? `<tspan font-style="italic" font-size="0.66em" dy="0.26em">${esc(sub)}</tspan>`
     : "";
   return b + s;
 }

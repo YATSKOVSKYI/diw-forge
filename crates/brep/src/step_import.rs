@@ -55,6 +55,14 @@ use serde::Serialize;
 
 use crate::tessellate::FaceMesh;
 
+thread_local! {
+    /// Entity id of the face being meshed, so a dump can name it.
+    static DUMP_FACE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Boundary loops discarded because they lie outside the face they were
+    /// attached to. Counted rather than hidden: it is a fault in the file.
+    static STRAY_LOOPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 const TAU: f64 = std::f64::consts::TAU;
 const PI: f64 = std::f64::consts::PI;
 
@@ -100,6 +108,20 @@ pub struct ImportReport {
     /// opposite ways. Zero for a consistently oriented solid; anything else
     /// means part of the model is inside-out.
     pub inconsistent_edges: usize,
+    /// Openings left by loops the file put on the wrong face, closed with a
+    /// patch so the mesh is a solid again. Each is smaller than a filament and
+    /// lies inside the material, so a section never draws one.
+    pub capped_holes: usize,
+    /// Triangles whose winding disagreed with the surface normal the file
+    /// states, and which were turned round to match. A face triangulated in its
+    /// own parameter space comes out wound whichever way that space happens to
+    /// run; the normal is the file's own statement of which side is out, so it
+    /// is the one to believe.
+    pub rewound_triangles: usize,
+    /// Boundary loops the file attached to a face they are not on, and which
+    /// were therefore ignored. Non-zero means the STEP is malformed, not that
+    /// the import went wrong.
+    pub stray_loops: usize,
     /// Faces the importer refused to draw, grouped by reason with counts.
     pub failures: Vec<String>,
     /// Anything else worth knowing — unsupported entities, ignored assemblies.
@@ -1500,12 +1522,14 @@ impl<'a> Builder<'a> {
                 }
             }
 
+            DUMP_FACE.with(|c| c.set(*fid));
             match mesh_face(&surf, &rings, f.same_sense, &self.opts) {
                 Ok((pos, nor, idx)) => {
                     if idx.is_empty() {
                         self.fail("face produced no triangles");
                         continue;
                     }
+
                     for p in &pos {
                         lo[0] = lo[0].min(p.x);
                         lo[1] = lo[1].min(p.y);
@@ -1539,6 +1563,12 @@ impl<'a> Builder<'a> {
             self.report.bbox_min = lo;
             self.report.bbox_max = hi;
         }
+        // Order matters: an opening is only recognisable once the faces round
+        // it agree which way is out, and the patches themselves then have to be
+        // turned to match, so the repair runs either side of the capping.
+        self.report.rewound_triangles = orient_solid(&mut self.out);
+        self.report.capped_holes = close_small_holes(&mut self.out, lo, hi);
+        self.report.rewound_triangles += orient_solid(&mut self.out);
         let (open, bad) = mesh_defects(&self.out);
         self.report.open_edges = open;
         self.report.inconsistent_edges = bad;
@@ -1567,6 +1597,13 @@ impl<'a> Builder<'a> {
     }
 
     fn finish(mut self) -> (Vec<FaceMesh>, ImportReport) {
+        self.report.stray_loops = STRAY_LOOPS.with(|c| c.replace(0));
+        if self.report.stray_loops > 0 {
+            self.report.warnings.push(format!(
+                "{} boundary loop(s) sat outside the face they were attached to and were ignored",
+                self.report.stray_loops
+            ));
+        }
         let mut fails: Vec<(String, usize)> = self.fail_reasons.into_iter().collect();
         fails.sort_by(|a, b| b.1.cmp(&a.1));
         self.report.failures = fails
@@ -1576,10 +1613,11 @@ impl<'a> Builder<'a> {
 
         let mut warns: Vec<(String, usize)> = self.warn_set.into_iter().collect();
         warns.sort_by(|a, b| b.1.cmp(&a.1));
-        self.report.warnings = warns
-            .into_iter()
-            .map(|(r, n)| if n > 1 { format!("{r} (x{n})") } else { r })
-            .collect();
+        self.report.warnings.extend(
+            warns
+                .into_iter()
+                .map(|(r, n)| if n > 1 { format!("{r} (x{n})") } else { r }),
+        );
 
         (self.out, self.report)
     }
@@ -1686,13 +1724,26 @@ fn mesh_face(surf: &Surf, rings3: &[Vec<Point3>], same_sense: bool, opts: &Impor
 
     // A band: two boundaries that each go once round the surface, with the
     // material between them. Cylinders and fillets are almost all of this.
-    let axis = if wraps_u == 2 && wraps_v == 0 {
+    let mut axis = if wraps_u == 2 && wraps_v == 0 {
         Some(0usize)
     } else if wraps_v == 2 && wraps_u == 0 {
         Some(1usize)
     } else {
         None
     };
+    // A torus whose tube is fatter than the ring it is swept round — the tight
+    // corner of a serpentine — folds through its own axis, and there the second
+    // parameter is undefined for a moment. A boundary that crosses that moment
+    // picks up a spurious turn in the *other* direction, so a face that is a
+    // plain band round one of them looks like it wraps both. Judge it by the
+    // direction both boundaries agree on and let the band code have it.
+    if axis.is_none() && rings.len() == 2 {
+        if rings.iter().all(|r| r.wrap_v != 0) {
+            axis = Some(1);
+        } else if rings.iter().all(|r| r.wrap_u != 0) {
+            axis = Some(0);
+        }
+    }
     if let Some(axis) = axis {
         // With no holes the band is a clean quad strip, which is both cheaper
         // and better shaped than anything a triangulator would produce.
@@ -1723,6 +1774,32 @@ fn mesh_face(surf: &Surf, rings3: &[Vec<Point3>], same_sense: bool, opts: &Impor
         }
     }
     if wraps_u > 0 || wraps_v > 0 {
+        if std::env::var("STEP_IMPORT_DUMP").is_ok() {
+            eprintln!(
+                "[wrap] face #{} rings={} wraps_u={} wraps_v={}",
+                DUMP_FACE.with(|c| c.get()),
+                rings.len(),
+                wraps_u,
+                wraps_v
+            );
+            for (i, r) in rings.iter().enumerate() {
+                let bb = |k: usize| {
+                    let lo = r.uv.iter().map(|q| q[k]).fold(f64::MAX, f64::min);
+                    let hi = r.uv.iter().map(|q| q[k]).fold(f64::MIN, f64::max);
+                    (lo, hi)
+                };
+                let (u0, u1) = bb(0);
+                let (v0, v1) = bb(1);
+                let z0 = r.pts.iter().map(|p| p.z).fold(f64::MAX, f64::min);
+                let z1 = r.pts.iter().map(|p| p.z).fold(f64::MIN, f64::max);
+                eprintln!(
+                    "        ring{i} n={} wrap=({},{}) u[{u0:.3},{u1:.3}] v[{v0:.3},{v1:.3}] z[{z0:.3},{z1:.3}]",
+                    r.uv.len(),
+                    r.wrap_u,
+                    r.wrap_v
+                );
+            }
+        }
         return Err(format!(
             "boundary wraps the surface {} time(s) in a pattern the importer cannot close",
             wraps_u + wraps_v
@@ -2565,8 +2642,44 @@ fn mesh_contours(
     }
 
     let outer = contours[0].clone();
-    let holes: Vec<Vec<usize>> = contours[1..].to_vec();
-    let mut tris = match triangulate(&uv, &outer, &holes) {
+    let mut holes: Vec<Vec<usize>> = contours[1..].to_vec();
+
+    // Loops the file attached to this face that are not on it.
+    //
+    // A scaffold exporter hands the *straight cylinder* of a filament the
+    // crossing window that belongs to the elbow beside it: the loop sits past
+    // the face's own end circle, at a negative axial parameter. A hole outside
+    // the outline has no reading — it encloses none of this face — and keeping
+    // it leaves an outline no triangulator can close, which is why the entire
+    // face used to be dropped. That is what emptied the section outline at
+    // every crossing. Dropping the stray loop keeps the face.
+    let strays = holes.len();
+    holes.retain(|h| h.iter().any(|&i| point_in_polygon(&uv, &outer, uv[i])));
+    let strays = strays - holes.len();
+    if strays > 0 {
+        STRAY_LOOPS.with(|c| c.set(c.get() + strays));
+    }
+
+    let mut tris = match triangulate(&uv, &outer, &holes)
+        .or_else(|e| {
+            // A window that straddles the face's own rim is not a hole at all —
+            // it is a notch, and the file states it as a loop crossing the
+            // outline. Triangulating the face without it leaves a patch of
+            // surface where a neighbour passes through; that is a fraction of a
+            // millimetre of skin inside another solid, which the section's
+            // union absorbs and the render never shows. Losing the whole face
+            // instead leaves a hole a millimetre wide in the outline.
+            let kept: Vec<Vec<usize>> = holes
+                .iter()
+                .filter(|h| !loop_crosses(&uv, &outer, h))
+                .cloned()
+                .collect();
+            if kept.len() == holes.len() {
+                return Err(e);
+            }
+            STRAY_LOOPS.with(|c| c.set(c.get() + holes.len() - kept.len()));
+            triangulate(&uv, &outer, &kept)
+        }) {
         Ok(t) => t,
         Err(e) => {
             // A face the triangulator gave up on is worth looking at rather
@@ -2575,11 +2688,15 @@ fn mesh_contours(
                 let mut txt = String::new();
                 for (li, c) in contours.iter().enumerate() {
                     for &i in c {
-                        txt.push_str(&format!("{li} {:.9} {:.9}
-", uv[i][0], uv[i][1]));
+                        txt.push_str(&format!(
+                            "{li} {:.9} {:.9} {:.6} {:.6} {:.6}
+",
+                            uv[i][0], uv[i][1], pos[i].x, pos[i].y, pos[i].z
+                        ));
                     }
                 }
-                let n = std::time::SystemTime::now()
+                let n = DUMP_FACE.with(|c| c.get());
+                let _unused = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.subsec_nanos())
                     .unwrap_or(0);
@@ -2816,7 +2933,28 @@ fn triangulate(pts: &[[f64; 2]], outer: &[usize], holes: &[Vec<usize>]) -> Resul
             .ok_or_else(|| format!("cannot bridge a hole into the outline ({} holes)", hs.len()))?;
     }
 
+    ear_clip(pts, poly).ok_or_else(|| {
+        format!(
+            "outline crosses itself and could not be split ({} points, {} holes)",
+            outer.len(),
+            holes.len()
+        )
+    })
+}
+
+/// Ear clipping over one already-bridged ring.
+///
+/// When no ear is left the ring is **split** on a valid diagonal and each half
+/// clipped on its own, which is what carries the awkward cases — a band cut
+/// open with a dozen crossing windows bridged into it leaves configurations
+/// where every remaining corner is blocked by the far side of a bridge, and
+/// giving up there costs the whole face. Only a ring that has no valid diagonal
+/// at all comes back `None`.
+fn ear_clip(pts: &[[f64; 2]], poly: Vec<usize>) -> Option<Vec<[usize; 3]>> {
     let mut idx = poly;
+    if idx.len() < 3 {
+        return Some(Vec::new());
+    }
     let mut out = Vec::with_capacity(idx.len());
     let mut guard = idx.len() * idx.len() + 16;
     let mut scan = 0usize; // where the last ear was taken from
@@ -2869,25 +3007,80 @@ fn triangulate(pts: &[[f64; 2]], outer: &[usize], holes: &[Vec<usize>]) -> Resul
                 break;
             }
         }
-        let (i, tri) = cut.ok_or_else(|| {
-            format!(
-                "outline crosses itself: no ear left with {} of {} points remaining, {} holes",
-                idx.len(),
-                outer.len(),
-                holes.len()
-            )
-        })?;
+        let (i, tri) = match cut {
+            Some(c) => c,
+            None => {
+                // Nothing left to bite off: cut the ring in two and clip the
+                // halves. Each half is a smaller ring of the same material, so
+                // the triangles still tile exactly the region the boundary
+                // encloses.
+                let (a, b) = split_ring(pts, &idx)?;
+                out.extend(ear_clip(pts, a)?);
+                out.extend(ear_clip(pts, b)?);
+                out.retain(|t| cross2(pts[t[0]], pts[t[1]], pts[t[2]]).abs() > 0.0);
+                return Some(out);
+            }
+        };
         out.push(tri);
         idx.remove(i);
         scan = if i == 0 { 0 } else { i - 1 };
         guard -= 1;
         if guard == 0 {
-            return Err("triangulation did not terminate".into());
+            return None;
         }
     }
     out.push([idx[0], idx[1], idx[2]]);
     out.retain(|t| cross2(pts[t[0]], pts[t[1]], pts[t[2]]).abs() > 0.0);
-    Ok(out)
+    Some(out)
+}
+
+/// Cut a ring in two along a diagonal that stays inside it.
+///
+/// The diagonal must not cross any edge of the ring and must run through the
+/// interior rather than round the outside, which is the whole difficulty: on a
+/// bridged ring the two copies of a bridge vertex sit on top of each other, so
+/// "inside" cannot be judged from the corner alone and the midpoint is tested
+/// against the ring itself.
+fn split_ring(pts: &[[f64; 2]], idx: &[usize]) -> Option<(Vec<usize>, Vec<usize>)> {
+    let n = idx.len();
+    let mut best: Option<(f64, usize, usize)> = None;
+    for i in 0..n {
+        for j in (i + 2)..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (pa, pb) = (pts[idx[i]], pts[idx[j]]);
+            if pa == pb {
+                continue;
+            }
+            let mid = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5];
+            if !point_in_polygon(pts, idx, mid) {
+                continue;
+            }
+            let mut clear = true;
+            for k in 0..n {
+                let (q1, q2) = (pts[idx[k]], pts[idx[(k + 1) % n]]);
+                if segments_cross(pa, pb, q1, q2) {
+                    clear = false;
+                    break;
+                }
+            }
+            if !clear {
+                continue;
+            }
+            // Prefer a short diagonal: it splits the ring into two pieces that
+            // are each still fat, rather than shaving a sliver off one end.
+            let d = (pa[0] - pb[0]).hypot(pa[1] - pb[1]);
+            if best.map_or(true, |(bd, _, _)| d < bd) {
+                best = Some((d, i, j));
+            }
+        }
+    }
+    let (_, i, j) = best?;
+    let a: Vec<usize> = idx[i..=j].to_vec();
+    let mut b: Vec<usize> = idx[j..].to_vec();
+    b.extend_from_slice(&idx[..=i]);
+    Some((a, b))
 }
 
 fn is_ear(pts: &[[f64; 2]], idx: &[usize], at: usize, a: usize, b: usize, c: usize, relaxed: bool) -> bool {
@@ -3043,6 +3236,385 @@ fn simple_outline(outer: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> bool {
         }
     }
     true
+}
+
+/// Close the small openings a mis-attached loop leaves behind.
+///
+/// When a face is handed a window that belongs to its neighbour, dropping the
+/// window keeps the face — but the *other* face still stops at that window's
+/// rim, so the shell has a hole the size of one filament crossing. A hole is
+/// fatal to reading the mesh as a solid: a plane through it produces a curve
+/// with two loose ends, and a section drawn from that has a line running off
+/// across the picture.
+///
+/// The patch is flat where the true surface is slightly curved, by well under a
+/// tenth of a millimetre on a 0.55 mm filament — and it sits *inside* the
+/// material, between two filaments that overlap there, so no section and no
+/// silhouette ever shows it. What it buys is a mesh that closes.
+///
+/// Only openings small enough to be one of these is closed. A genuinely open
+/// model — a surface that was never a solid — keeps its boundary and is
+/// reported rather than quietly lidded.
+fn close_small_holes(faces: &mut Vec<FaceMesh>, lo: [f64; 3], hi: [f64; 3]) -> usize {
+    if faces.is_empty() {
+        return 0;
+    }
+    const Q: f64 = 1e6;
+    let key = |x: f32, y: f32, z: f32| -> (i64, i64, i64) {
+        (
+            (x as f64 * Q).round() as i64,
+            (y as f64 * Q).round() as i64,
+            (z as f64 * Q).round() as i64,
+        )
+    };
+    let un = |k: (i64, i64, i64)| [k.0 as f64 / Q, k.1 as f64 / Q, k.2 as f64 / Q];
+
+    // Directed edge counts over welded positions.
+    let mut count: HashMap<((i64, i64, i64), (i64, i64, i64)), i32> = HashMap::new();
+    let mut solid_of: HashMap<(i64, i64, i64), u32> = HashMap::new();
+    for f in faces.iter() {
+        for t in f.indices.chunks_exact(3) {
+            let k = |i: u32| {
+                let a = i as usize * 3;
+                key(f.positions[a], f.positions[a + 1], f.positions[a + 2])
+            };
+            let (ka, kb, kc) = (k(t[0]), k(t[1]), k(t[2]));
+            for (x, y) in [(ka, kb), (kb, kc), (kc, ka)] {
+                if x == y {
+                    continue;
+                }
+                solid_of.insert(x, f.solid_id);
+                *count.entry((x, y)).or_insert(0) += 1;
+            }
+        }
+    }
+    // An edge with no partner running the other way is on a boundary.
+    let mut next: HashMap<(i64, i64, i64), (i64, i64, i64)> = HashMap::new();
+    for (&(a, b), &n) in &count {
+        let back = count.get(&(b, a)).copied().unwrap_or(0);
+        for _ in 0..(n - back).max(0) {
+            next.entry(a).or_insert(b);
+        }
+    }
+    if next.is_empty() {
+        return 0;
+    }
+
+    let diag =
+        ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+    let max_span = (diag * 0.05).max(1e-3);
+
+    let mut done: HashSet<(i64, i64, i64)> = HashSet::new();
+    let mut capped = 0usize;
+    let mut patches: Vec<FaceMesh> = Vec::new();
+
+    let starts: Vec<(i64, i64, i64)> = next.keys().copied().collect();
+    for s in starts {
+        if done.contains(&s) {
+            continue;
+        }
+        let mut ring: Vec<(i64, i64, i64)> = Vec::new();
+        let mut at = s;
+        for _ in 0..4096 {
+            if !done.insert(at) {
+                break;
+            }
+            ring.push(at);
+            match next.get(&at) {
+                Some(&n) if n != s => at = n,
+                _ => break,
+            }
+        }
+        if ring.len() < 3 {
+            continue;
+        }
+        let pts: Vec<[f64; 3]> = ring.iter().map(|k| un(*k)).collect();
+        let mut blo = [f64::MAX; 3];
+        let mut bhi = [f64::MIN; 3];
+        for p in &pts {
+            for a in 0..3 {
+                blo[a] = blo[a].min(p[a]);
+                bhi[a] = bhi[a].max(p[a]);
+            }
+        }
+        let span = ((bhi[0] - blo[0]).powi(2) + (bhi[1] - blo[1]).powi(2) + (bhi[2] - blo[2]).powi(2))
+            .sqrt();
+        if span > max_span {
+            continue; // a real boundary, not a punched-out window
+        }
+
+        // Fan from the centroid: the openings are small and near-elliptical, so
+        // a fan is both valid and better shaped than an ear clip would be.
+        let mut c = [0.0f64; 3];
+        for p in &pts {
+            for a in 0..3 {
+                c[a] += p[a] / pts.len() as f64;
+            }
+        }
+        // One patch per opening, so each can be turned the right way round on
+        // its own — they face every which way and a shared decision would put
+        // half of them inside out.
+        let mut positions: Vec<f32> = vec![c[0] as f32, c[1] as f32, c[2] as f32];
+        let mut normals: Vec<f32> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        for p in &pts {
+            positions.extend([p[0] as f32, p[1] as f32, p[2] as f32]);
+        }
+        for i in 0..pts.len() {
+            let a = 1 + i as u32;
+            let b = 1 + ((i + 1) % pts.len()) as u32;
+            indices.extend([0, a, b]);
+        }
+        // A flat patch: one normal for the lot, from the ring's own plane.
+        let mut n = [0.0f64; 3];
+        for i in 0..pts.len() {
+            let p = pts[i];
+            let q = pts[(i + 1) % pts.len()];
+            n[0] += (p[1] - c[1]) * (q[2] - c[2]) - (p[2] - c[2]) * (q[1] - c[1]);
+            n[1] += (p[2] - c[2]) * (q[0] - c[0]) - (p[0] - c[0]) * (q[2] - c[2]);
+            n[2] += (p[0] - c[0]) * (q[1] - c[1]) - (p[1] - c[1]) * (q[0] - c[0]);
+        }
+        let ln = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-12);
+        for _ in 0..=pts.len() {
+            normals.extend([
+                (n[0] / ln) as f32,
+                (n[1] / ln) as f32,
+                (n[2] / ln) as f32,
+            ]);
+        }
+        patches.push(FaceMesh {
+            face_id: 0,
+            solid_id: solid_of.get(&ring[0]).copied().unwrap_or(0),
+            positions,
+            normals,
+            indices,
+        });
+        capped += 1;
+    }
+
+    faces.extend(patches);
+    capped
+}
+
+/// Make the whole mesh agree about which side is out.
+///
+/// Each face is triangulated in its surface's own parameter space, and whether
+/// that space runs the same way round as the outside of the solid depends on
+/// the surface — for a cylinder, on which way its axis was written. Getting it
+/// wrong is invisible in a render, which uses the normals, and fatal to
+/// anything that reads the mesh as a solid: a plane section takes the side the
+/// material is on from the winding, so one face wound backwards puts material
+/// on the wrong side of its own wall and the section comes out inside out
+/// there.
+///
+/// Neighbouring faces are made to agree first — two triangles sharing an edge
+/// must run along it in opposite directions — and then each connected piece is
+/// turned outwards as a whole, by the sign of the volume it encloses. Normals
+/// follow the winding afterwards, so the two can no longer disagree.
+///
+/// Returns the number of triangles that had to be turned round.
+fn orient_solid(faces: &mut [FaceMesh]) -> usize {
+    if faces.is_empty() {
+        return 0;
+    }
+    // Vertices are matched by position: faces are meshed independently, so the
+    // two copies of a shared edge are equal numbers in different buffers.
+    const Q: f64 = 1e6; // a millionth of a millimetre
+    let mut vid: HashMap<(i64, i64, i64), u32> = HashMap::new();
+    // (face, first triangle, triangle count), so a global triangle number can
+    // be turned back into somewhere to write.
+    let mut span: Vec<(usize, usize, usize)> = Vec::with_capacity(faces.len());
+    let mut tri: Vec<[u32; 3]> = Vec::new();
+    let mut pos: Vec<[f64; 3]> = Vec::new();
+    for (fi, f) in faces.iter().enumerate() {
+        let first = tri.len();
+        for t in f.indices.chunks_exact(3) {
+            let mut w = [0u32; 3];
+            for (k, &i) in t.iter().enumerate() {
+                let a = i as usize * 3;
+                let p = [
+                    f.positions[a] as f64,
+                    f.positions[a + 1] as f64,
+                    f.positions[a + 2] as f64,
+                ];
+                let key = (
+                    (p[0] * Q).round() as i64,
+                    (p[1] * Q).round() as i64,
+                    (p[2] * Q).round() as i64,
+                );
+                w[k] = *vid.entry(key).or_insert_with(|| {
+                    pos.push(p);
+                    (pos.len() - 1) as u32
+                });
+            }
+            tri.push(w);
+        }
+        span.push((fi, first, tri.len() - first));
+    }
+    if tri.is_empty() {
+        return 0;
+    }
+
+    // Every triangle edge, as (low vertex, high vertex, triangle, which way it
+    // ran). Sorted rather than hashed: there are three entries per triangle and
+    // a hash map of that many keys costs more memory than the mesh does.
+    let mut uses: Vec<(u32, u32, u32, bool)> = Vec::with_capacity(tri.len() * 3);
+    for (ti, t) in tri.iter().enumerate() {
+        for e in 0..3 {
+            let (a, b) = (t[e], t[(e + 1) % 3]);
+            if a == b {
+                continue;
+            }
+            let fwd = a < b;
+            uses.push((a.min(b), a.max(b), ti as u32, fwd));
+        }
+    }
+    uses.sort_unstable();
+
+    // Two triangles sharing an edge agree when they run along it opposite ways.
+    let mut adj: Vec<Vec<(u32, bool)>> = vec![Vec::new(); tri.len()];
+    let mut i = 0usize;
+    while i < uses.len() {
+        let mut j = i + 1;
+        while j < uses.len() && uses[j].0 == uses[i].0 && uses[j].1 == uses[i].1 {
+            j += 1;
+        }
+        if j - i == 2 {
+            let (_, _, ta, da) = uses[i];
+            let (_, _, tb, db) = uses[i + 1];
+            if ta != tb {
+                let same = da == db; // same direction means one is inside out
+                adj[ta as usize].push((tb, same));
+                adj[tb as usize].push((ta, same));
+            }
+        }
+        i = j;
+    }
+
+    // Flood fill: agree with the neighbours, then turn each piece outwards by
+    // the sign of the volume it encloses.
+    let mut flip = vec![false; tri.len()];
+    let mut seen = vec![false; tri.len()];
+    let mut part: Vec<u32> = Vec::new();
+    let mut queue: Vec<u32> = Vec::new();
+    for root in 0..tri.len() {
+        if seen[root] {
+            continue;
+        }
+        part.clear();
+        queue.clear();
+        seen[root] = true;
+        queue.push(root as u32);
+        part.push(root as u32);
+        while let Some(t) = queue.pop() {
+            for k in 0..adj[t as usize].len() {
+                let (g, must_flip) = adj[t as usize][k];
+                if !seen[g as usize] {
+                    seen[g as usize] = true;
+                    flip[g as usize] = flip[t as usize] ^ must_flip;
+                    part.push(g);
+                    queue.push(g);
+                }
+            }
+        }
+        let mut vol = 0.0f64;
+        for &t in &part {
+            let w = tri[t as usize];
+            let a = pos[w[0] as usize];
+            let (b, c) = if flip[t as usize] {
+                (pos[w[2] as usize], pos[w[1] as usize])
+            } else {
+                (pos[w[1] as usize], pos[w[2] as usize])
+            };
+            vol += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+        if vol < 0.0 {
+            for &t in &part {
+                flip[t as usize] = !flip[t as usize];
+            }
+        }
+    }
+
+    let mut turned = 0usize;
+    for (fi, first, count) in span {
+        let f = &mut faces[fi];
+        for k in 0..count {
+            if flip[first + k] {
+                f.indices.swap(k * 3 + 1, k * 3 + 2);
+                turned += 1;
+            }
+        }
+        // Normals follow the winding, whatever the file said, so that a render
+        // and a section can never disagree about which way the wall faces.
+        let mut agree = 0.0f64;
+        for t in f.indices.chunks_exact(3) {
+            let p = |i: u32| {
+                let k = i as usize * 3;
+                [
+                    f.positions[k] as f64,
+                    f.positions[k + 1] as f64,
+                    f.positions[k + 2] as f64,
+                ]
+            };
+            let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let g = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            for i in t {
+                let k = *i as usize * 3;
+                agree += g[0] * f.normals[k] as f64
+                    + g[1] * f.normals[k + 1] as f64
+                    + g[2] * f.normals[k + 2] as f64;
+            }
+        }
+        if agree < 0.0 {
+            for n in f.normals.iter_mut() {
+                *n = -*n;
+            }
+        }
+    }
+    turned
+}
+
+/// Does this loop cross the outline rather than sit inside it?
+fn loop_crosses(pts: &[[f64; 2]], outer: &[usize], hole: &[usize]) -> bool {
+    let n = outer.len();
+    let m = hole.len();
+    for i in 0..m {
+        let (a, b) = (pts[hole[i]], pts[hole[(i + 1) % m]]);
+        for j in 0..n {
+            if segments_cross(a, b, pts[outer[j]], pts[outer[(j + 1) % n]]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Is `q` inside the polygon `poly` (indices into `pts`)?
+///
+/// Ray crossing to +x, counting edges that straddle the ray in y. Points that
+/// land exactly on the outline count as inside, which is what a hole touching
+/// the rim wants.
+fn point_in_polygon(pts: &[[f64; 2]], poly: &[usize], q: [f64; 2]) -> bool {
+    let n = poly.len();
+    let mut inside = false;
+    for i in 0..n {
+        let a = pts[poly[i]];
+        let b = pts[poly[(i + 1) % n]];
+        if (a[1] > q[1]) != (b[1] > q[1]) {
+            let t = (q[1] - a[1]) / (b[1] - a[1]);
+            if a[0] + t * (b[0] - a[0]) > q[0] {
+                inside = !inside;
+            }
+        }
+    }
+    inside
 }
 
 /// True when two segments cross properly — sharing an endpoint does not count.

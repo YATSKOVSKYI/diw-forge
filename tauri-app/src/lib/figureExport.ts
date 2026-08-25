@@ -1,8 +1,17 @@
-// Save publication figures via the Rust file-IO commands (the app keeps file
-// writes in Rust so the frontend needs no broad fs scope).
+// Saving publication figures.
+//
+// Three formats, because three different things happen to a figure: SVG for the
+// journal and for anyone who wants to edit it, PNG for the places that still
+// only take pixels, and PowerPoint for a talk. All three come from the *same*
+// SVG, so what the preview shows is what every one of them contains.
+//
+// File writes go through the Rust commands; the frontend is deliberately not
+// given a broad filesystem scope.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
+
+import { buildPptx, type SlideSize } from "./pptx";
 
 /** Save a vector SVG (opens in Illustrator / PowerPoint with editable vectors). */
 export async function saveSvgFile(svg: string, name: string): Promise<string | null> {
@@ -17,45 +26,123 @@ export async function saveSvgFile(svg: string, name: string): Promise<string | n
 }
 
 /**
- * Rasterise a full figure SVG (vector annotations + embedded model raster) into
- * a single transparent PNG — guaranteed to look identical to the preview and to
- * paste cleanly into apps with weak SVG support.
+ * Rasterise a figure SVG at a chosen pixel size.
+ *
+ * The SVG's own `width` and `height` are rewritten to the target before it is
+ * handed to the image decoder. Without that the browser rasterises at the
+ * figure's nominal size — ten inches, so 960 pixels — and `drawImage` then
+ * *enlarges that bitmap*, so asking for 300 dpi gives a soft 96 dpi picture
+ * scaled up. Rewriting the attributes makes the decoder do the work at full
+ * resolution, and the text and strokes come out sharp.
  */
-export function rasterizeSvg(svg: string, w: number, h: number): Promise<string> {
+export function rasterizeSvg(
+  svg: string,
+  w: number,
+  h: number,
+  background: string | null = null,
+): Promise<Blob> {
+  const sized = svg.replace(
+    /^(<svg\b[^>]*?)\swidth="[^"]*"\s+height="[^"]*"/,
+    `$1 width="${Math.round(w)}" height="${Math.round(h)}"`,
+  );
   return new Promise((resolve, reject) => {
-    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const blob = new Blob([sized], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const img = new Image();
     img.onload = () => {
       try {
         const c = document.createElement("canvas");
-        c.width = w;
-        c.height = h;
+        c.width = Math.max(1, Math.round(w));
+        c.height = Math.max(1, Math.round(h));
         const ctx = c.getContext("2d");
-        if (!ctx) { reject(new Error("no 2d context")); return; }
-        ctx.drawImage(img, 0, 0, w, h);
+        if (!ctx) {
+          reject(new Error("no 2d context"));
+          return;
+        }
+        if (background) {
+          ctx.fillStyle = background;
+          ctx.fillRect(0, 0, c.width, c.height);
+        }
+        ctx.drawImage(img, 0, 0, c.width, c.height);
         URL.revokeObjectURL(url);
-        resolve(c.toDataURL("image/png"));
+        c.toBlob((b) => (b ? resolve(b) : reject(new Error("png encode failed"))), "image/png");
       } catch (e) {
         URL.revokeObjectURL(url);
         reject(e);
       }
     };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("svg render failed")); };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("svg render failed"));
+    };
     img.src = url;
   });
 }
 
-/** Save a transparent PNG from a data-URL. */
-export async function savePngFile(dataUrl: string, name: string): Promise<string | null> {
+/** Save a PNG blob. */
+export async function savePngFile(png: Blob, name: string): Promise<string | null> {
   if (!isTauri()) return null;
   const path = await save({
     defaultPath: `${name}.png`,
-    filters: [{ name: "PNG (transparent)", extensions: ["png"] }],
+    filters: [{ name: "PNG", extensions: ["png"] }],
   });
   if (!path) return null;
-  const res = await fetch(dataUrl);
-  const buf = await res.arrayBuffer();
-  await invoke("save_binary_file", { path, bytes: Array.from(new Uint8Array(buf)) });
+  await saveBytes(path, new Uint8Array(await png.arrayBuffer()));
   return path;
+}
+
+/**
+ * Save a one-slide deck holding the figure.
+ *
+ * The picture carries the vector and the raster together — see `pptx.ts` — so
+ * the slide stays sharp at any projector size in current PowerPoint and still
+ * shows something in everything else.
+ */
+export async function savePptxFile(
+  svg: string,
+  widthPt: number,
+  heightPt: number,
+  name: string,
+  opts: { slide?: SlideSize; pixelWidth?: number; title?: string } = {},
+): Promise<string | null> {
+  if (!isTauri()) return null;
+  const path = await save({
+    defaultPath: `${name}.pptx`,
+    filters: [{ name: "PowerPoint", extensions: ["pptx"] }],
+  });
+  if (!path) return null;
+  const pw = Math.max(600, Math.round(opts.pixelWidth ?? widthPt * 4));
+  const png = await rasterizeSvg(svg, pw, Math.round((pw * heightPt) / widthPt), "#ffffff");
+  const deck = buildPptx({
+    svg,
+    png: new Uint8Array(await png.arrayBuffer()),
+    widthPt,
+    heightPt,
+    title: opts.title ?? name,
+    slide: opts.slide,
+  });
+  await saveBytes(path, deck);
+  return path;
+}
+
+/**
+ * Hand bytes to Rust as base64.
+ *
+ * The byte-array command turns every byte into its own JSON number, which the
+ * WebView copes with for a thumbnail and chokes on for a twenty-megabyte deck.
+ * Base64 is a third larger on the wire and orders of magnitude cheaper to
+ * serialise, and it is chunked here so the intermediate string never has to be
+ * built by a single `apply` with a million arguments.
+ */
+async function saveBytes(path: string, bytes: Uint8Array): Promise<void> {
+  await invoke("save_base64_file", { path, data: toBase64(bytes) });
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    s += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(s);
 }

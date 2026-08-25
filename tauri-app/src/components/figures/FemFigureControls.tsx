@@ -626,6 +626,17 @@ export function FemFigureControls({
         />
         <p className="text-[11px] text-muted-foreground -mt-1">{t("femfig.outline_smooth_hint")}</p>
         <Slider
+          label={t("femfig.outline_simplify")}
+          unit="µm"
+          value={s.outlineSimplifyMm * 1000}
+          min={0}
+          max={20}
+          step={1}
+          digits={0}
+          onChange={(v) => onChange({ outlineSimplifyMm: v / 1000 })}
+        />
+        <p className="text-[11px] text-muted-foreground -mt-1">{t("femfig.outline_simplify_tip")}</p>
+        <Slider
           label={t("femfig.outline_width")}
           unit="pt"
           value={s.outlineWidth}

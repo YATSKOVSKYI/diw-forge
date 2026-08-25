@@ -5,6 +5,7 @@
 
 mod ansys;
 pub mod ansys_analysis;
+mod ansys_body;
 mod ansys_cmd;
 pub mod ansys_derive;
 mod ansys_export;
@@ -77,6 +78,7 @@ pub fn run() {
             commands::open_project,
             commands::save_text_file,
             commands::save_binary_file,
+            commands::save_base64_file,
             fem::fem_generate_mesh,
             fem::fem_mesh_geometry,
             fem::fem_run_simulation,
@@ -105,6 +107,8 @@ pub fn run() {
             ansys_cmd::ansys_slice,
             ansys_cmd::ansys_surface,
             ansys_cmd::ansys_load_step,
+            ansys_cmd::ansys_body_section,
+            ansys_cmd::ansys_clear_body,
             ansys_cmd::ansys_probe,
             ansys_cmd::ansys_derived_summary,
             ansys_export::ansys_export_available,
