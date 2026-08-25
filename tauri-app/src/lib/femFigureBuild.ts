@@ -127,8 +127,13 @@ export interface FemFigureSettings {
   bodyAzimuth: number;
   bodyElevation: number;
   bodyColor: string;
-  /** How solid the body panel is. Below 1 the arrows inside it show through. */
+  /** How solid the body panel is overall; multiplies both halves. */
   bodyOpacity: number;
+  /** How solid each half of the body is, on either side of the section plane.
+   *  The near half at zero gives the cut-open view; at a fifth the whole model
+   *  stays in the picture with the section legible through it. */
+  opacityBelow: number;
+  opacityAbove: number;
   /** Draw the section's own arrows inside the body panel, in three dimensions.
    *  Same arrows as the section, projected — not a second sampling. */
   bodyArrows: boolean;
@@ -149,6 +154,11 @@ export interface FemFigureSettings {
   bodyStyle: "shaded" | "vector";
   /** Facets kept when drawing the body as vector. */
   bodyFacets: number;
+  /** Pixels across the body render. Higher costs file size and buys zoom. */
+  bodyPixels: number;
+  /** Hide arrows the body is in front of, so the field reads as being inside
+   *  the model rather than painted over it. */
+  occludeArrows: boolean;
 
   // Detail
   detailZoom: number;
@@ -207,16 +217,29 @@ export const DEFAULT_FEM_FIGURE: FemFigureSettings = {
   planeColor: "#2f6fd0",
   planeOpacity: 0.35,
   planeLabel: "clipping plane",
+  // Not cut by default any more: the half in front of the section is drawn
+  // faintly instead of removed, so the whole model stays in the picture and the
+  // section still reads through it. `cutBody` remains as the quick way to drop
+  // that half entirely.
   cutBody: false,
   cutKeep: "below",
   capCut: true,
   bodyAzimuth: 38,
   bodyElevation: 26,
   bodyColor: "#c8ccd4",
-  bodyOpacity: 0.42,
+  // Opaque, not translucent. Six layers of filaments seen through each other
+  // average out to a grey haze in which nothing is legible. The field still
+  // shows: the arrows on the section are drawn wherever the model has a pore
+  // and hidden where it has material, which is what a section through a real
+  // body looks like.
+  bodyOpacity: 1,
+  opacityBelow: 1,
+  opacityAbove: 0.18,
   bodyArrows: true,
   bodyStyle: "shaded",
   bodyFacets: 24000,
+  bodyPixels: 3000,
+  occludeArrows: true,
 
   detailZoom: 5,
 
@@ -329,6 +352,8 @@ export function scaleFromRows(rows: RowData[], s: FemFigureSettings): BandScale 
 export interface BodyView {
   /** Raster panel, when the body was rendered as an image. */
   png?: string;
+  /** Whether a world point is in front of the body. Absent means "always". */
+  visibleAt?: (p: Vec3) => boolean;
   /** Vector panel, drawn in a `0 0 width height` box. */
   svg?: string;
   project: (p: Vec3) => { x: number; y: number };
@@ -353,6 +378,10 @@ export function buildFemFigureSvg(o: {
   /** One rendered body per row: each row is cut at its own plane. */
   bodies: (BodyView | null)[];
   field: GridSummary;
+  /** Extent of the body actually drawn. The CAD is not always exactly the box
+   *  the field was exported over, and framing the picture on the wrong one
+   *  crops the model or leaves it swimming. */
+  bodyBBox?: [Vec3, Vec3];
   /** Document width in points. */
   width: number;
 }): { svg: string; width: number; height: number } {
@@ -413,16 +442,34 @@ export function buildFemFigureSvg(o: {
     const body = o.bodies[i] ?? null;
     if (s.showBody) {
       if (body) {
+        // One uniform fit for the panel, used by the picture *and* by every
+        // annotation drawn over it.
+        //
+        // The raster is placed with `preserveAspectRatio`, which scales it
+        // uniformly and centres it. Projecting the arrows with a separate
+        // stretch-to-fit — which is what this did — puts them at a different
+        // scale from the body they belong to, and the field ends up floating
+        // around the model instead of inside it. The vector panel had the
+        // matching fault from the other side: stretched to the box, so the
+        // model itself came out squashed.
+        const bs = Math.min(col.body / body.width, h / body.height);
+        const bw = body.width * bs;
+        const bh = body.height * bs;
+        const bx = x + (col.body - bw) / 2;
+        const by = y + (h - bh) / 2;
+        const onPanel = (p: Vec3) => {
+          const q = body.project(p);
+          return { x: bx + q.x * bs, y: by + q.y * bs };
+        };
+
         if (body.png) {
-          images += imagePanel(body.png, x, y, col.body, h);
+          images += imagePanel(body.png, bx, by, bw, bh);
         } else if (body.svg) {
-          // The vector panel is placed by transform rather than by an <image>
+          // The vector panel goes in by transform rather than as an <image>
           // box, so its coordinates stay in the same document as the rest of
           // the annotations and nothing is resampled.
-          const sx = col.body / body.width;
-          const sy = h / body.height;
           bodySvg +=
-            `<g transform="translate(${f(x)} ${f(y)}) scale(${sx.toFixed(5)} ${sy.toFixed(5)})">` +
+            `<g transform="translate(${f(bx)} ${f(by)}) scale(${bs.toFixed(5)})">` +
             body.svg +
             `</g>`;
         }
@@ -431,15 +478,11 @@ export function buildFemFigureSvg(o: {
           // can put the body in front of it. All that is left here is saying
           // what it is — and that has to be vector, so it stays legible and
           // editable at print size.
-          const sx = col.body / body.width;
-          const sy = h / body.height;
-          const project = (p: Vec3) => {
-            const q = body.project(p);
-            return { x: x + q.x * sx, y: y + q.y * sy };
-          };
+          const project = onPanel;
+          const bb = o.bodyBBox ?? [o.field.boundsMin as Vec3, o.field.boundsMax as Vec3];
           const quad = planeQuad(
-            o.field.boundsMin as Vec3,
-            o.field.boundsMax as Vec3,
+            bb[0],
+            bb[1],
             row.section.axis,
             row.world,
           );
@@ -464,12 +507,7 @@ export function buildFemFigureSvg(o: {
         // Vector, so they survive being zoomed into; the same arrows as the
         // section beside them, projected rather than sampled again.
         if (s.bodyArrows && row.data.arrows.length) {
-          const sx = col.body / body.width;
-          const sy = h / body.height;
-          const project = (p: Vec3) => {
-            const q = body.project(p);
-            return { x: x + q.x * sx, y: y + q.y * sy };
-          };
+          const project = onPanel;
           // One millimetre of model, measured on this panel, so the arrows are
           // the same physical length here as in the section.
           const p0 = project([0, 0, 0]);
@@ -495,6 +533,7 @@ export function buildFemFigureSvg(o: {
           };
           const parts: string[] = [];
           for (const a of row.data.arrows) {
+            if (s.occludeArrows && body.visibleAt && !body.visibleAt(a.world)) continue;
             const t = s.arrowMode === "uniform" ? 1 : rank(a.mag);
             const L = s.arrowMax * Math.max(0.12, t);
             const tip: Vec3 = [

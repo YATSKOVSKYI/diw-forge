@@ -24,6 +24,12 @@ interface Props {
   /** World extent of the field, so a plane position can be shown in mm. */
   boundsMin: [number, number, number] | null;
   boundsMax: [number, number, number] | null;
+  /** Where the body being drawn came from. */
+  bodySource: "step" | "mask" | null;
+  onLoadStep: () => void;
+  onClearStep: () => void;
+  stepBusy: boolean;
+  stepNote: string | null;
 }
 
 /** A small strip of the ramp, so the choice is made by eye rather than by name. */
@@ -38,7 +44,17 @@ function RampSwatch({ name }: { name: RampName }) {
   );
 }
 
-export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: Props) {
+export function FemFigureControls({
+  value: s,
+  onChange,
+  boundsMin,
+  boundsMax,
+  bodySource,
+  onLoadStep,
+  onClearStep,
+  stepBusy,
+  stepNote,
+}: Props) {
   const { t } = useTranslation();
 
   const patchSection = (id: string, patch: Partial<FemSection>) =>
@@ -67,6 +83,38 @@ export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: 
 
   return (
     <>
+      {/* Where the geometry comes from, first, because nothing else in this
+          panel matters as much. The mask-derived surface is a contour of the
+          export's 0.05 mm sampling: filaments come out lumpy and the silhouette
+          wobbles. The CAD is the shape that was actually printed. */}
+      <Section title={t("femfig.body_source")}>
+        <div
+          className={cn(
+            "rounded-lg border p-2 space-y-2",
+            bodySource === "step"
+              ? "border-emerald-500/30 bg-emerald-500/5"
+              : "border-amber-500/30 bg-amber-500/5",
+          )}
+        >
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            {bodySource === "step" ? t("femfig.source_step_ok") : t("femfig.source_mask_warn")}
+          </p>
+          {stepNote && (
+            <p className="text-[10px] leading-relaxed text-muted-foreground/80">{stepNote}</p>
+          )}
+          <div className="flex gap-1.5">
+            <Button variant="outline" size="sm" className="flex-1" disabled={stepBusy} onClick={onLoadStep}>
+              {stepBusy ? t("femfig.step_loading") : t("femfig.load_step")}
+            </Button>
+            {bodySource === "step" && (
+              <Button variant="outline" size="sm" onClick={onClearStep}>
+                {t("femfig.clear_step")}
+              </Button>
+            )}
+          </div>
+        </div>
+      </Section>
+
       <Section
         title={t("femfig.sections")}
         action={
@@ -256,8 +304,27 @@ export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: 
                 onChange={(v) => onChange({ bodyFacets: Math.round(v) })}
               />
             )}
+            {s.bodyStyle === "shaded" && (
+              <Slider
+                label={t("femfig.body_pixels")}
+                unit="px"
+                value={s.bodyPixels}
+                min={800}
+                max={6000}
+                step={100}
+                digits={0}
+                onChange={(v) => onChange({ bodyPixels: Math.round(v) })}
+              />
+            )}
+            <Switch
+              label={t("femfig.occlude_arrows")}
+              hint={t("femfig.occlude_arrows_hint")}
+              checked={s.occludeArrows}
+              onChange={(v) => onChange({ occludeArrows: v })}
+            />
             <Slider
               label={t("femfig.body_opacity")}
+              unit="%"
               value={s.bodyOpacity * 100}
               min={5}
               max={100}
@@ -265,6 +332,28 @@ export function FemFigureControls({ value: s, onChange, boundsMin, boundsMax }: 
               digits={0}
               onChange={(v) => onChange({ bodyOpacity: v / 100 })}
             />
+            <Slider
+              label={t("femfig.opacity_below")}
+              unit="%"
+              value={s.opacityBelow * 100}
+              min={0}
+              max={100}
+              step={5}
+              digits={0}
+              onChange={(v) => onChange({ opacityBelow: v / 100 })}
+            />
+            <Slider
+              label={t("femfig.opacity_above")}
+              unit="%"
+              value={s.opacityAbove * 100}
+              min={0}
+              max={100}
+              step={5}
+              digits={0}
+              onChange={(v) => onChange({ opacityAbove: v / 100 })}
+              disabled={s.cutBody}
+            />
+            <p className="text-[11px] text-muted-foreground -mt-1">{t("femfig.opacity_hint")}</p>
             <Switch
               label={t("femfig.body_arrows")}
               hint={t("femfig.body_arrows_hint")}

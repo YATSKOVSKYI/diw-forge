@@ -84,6 +84,62 @@ struct Emit {
 /// the same vertex, which is what makes the mesh watertight and smooth-shadeable.
 type EdgeKey = (u64, u64);
 
+/// The level the surface is taken at, on a field that runs 0 in air and 1 in
+/// metal. Half is the wall by the same rule everything else in this pipeline
+/// uses.
+const LEVEL: f32 = 0.5;
+
+/// Blur the mask into a scalar field, so the surface can be interpolated.
+///
+/// The validity mask is 0 or 1 at every node and nothing in between, so a
+/// contour of it can only ever cross an edge at its midpoint — the result is a
+/// staircase at the scale of the export grid. Three separable binomial passes
+/// turn it into a field that varies smoothly across the wall, and the crossing
+/// can then be placed where the level really is. The kernel is symmetric, so a
+/// flat wall does not move; a curved one pulls in by about the square of the
+/// kernel width over the radius, which on a 0.275 mm filament sampled at
+/// 0.05 mm is five microns.
+fn smoothed_mask(f: &GridField) -> Vec<f32> {
+    let (nx, ny, nz) = (f.dims[0], f.dims[1], f.dims[2]);
+    let n = nx * ny * nz;
+    let mut a = vec![0f32; n];
+    for ix in 0..nx {
+        for iy in 0..ny {
+            for iz in 0..nz {
+                let li = f.linear(ix, iy, iz);
+                if f.is_valid(li) {
+                    a[li] = 1.0;
+                }
+            }
+        }
+    }
+    let mut b = vec![0f32; n];
+    // Two [1 2 1] passes per axis: a five-tap binomial, which is wide enough to
+    // resolve the wall and narrow enough not to close a 0.35 mm pore.
+    for _ in 0..2 {
+        for (axis, dim) in [(0usize, nx), (1, ny), (2, nz)] {
+            let step = match axis {
+                0 => ny * nz,
+                1 => nz,
+                _ => 1,
+            };
+            for ix in 0..nx {
+                for iy in 0..ny {
+                    for iz in 0..nz {
+                        let li = f.linear(ix, iy, iz);
+                        let k = [ix, iy, iz][axis];
+                        let prev = if k > 0 { a[li - step] } else { a[li] };
+                        let next = if k + 1 < dim { a[li + step] } else { a[li] };
+                        b[li] = 0.25 * prev + 0.5 * a[li] + 0.25 * next;
+                    }
+                }
+            }
+            std::mem::swap(&mut a, &mut b);
+        }
+    }
+    a
+}
+
 pub fn conductor_surface(f: &GridField, o: &SurfaceOptions) -> (SurfaceMeta, Vec<u8>) {
     let stride = o
         .stride
@@ -106,15 +162,16 @@ pub fn conductor_surface(f: &GridField, o: &SurfaceOptions) -> (SurfaceMeta, Vec
     let node_key = |ix: isize, iy: isize, iz: isize| -> u64 {
         (((ix + 1) as u64 * key_dim.0) + (iy + 1) as u64) * key_dim.1 + (iz + 1) as u64
     };
-    let valid_at = |ix: isize, iy: isize, iz: isize| -> bool {
+    let field = smoothed_mask(f);
+    let value_at = |ix: isize, iy: isize, iz: isize| -> f32 {
         if ix < 0 || iy < 0 || iz < 0 {
-            return false;
+            return 0.0;
         }
         let (ix, iy, iz) = (ix as usize, iy as usize, iz as usize);
         if ix >= nx || iy >= ny || iz >= nz {
-            return false;
+            return 0.0;
         }
-        f.is_valid(f.linear(ix, iy, iz))
+        field[f.linear(ix, iy, iz)]
     };
     // Positions extrapolate off-lattice linearly, so the cap sits half a cell
     // beyond the last solved plane -- the same half-cell tolerance the level
@@ -139,13 +196,15 @@ pub fn conductor_surface(f: &GridField, o: &SurfaceOptions) -> (SurfaceMeta, Vec
                 let mut node = [0u64; 8];
                 let mut pos = [[0f32; 3]; 8];
                 let mut inside = [false; 8];
+                let mut val = [0f32; 8];
                 let mut n_in = 0;
                 for c in 0..8 {
                     let (dx, dy, dz) = corner_off(c);
                     let (cx, cy, cz) = (ix + dx * st, iy + dy * st, iz + dz * st);
                     node[c] = node_key(cx, cy, cz);
                     pos[c] = pos_at(cx, cy, cz);
-                    inside[c] = valid_at(cx, cy, cz);
+                    val[c] = value_at(cx, cy, cz);
+                    inside[c] = val[c] >= LEVEL;
                     if inside[c] {
                         n_in += 1;
                     }
@@ -157,6 +216,7 @@ pub fn conductor_surface(f: &GridField, o: &SurfaceOptions) -> (SurfaceMeta, Vec
                             &node,
                             &pos,
                             &inside,
+                            &val,
                             &mut positions,
                             &mut index_of,
                             &mut tris,
@@ -327,6 +387,7 @@ fn march_tet(
     node: &[u64; 8],
     pos: &[[f32; 3]; 8],
     inside: &[bool; 8],
+    val: &[f32; 8],
     positions: &mut Vec<[f32; 3]>,
     index_of: &mut HashMap<EdgeKey, u32>,
     tris: &mut Vec<Emit>,
@@ -353,10 +414,21 @@ fn march_tet(
         if let Some(&i) = index_of.get(&key) {
             return i;
         }
+        // Where the level actually crosses, not the midpoint. On a binary mask
+        // every crossing lands halfway between two nodes, and a round filament
+        // comes out as a staircase that no amount of smoothing afterwards can
+        // put back — smoothing can only trade the steps for lumps.
+        let (va, vb) = (val[a], val[b]);
+        let d = vb - va;
+        let t = if d.abs() < 1e-6 {
+            0.5
+        } else {
+            ((LEVEL - va) / d).clamp(0.0, 1.0)
+        };
         let p = [
-            (pos[a][0] + pos[b][0]) * 0.5,
-            (pos[a][1] + pos[b][1]) * 0.5,
-            (pos[a][2] + pos[b][2]) * 0.5,
+            pos[a][0] + (pos[b][0] - pos[a][0]) * t,
+            pos[a][1] + (pos[b][1] - pos[a][1]) * t,
+            pos[a][2] + (pos[b][2] - pos[a][2]) * t,
         ];
         let i = positions.len() as u32;
         positions.push(p);
@@ -494,6 +566,8 @@ fn stride_for_tri_budget(f: &GridField, budget: usize) -> usize {
 fn boundary_cells(f: &GridField, stride: usize) -> usize {
     let (nx, ny, nz) = (f.dims[0], f.dims[1], f.dims[2]);
     let st = stride as isize;
+    // Counting cells to pick a stride: the raw mask is the right thing here and
+    // the smoothed field would cost a full blur per candidate stride.
     let valid_at = |ix: isize, iy: isize, iz: isize| -> bool {
         if ix < 0 || iy < 0 || iz < 0 {
             return false;
