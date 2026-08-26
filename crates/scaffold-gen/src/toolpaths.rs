@@ -598,7 +598,7 @@ pub fn build_p_shape_toolpaths(p: &PShapeScaffoldParams) -> Vec<Toolpath> {
             if pts.len() < 2 { continue; }
 
             if p.line_path_radius > 1e-6 {
-                *pts = round_corners(pts, p.line_path_radius);
+                *pts = round_corners(pts, p.line_path_radius, p.filament_diameter * 0.5);
             }
 
             // `extend_leg_ends` squares off the outer face by pushing the two
@@ -1045,12 +1045,33 @@ fn build_diamond_layer_toolpath(p: &PShapeScaffoldParams, z: f32, rotated: bool)
         }
     }
 
+    // A line that grazes a box corner is clipped a hair away from it — the
+    // endpoint lands, say, 0.06 mm inside the left edge while sitting on the top
+    // one.  Routing then has to connect *from* that point, and whichever way it
+    // goes the connector is neither along an edge nor along a diagonal: an 88°
+    // sliver, and a corner too tight for any arc, which is what tore the STEP.
+    //
+    // Pulling such an endpoint onto the boundary it is already a hair from fixes
+    // it at the source: every endpoint then lies exactly on an edge, so every
+    // connector runs along one.  The line it belongs to tilts by at most
+    // `atan(snap / length)` — under half a degree on a full-width diagonal, a
+    // fraction of the filament it is drawn with.
+    let snap = (p.filament_diameter * 0.25).max(1e-4);
+    let snap_to_box = |q: [f32; 3]| -> [f32; 3] {
+        let mut q = q;
+        if (q[0] - x_min).abs() <= snap { q[0] = x_min; }
+        if (q[0] - x_max).abs() <= snap { q[0] = x_max; }
+        if (q[1] - y_min).abs() <= snap { q[1] = y_min; }
+        if (q[1] - y_max).abs() <= snap { q[1] = y_max; }
+        q
+    };
+
     let mut pts = Vec::with_capacity(segments.len() * 4); // routing can add corner points
     for (idx, &(p_start, p_end)) in segments.iter().enumerate() {
         let (seg_start, seg_end) = if idx % 2 == 0 {
-            (p_start, p_end)
+            (snap_to_box(p_start), snap_to_box(p_end))
         } else {
-            (p_end, p_start)
+            (snap_to_box(p_end), snap_to_box(p_start))
         };
 
         if pts.is_empty() {
@@ -1059,12 +1080,12 @@ fn build_diamond_layer_toolpath(p: &PShapeScaffoldParams, z: f32, rotated: bool)
             let last_pt = pts[pts.len() - 1];
             let routed = route_along_boundary(last_pt, seg_start, x_min, x_max, y_min, y_max);
             for r_pt in routed {
-                if dist3(pts[pts.len() - 1], r_pt) > 1e-4 {
+                if dist3(pts[pts.len() - 1], r_pt) > snap {
                     pts.push(r_pt);
                 }
             }
         }
-        if dist3(pts[pts.len() - 1], seg_end) > 1e-4 {
+        if dist3(pts[pts.len() - 1], seg_end) > snap {
             pts.push(seg_end);
         }
     }
@@ -1381,7 +1402,7 @@ impl Honeycomb {
                 return polyline_length(&polys);
             }
             let r: Vec<Vec<[f32; 3]>> = polys.iter()
-                .map(|poly| round_corners(poly, p.line_path_radius))
+                .map(|poly| round_corners(poly, p.line_path_radius, p.filament_diameter * 0.5))
                 .collect();
             polyline_length(&r)
         };
@@ -1701,6 +1722,15 @@ fn legs_that_fit_diamond(perp: f32, along: f32, diameter: f32, pitch: f32) -> u3
 /// unchanged.  The radius is clamped to 45% of the shorter adjacent segment so
 /// arcs never overlap even at very tight spacing.
 ///
+/// `min_radius` is the tube's own cross-section radius.  A centre line bent
+/// tighter than that sweeps a *spindle* torus — the inner surface folds through
+/// itself — so when the clamp drives the fitted radius below it the corner is
+/// left sharp instead.  Without that guard a 0.06 mm boundary stub (the diamond
+/// pattern leaves one where a diagonal lands next to a box corner) turned a
+/// 0.5 mm request into a 0.027 mm arc, and the sweep emitted it as a fan of
+/// micron-long cylinders at odd angles — which is what tore the STEP at exactly
+/// those corners.
+///
 /// ⚠️ The sample count is fixed on purpose.  Sampling arcs by chord length
 /// instead was tried, to thin out a honeycomb's ~25 points per millimetre: it
 /// works for the preview, but the B-Rep sweep classifies a *chord* long enough
@@ -1708,7 +1738,7 @@ fn legs_that_fit_diamond(perp: f32, along: f32, diameter: f32, pitch: f32) -> u3
 /// union as 5 legs instead of one arc — filaments went from 5 legs to 47 and the
 /// two-layer fuse went from 0.2 s to over five minutes.  Whatever thins the
 /// preview has to thin the *preview*, not the geometry the sweep reads.
-fn round_corners(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
+fn round_corners(pts: &[[f32; 3]], r: f32, min_radius: f32) -> Vec<[f32; 3]> {
     // 24 samples per 90° arc → 3.75° per step.  At 3.75° the angle between
     // adjacent bead directions is tiny, so seams between cylinder beads in the
     // simulation are imperceptible even without explicit overlap.
@@ -1772,6 +1802,13 @@ fn round_corners(pts: &[[f32; 3]], r: f32) -> Vec<[f32; 3]> {
 
         // The actual radius corresponding to the clamped tangent distance
         let rr = t / tan_half;
+
+        // Too tight for the tube to follow — keep the corner sharp, which the
+        // sweep already handles, rather than emit a self-intersecting elbow.
+        if rr < min_radius {
+            out.push(c);
+            continue;
+        }
 
         // Tangent points — where the arc touches the adjacent straight segments.
         let entry = [c[0] - t * ni[0], c[1] - t * ni[1], c[2]];
