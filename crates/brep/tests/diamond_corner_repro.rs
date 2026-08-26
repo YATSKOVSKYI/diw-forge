@@ -80,6 +80,49 @@ fn cylinder_angles(step: &str) -> Vec<f64> {
     out
 }
 
+/// Build the reported case and hand back the STEP text.
+fn reported_step() -> String {
+    let sp = reported();
+    let parse = generate_p_shape_scaffold(&sp).expect("scaffold gen");
+    let tps = extract_toolpaths(&parse.segments, 0, 1_000_000, 0.0, 0, None);
+    let bp = BrepParams {
+        radius: sp.filament_diameter as f64 * 0.5,
+        line_path_radius: sp.line_path_radius as f64,
+        structure_length: sp.structure_length as f64,
+        structure_width: sp.structure_width as f64,
+        ..BrepParams::default()
+    };
+    let mut buf: Vec<u8> = Vec::new();
+    let progress = AtomicUsize::new(0);
+    write_brep_step(&mut buf, &tps, &bp, &progress).expect("write step");
+    String::from_utf8(buf).expect("utf8")
+}
+
+/// Every layer must carry its elbows.
+///
+/// The corner radius is resolved per *layer*: `safe_centerline_radius_path` takes
+/// the tightest corner of the whole path and, if no radius ≥ the tube fits there,
+/// drops the entire layer to sharp mitres.  So one 0.06 mm stub at a box corner
+/// cost that layer all 24 of its fillets — and because only one of the two
+/// diagonal families grazed a corner, the result was rounded/sharp on alternating
+/// floors, which is exactly what the user saw.
+///
+/// A mitred joint is visible in the STEP as an `ELLIPSE` edge (a cylinder cut by
+/// an angled plane); a filleted one as a spline patch.  Assert on both.
+#[test]
+fn every_layer_keeps_its_elbows() {
+    let step = reported_step();
+    let elbows = step.matches("B_SPLINE_SURFACE_WITH_KNOTS").count();
+    let mitres = step.matches("ELLIPSE(").count();
+
+    // 12 layers × 24 corners, and no layer left mitred.
+    assert_eq!(mitres, 0, "{mitres} mitred joints — a layer fell back to sharp corners");
+    assert!(
+        elbows >= 12 * 24,
+        "only {elbows} elbow patches for 12 layers × 24 corners — some layer lost its rounding",
+    );
+}
+
 #[test]
 fn diamond_corners_do_not_shatter_into_micro_cylinders() {
     let sp = reported();

@@ -98,6 +98,23 @@ fn strays(name: &str, p: &PShapeScaffoldParams, families: &[f32]) {
 ");
 }
 
+/// Points per layer with and without the arc substitution: a rounded corner adds
+/// a whole arc's worth of samples, so a layer that gains none was never rounded.
+fn per_layer(name: &str, p: &PShapeScaffoldParams) {
+    let mut sharp = *p;
+    sharp.line_path_radius = 0.0;
+    let a = build_p_shape_toolpaths(&sharp);
+    let b = build_p_shape_toolpaths(p);
+    println!("── {name}: points per layer (sharp → rounded)");
+    for (x, y) in a.iter().zip(b.iter()) {
+        let gained = y.points.len() as i64 - x.points.len() as i64;
+        println!("     layer {:2}  {:4} → {:5}   (+{gained})   {}",
+                 x.layer_index, x.points.len(), y.points.len(),
+                 if gained == 0 { "NOT ROUNDED" } else { "" });
+    }
+    println!();
+}
+
 fn main() {
     let base = PShapeScaffoldParams {
         structure_length: 15.55,
@@ -128,6 +145,14 @@ fn main() {
         diamond_angle_1: 45.0, diamond_angle_2: 135.0,
         ..base
     });
+    per_layer("diamond — reported STEP", &PShapeScaffoldParams {
+        pattern: ScaffoldPattern::Diamond,
+        structure_length: 14.06, structure_width: 13.94, layer_spacing: 0.37,
+        filament_spacing: 1.4385, u_shape_width: 1.4385,
+        diamond_angle_1: 45.0, diamond_angle_2: 135.0,
+        ..base
+    });
+
     strays("diamond — reported STEP", &PShapeScaffoldParams {
         pattern: ScaffoldPattern::Diamond,
         structure_length: 14.06,
