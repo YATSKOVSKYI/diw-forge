@@ -1,6 +1,7 @@
 // Global app state via Zustand — small surface, no boilerplate, lives
 // outside React's tree so 3D viewport updates don't trigger card re-renders.
 
+import { structureSource } from "@/lib/structureMetrics";
 import { create } from "zustand";
 import {
   type Tab, type Theme, type ParseResult, type PShapeScaffoldParams,
@@ -822,7 +823,16 @@ export const useApp = create<AppState>((set, get) => ({
       version: 1,
       app: "diw-forge",
       activeId: s.activeId,
-      structures: s.structures,
+      // A *generated* structure's geometry is a pure function of its parameters,
+      // so the file carries the parameters only.  Saving the toolpath as well
+      // used to pin a project to the build that made it: reopening it restored
+      // the old path, and every export — B-Rep STEP included — rebuilt the old
+      // geometry no matter how new the app was.  It also grew project files to
+      // tens of megabytes.  Imported structures keep their parsed G-code: there
+      // is nothing to regenerate them from.
+      structures: s.structures.map((st) =>
+        structureSource(st) === "generated" ? { ...st, parsed: null } : st,
+      ),
       settings: {
         projectName: s.projectName,
         material: s.material,
