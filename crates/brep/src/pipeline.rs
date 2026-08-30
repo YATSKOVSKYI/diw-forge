@@ -1409,18 +1409,80 @@ fn cadcore_path_segments(
     line_path_segments(points)
 }
 
+/// Largest fillet that fits in the corner at `i`, or `None` where there is no
+/// corner (collinear / degenerate).
+fn corner_capacity(pts: &[Point3], i: usize) -> Option<f64> {
+    let a = pts[i] - pts[i - 1];
+    let b = pts[i + 1] - pts[i];
+    let (al, bl) = (a.length(), b.length());
+    if al < 1.0e-9 || bl < 1.0e-9 {
+        return None;
+    }
+    let dot = (a.dot(b) / (al * bl)).clamp(-1.0, 1.0);
+    if dot > 0.999_999 {
+        return None; // straight through
+    }
+    let tan_half = (dot.acos() * 0.5).tan();
+    if tan_half <= 1.0e-9 {
+        return None;
+    }
+    Some(al.min(bl) / tan_half)
+}
+
+/// Drop corners that cannot host the smallest admissible fillet **because one of
+/// their legs is a stub**.
+///
+/// The bend radius is resolved once per path, so a single unfilletable corner
+/// used to send the *whole* layer to sharp mitres.  On a diamond lattice that
+/// reads as "every other floor is broken": one family of layers grazes a box
+/// corner and leaves a 0.22 mm run there, and those 24 fillets vanish with it.
+///
+/// A stub is sub-resolution geometry — shorter than the tube it carries — so
+/// removing its vertex costs less than the corner it saves.  A corner that is
+/// tight because it is a *hairpin* (long legs, near-180° turn) is real geometry
+/// and is left alone: the caller then falls back as before rather than
+/// straightening a fold that belongs to the part.
+fn drop_stub_corners(pts: &mut Vec<Point3>, min_radius: f64) {
+    // A leg this short cannot host `min_radius` at any turn ≥ 90°, and is under
+    // half a filament long — the sweep cannot render it as anything but a sliver.
+    let stub = min_radius * 2.0;
+    // Each removal can retighten a neighbour, so re-scan; bounded so a pathological
+    // path can never spin here.
+    for _ in 0..16 {
+        let mut worst: Option<(f64, usize)> = None;
+        for i in 1..pts.len().saturating_sub(1) {
+            let Some(cap) = corner_capacity(pts, i) else { continue };
+            if cap >= min_radius {
+                continue;
+            }
+            let shorter = (pts[i] - pts[i - 1]).length().min((pts[i + 1] - pts[i]).length());
+            if shorter >= stub {
+                continue; // a genuine tight corner, not a stub — keep it
+            }
+            if worst.map_or(true, |(w, _)| cap < w) {
+                worst = Some((cap, i));
+            }
+        }
+        match worst {
+            Some((_, i)) if pts.len() > 3 => { pts.remove(i); }
+            _ => return,
+        }
+    }
+}
+
 fn safe_centerline_radius_path(
     points: &[Point3],
     requested_radius: f64,
     profile_radius: f64,
 ) -> Option<Vec<SweepPathSegment>> {
     let sharp_segments = sharp_path_from_polyline_samples(points, PathApproxOptions::default());
-    let waypoints = path_waypoints(&sharp_segments);
+    let mut waypoints = path_waypoints(&sharp_segments);
     if waypoints.len() < 2 {
         return None;
     }
 
     let min_radius = profile_radius * 1.01;
+    drop_stub_corners(&mut waypoints, min_radius);
     let mut radius = requested_radius.max(min_radius);
     if let Some(max_radius) = max_fitting_corner_radius(&waypoints) {
         radius = radius.min(max_radius * 0.999);

@@ -123,6 +123,54 @@ fn every_layer_keeps_its_elbows() {
     );
 }
 
+/// One stub must not cost a layer its fillets.
+///
+/// Reported twice.  The bend radius is resolved once per path, so a single
+/// corner that cannot host the smallest admissible fillet used to send the whole
+/// layer to sharp mitres.  On this parameter set (the user's DIAMAND2: 45°/125°
+/// on a 13.5 × 13.94 box at Rₚ 0.29) exactly one corner per 125°-layer sits at
+/// the box corner with a 0.22 mm leg — under the 0.2778 mm floor — and took 24
+/// fillets down with it, on every second floor.
+///
+/// `drop_stub_corners` now removes that sub-resolution vertex instead, so the
+/// decision is per corner rather than per layer.
+#[test]
+fn a_single_stub_corner_does_not_cost_the_layer_its_fillets() {
+    let sp = PShapeScaffoldParams {
+        pattern: ScaffoldPattern::Diamond,
+        structure_length: 13.5,
+        structure_width: 13.94,
+        filament_diameter: 0.55,
+        filament_spacing: 1.4383838,
+        u_shape_width: 1.4383838,
+        diamond_angle_1: 45.0,
+        diamond_angle_2: 125.0,
+        layer_spacing: 0.37,
+        layer_count: 12,
+        line_path_radius: 0.29,
+        alternate_layer_rotation: true,
+        ..PShapeScaffoldParams::default()
+    };
+    let parse = generate_p_shape_scaffold(&sp).expect("scaffold gen");
+    let tps = extract_toolpaths(&parse.segments, 0, 1_000_000, 0.0, 0, None);
+    let bp = BrepParams {
+        radius: sp.filament_diameter as f64 * 0.5,
+        line_path_radius: sp.line_path_radius as f64,
+        structure_length: sp.structure_length as f64,
+        structure_width: sp.structure_width as f64,
+        ..BrepParams::default()
+    };
+    let mut buf: Vec<u8> = Vec::new();
+    let progress = AtomicUsize::new(0);
+    write_brep_step(&mut buf, &tps, &bp, &progress).expect("write step");
+    let step = String::from_utf8(buf).expect("utf8");
+
+    let mitres = step.matches("ELLIPSE(").count();
+    let elbows = step.matches("B_SPLINE_SURFACE_WITH_KNOTS").count();
+    assert_eq!(mitres, 0, "{mitres} mitred joints — a layer fell back to sharp corners");
+    assert!(elbows >= 12 * 24, "only {elbows} elbows for 12 layers");
+}
+
 #[test]
 fn diamond_corners_do_not_shatter_into_micro_cylinders() {
     let sp = reported();

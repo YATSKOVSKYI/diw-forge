@@ -58,6 +58,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             line_path_radius: 0.45,
             ..base
         },
+        // Any parameter set, straight from the UI numbers:
+        //   PATTERN=diamond L=13.5 W=13.94 D=0.55 HP=1.4383838 HL=0.37 N=12         //   RP=0.29 A1=45 A2=125 cargo run -p brep --example export_step -- env out.step
+        "env" => {
+            let f = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+            let pat = std::env::var("PATTERN").unwrap_or_else(|_| "diamond".into());
+            let hp = f("HP", 1.4383838);
+            PShapeScaffoldParams {
+                pattern: match pat.as_str() {
+                    "orthogonal" => ScaffoldPattern::Orthogonal,
+                    "honeycomb" => ScaffoldPattern::Honeycomb,
+                    _ => ScaffoldPattern::Diamond,
+                },
+                structure_length: f("L", 14.06),
+                structure_width: f("W", 13.94),
+                filament_diameter: f("D", 0.55),
+                filament_spacing: hp,
+                u_shape_width: hp,
+                diamond_angle_1: f("A1", 45.0),
+                diamond_angle_2: f("A2", 135.0),
+                honeycomb_wall_length: f("WALL", 1.2),
+                honeycomb_cell_angle: f("ALPHA", 120.0),
+                layer_spacing: f("HL", 0.37),
+                layer_count: f("N", 12.0) as u32,
+                line_path_radius: f("RP", 0.29),
+                ..base
+            }
+        }
         other => return Err(format!("unknown case '{other}'").into()),
     };
     sp.validate()?;
