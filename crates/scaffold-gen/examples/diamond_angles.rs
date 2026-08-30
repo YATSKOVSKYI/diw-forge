@@ -5,17 +5,28 @@
 //! ```text
 //! cargo run -p scaffold-gen --example diamond_angles -- 45 135  45 155  45 105
 //! ```
+//!
+//! The box defaults to the fired-specimen size; override it for the CAD one:
+//!
+//! ```text
+//! BOX_L=15.55 BOX_W=15.55 HP=1.515 cargo run -p scaffold-gen --example diamond_angles -- 45 145
+//! ```
+//!
+//! Whether a pair is clean depends on the box and the pitch as much as on the
+//! angles — a line that lands a hair from a box corner leaves a stub too short
+//! for any fillet — so check every candidate at the size you will actually
+//! build.
 
 use scaffold_gen::{build_p_shape_toolpaths, EdgeFit, PShapeScaffoldParams, ScaffoldPattern};
 
 fn base() -> PShapeScaffoldParams {
     PShapeScaffoldParams {
         pattern: ScaffoldPattern::Diamond,
-        structure_length: 14.06,
-        structure_width: 13.94,
+        structure_length: std::env::var("BOX_L").ok().and_then(|v| v.parse().ok()).unwrap_or(14.06),
+        structure_width: std::env::var("BOX_W").ok().and_then(|v| v.parse().ok()).unwrap_or(13.94),
         filament_diameter: 0.55,
-        filament_spacing: 1.4383838,
-        u_shape_width: 1.4383838,
+        filament_spacing: std::env::var("HP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.4383838),
+        u_shape_width: std::env::var("HP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.4383838),
         layer_spacing: 0.37,
         layer_count: 12,
         line_path_radius: 0.29,
