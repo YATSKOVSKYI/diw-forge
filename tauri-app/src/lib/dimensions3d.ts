@@ -10,6 +10,12 @@
  * surface, the same box the silver plates snap to — so a dimension in the
  * viewport is a dimension of the part that gets exported, not of an idealised
  * parameter.
+ *
+ * All coordinates here are in the **part's own frame** (X = L, Y = W, Z = H),
+ * never the bed's: `L` is the part's length whichever way it has been turned for
+ * printing.  `dimensionLayer.ts` carries the placement, so the callouts ride
+ * round with the model.  See `partFrame.ts` for why the two frames are kept
+ * apart.
  */
 
 import { builtLinePitch, coreWidth } from "@/lib/dimensionVars";
@@ -38,9 +44,9 @@ export type DimTone = "x" | "y" | "z" | "detail" | "plate";
 
 export interface DimSpec {
   id: DimId;
-  /** Span start (world mm).  Equal to `b` for a leader. */
+  /** Span start (part-frame mm).  Equal to `b` for a leader. */
   a: Vec3;
-  /** Span end (world mm). */
+  /** Span end (part-frame mm). */
   b: Vec3;
   /** Unit direction the dimension line is pushed along, away from the part. */
   out: Vec3;
