@@ -44,6 +44,19 @@ import {
   type SideMarker,
 } from "./dimensions3d";
 import { filletAxis, planElectrodePlates, type Box3Tuple } from "./electrodes";
+import {
+  boxCenter,
+  IDENTITY4,
+  invertRigid,
+  multiply,
+  placementMatrix,
+  placementRotation,
+  transformBox,
+  translation,
+  type Box3 as PartBox3,
+  type Mat4,
+  type Vec3 as PartVec3,
+} from "./partFrame";
 
 type View = "iso" | "top" | "front" | "right";
 import type { FaceMesh } from "./fem";
@@ -202,8 +215,22 @@ export class ThreeScene {
   private statsFrames = 0;
   private statsLastTime = 0;
   private gpuLabel = "WebGL";
+  /** Bounds of the geometry as uploaded, in whatever frame it arrived in. */
   private baseBounds: { min: THREE.Vector3; max: THREE.Vector3 } | null = null;
+  /** Bounds of the displayed model in world space. */
   private lastBounds: { min: THREE.Vector3; max: THREE.Vector3 } | null = null;
+  /**
+   * Placement already baked into the uploaded geometry, if any.
+   *
+   * Normally the mesh arrives in the part's own frame and `modelGroup` carries
+   * the placement, so this is `null`.  Simulation mode is the exception: the
+   * toolpath is rewritten before meshing (layers have to replay bottom-up in the
+   * orientation being printed), so the geometry itself is already turned.  This
+   * records that so the part frame can still be recovered — otherwise `L` would
+   * measure whatever span happens to lie along world X, which is how a quarter
+   * turn used to swap the length and the width.
+   */
+  private bakedPlacement: TransformState | null = null;
 
   constructor(theme: "light" | "dark") {
     this.theme = theme;
@@ -505,9 +532,20 @@ export class ThreeScene {
     this.keyLight.shadow.needsUpdate = true;
   }
 
-  /** Replace the model.  Cleans up the previous mesh's GPU resources. */
-  setMesh(data: MeshData | { geom: THREE.BufferGeometry; edgesGeom: THREE.BufferGeometry | null } | null) {
+  /**
+   * Replace the model.  Cleans up the previous mesh's GPU resources.
+   *
+   * Pass `bakedPlacement` when the caller has already baked the transform into
+   * the geometry it hands over (simulation mode does); the scene then knows the
+   * mesh is *not* in the part's own frame and keeps the two apart.  Leave it out
+   * for geometry in part space, which is the normal case.
+   */
+  setMesh(
+    data: MeshData | { geom: THREE.BufferGeometry; edgesGeom: THREE.BufferGeometry | null } | null,
+    bakedPlacement: TransformState | null = null,
+  ) {
     this.clearMesh();
+    this.bakedPlacement = bakedPlacement;
     if (!data) {
       this.lastBounds = null;
       this.cleanYBounds = null;
@@ -1087,46 +1125,85 @@ export class ThreeScene {
       return;
     }
 
-    const center = new THREE.Vector3().addVectors(bounds.min, bounds.max).multiplyScalar(0.5);
-    const { rx, ry, rz } = this.transformState;
-    const rotation = new THREE.Matrix4()
-      .makeRotationZ(THREE.MathUtils.degToRad(rz))
-      .multiply(new THREE.Matrix4().makeRotationY(THREE.MathUtils.degToRad(ry)))
-      .multiply(new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(rx)));
-
-    const rotateAroundCenter = new THREE.Matrix4()
-      .makeTranslation(center.x, center.y, center.z)
-      .multiply(rotation)
-      .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z));
-
-    const rotatedBox = this.transformedBox(bounds, rotateAroundCenter);
-    const tx = this.transformState.xy === "center"
-      ? -(rotatedBox.min.x + rotatedBox.max.x) * 0.5
-      : this.transformState.xy === "corner"
-        ? -rotatedBox.min.x
-        : 0;
-    const ty = this.transformState.xy === "center"
-      ? -(rotatedBox.min.y + rotatedBox.max.y) * 0.5
-      : this.transformState.xy === "corner"
-        ? -rotatedBox.min.y
-        : 0;
-    // When place_on_bed is active, lift the model so its bottom touches the
-    // substrate top surface (Z = substrateLift).  Zero when no substrate.
-    const tz = this.transformState.place_on_bed ? -rotatedBox.min.z + this.substrateLift : 0;
-
-    const finalMatrix = new THREE.Matrix4()
-      .makeTranslation(tx, ty, tz)
-      .multiply(rotateAroundCenter);
-    this.modelGroup.matrix.copy(finalMatrix);
+    // One implementation of "where does this placement put the part", shared
+    // with the toolpath rewriter — see lib/partFrame.ts.  `place_on_bed` is what
+    // lifts the model onto the substrate slab, so the lift rides with it.
+    const box: PartBox3 = {
+      min: [bounds.min.x, bounds.min.y, bounds.min.z],
+      max: [bounds.max.x, bounds.max.y, bounds.max.z],
+    };
+    const placement = placementMatrix(this.transformState, box, { lift: this.substrateLift });
+    this.modelGroup.matrix.fromArray(placement);
     this.modelGroup.matrixWorldNeedsUpdate = true;
 
-    const offset = new THREE.Vector3(tx, ty, tz);
-    const finalBox = rotatedBox.translate(offset);
+    const placed = transformBox(placement, box);
     this.lastBounds = {
-      min: finalBox.min.clone(),
-      max: finalBox.max.clone(),
+      min: new THREE.Vector3(...placed.min),
+      max: new THREE.Vector3(...placed.max),
     };
     this.updateGroundAndShadowCamera();
+  }
+
+  // ── The part frame ─────────────────────────────────────────────────────────
+  //
+  // `L`, `W` and `H` belong to the part, not to the world: a quarter turn moves
+  // the length onto another world axis without making it any less the length.
+  // Everything that *names* a dimension measures here and maps out to draw.
+
+  /** The uploaded geometry's own bounds, as a plain box. */
+  private geometryBox(): PartBox3 | null {
+    const b = this.baseBounds;
+    if (!b) return null;
+    return { min: [b.min.x, b.min.y, b.min.z], max: [b.max.x, b.max.y, b.max.z] };
+  }
+
+  /**
+   * The placement baked into the uploaded geometry, plus the part-space envelope
+   * it was baked from — `null` when the geometry already is in part space.
+   *
+   * The turn is undone to recover the part's own envelope, then the placement is
+   * rebuilt so it maps that envelope back onto exactly the box we were handed.
+   * Deriving it rather than trusting a remembered offset is what keeps the
+   * recovered frame and the drawn geometry from drifting apart.
+   */
+  private bakedFrame(): { partBox: PartBox3; matrix: Mat4 } | null {
+    const t = this.bakedPlacement;
+    const geom = this.geometryBox();
+    if (!t || !geom) return null;
+
+    const rot = placementRotation(t);
+    const partBox = transformBox(invertRigid(rot), geom);
+    const pivot = boxCenter(partBox);
+    const about = multiply(
+      translation(pivot),
+      multiply(rot, translation([-pivot[0], -pivot[1], -pivot[2]])),
+    );
+    const turned = transformBox(about, partBox);
+    const offset: PartVec3 = [
+      geom.min[0] - turned.min[0],
+      geom.min[1] - turned.min[1],
+      geom.min[2] - turned.min[2],
+    ];
+    return { partBox, matrix: multiply(translation(offset), about) };
+  }
+
+  /**
+   * The part's own envelope (`box`, in part space: X = L, Y = W, Z = H) and the
+   * part→world matrix that currently draws it.
+   *
+   * Callers that need to *label* a span — the 3-D callouts, the figure
+   * annotations — build their anchors in `box` and push them through `matrix`.
+   * Reading world bounds instead is what used to make a turned part report its
+   * width as its length.
+   */
+  getPartFrame(): { box: PartBox3; matrix: Mat4 } | null {
+    const geom = this.geometryBox();
+    if (!geom) return null;
+    const model = this.modelGroup.matrix.toArray() as Mat4;
+    const baked = this.bakedFrame();
+    return baked
+      ? { box: baked.partBox, matrix: multiply(model, baked.matrix) }
+      : { box: geom, matrix: model };
   }
 
   private transformedBox(
@@ -1644,15 +1721,22 @@ export class ThreeScene {
   private refreshDimensions() {
     const s = this.currentScaffold;
     const opts = this.dimOpts;
-    if (!opts?.enabled || !s || !this.baseBounds) {
+    // The layer's own matrix carries whatever placement is already baked into
+    // the geometry, so its contents are always authored in part space.
+    const baked = this.bakedFrame();
+    this.dimLayer.group.matrixAutoUpdate = false;
+    this.dimLayer.group.matrix.fromArray(baked ? baked.matrix : IDENTITY4);
+    this.dimLayer.group.matrixWorldNeedsUpdate = true;
+
+    const frame = this.getPartFrame();
+    if (!opts?.enabled || !s || !frame) {
       this.dimLayer.update([], [], () => "", false);
       return;
     }
-    // The physical envelope: the mesh bounds already are the swept surface.
-    const env: Box3Tuple = {
-      lo: [this.baseBounds.min.x, this.baseBounds.min.y, this.baseBounds.min.z],
-      hi: [this.baseBounds.max.x, this.baseBounds.max.y, this.baseBounds.max.z],
-    };
+    // The physical envelope in the part's own frame: the mesh bounds already are
+    // the swept surface, and `getPartFrame` has undone any baked placement, so
+    // X is the length, Y the width and Z the stack however the part is turned.
+    const env: Box3Tuple = { lo: frame.box.min, hi: frame.box.max };
     const plates = s.electrodes_enabled ? planElectrodePlates(s, env) : [];
     const specs = buildDimensions(s, env, plates, opts);
     const sides = opts.sides ? buildSideMarkers(env) : [];

@@ -1,20 +1,28 @@
+import { applyMat4, placementRotation, type Mat4 } from "./partFrame";
 import { type ParseResult, type Segment, type TransformState } from "./types";
 
 type Vec3 = [number, number, number];
 
+/**
+ * Bake a placement into the toolpath.
+ *
+ * The rotation itself comes from `partFrame` so this and the viewport can never
+ * disagree about what "rz = 90" means.  The *offset*, though, is measured off
+ * the rotated segments rather than off a transformed box: an exported toolpath
+ * is parked by where its extrusion moves actually land, not by where a bounding
+ * box says they should.
+ */
 export function applyTransformToParseResult(
   parsed: ParseResult,
   transform: TransformState,
 ): ParseResult {
   const center = parsed.center;
-  const rx = degToRad(transform.rx);
-  const ry = degToRad(transform.ry);
-  const rz = degToRad(transform.rz);
+  const rotation = placementRotation(transform);
 
   const rotatedSegments = parsed.segments.map((segment) => ({
     ...segment,
-    start: rotatePoint(segment.start, center, rx, ry, rz),
-    end: rotatePoint(segment.end, center, rx, ry, rz),
+    start: rotatePoint(segment.start, center, rotation),
+    end: rotatePoint(segment.end, center, rotation),
   }));
 
   const rotatedBounds = measureBounds(rotatedSegments);
@@ -51,25 +59,14 @@ export function applyTransformToParseResult(
   };
 }
 
-function degToRad(deg: number) {
-  return deg * Math.PI / 180;
-}
-
-function rotatePoint(point: Vec3, center: Vec3, rx: number, ry: number, rz: number): Vec3 {
-  let x = point[0] - center[0];
-  let y = point[1] - center[1];
-  let z = point[2] - center[2];
-
-  let c = Math.cos(rx), s = Math.sin(rx);
-  [y, z] = [y * c - z * s, y * s + z * c];
-
-  c = Math.cos(ry); s = Math.sin(ry);
-  [x, z] = [x * c + z * s, -x * s + z * c];
-
-  c = Math.cos(rz); s = Math.sin(rz);
-  [x, y] = [x * c - y * s, x * s + y * c];
-
-  return [x + center[0], y + center[1], z + center[2]];
+function rotatePoint(point: Vec3, center: Vec3, rotation: Mat4): Vec3 {
+  const local: Vec3 = [
+    point[0] - center[0],
+    point[1] - center[1],
+    point[2] - center[2],
+  ];
+  const turned = applyMat4(rotation, local);
+  return [turned[0] + center[0], turned[1] + center[1], turned[2] + center[2]];
 }
 
 function translatePoint(point: Vec3, offset: Vec3): Vec3 {

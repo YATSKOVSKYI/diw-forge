@@ -14,6 +14,7 @@ import {
   drawHandle,
 } from "@/lib/figureSvg";
 import { planElectrodePlates } from "@/lib/electrodes";
+import { applyMat4 } from "@/lib/partFrame";
 import { saveSvgFile, savePngFile, savePptxFile, rasterizeSvg } from "@/lib/figureExport";
 import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -625,16 +626,48 @@ export function FiguresTab() {
     axisOffsetX: number,
     axisOffsetY: number,
   ): string {
-    const [x0, y0, z0] = bounds.min;
-    const [x1, y1, z1] = bounds.max;
+    // ── Measured in the part's frame, drawn in the picture's ─────────────────
+    //
+    // `L`, `W` and `H` belong to the part: X is its length, Y its width and Z
+    // its stack however it happens to be turned on the bed.  Anchors are built
+    // there and mapped out through the placement on the way to the page, so a
+    // quarter turn carries the callouts round with the part instead of leaving
+    // `L` pinned to world X — which is what used to make a turned scaffold
+    // report its width as its length.  `bounds` (world) still frames the
+    // picture; only the annotation reads the part.
+    const frame = sceneRef.get()?.getPartFrame();
+    const box: Bounds = frame ? { min: frame.box.min, max: frame.box.max } : bounds;
+    const project: Proj = frame
+      ? (q) => proj(applyMat4(frame.matrix, q))
+      : proj;
+
+    const [x0, y0, z0] = box.min;
+    const [x1, y1, z1] = box.max;
     const cx = (x0 + x1) / 2;
     const cy = (y0 + y1) / 2;
     const cz = (z0 + z1) / 2;
-    const c = proj([cx, cy, cz]);
+    const c = project([cx, cy, cz]);
     const d = p.filament_diameter;
     const r = d / 2;
     const k = st.k;
     let s = "";
+
+    /**
+     * Which of the two in-plane part axes reads as *sideways* in this picture.
+     * An axis pointing at the camera separates by nothing on screen, so a
+     * callout anchored to it would land on top of the model rather than beside
+     * it — pick the pair of faces that actually pull apart.
+     */
+    const lateralAxis = (): 0 | 1 => {
+      const spread = (ax: 0 | 1) => {
+        const lo: [number, number, number] = [cx, cy, cz];
+        const hi: [number, number, number] = [cx, cy, cz];
+        lo[ax] = box.min[ax];
+        hi[ax] = box.max[ax];
+        return Math.abs(project(hi).x - project(lo).x);
+      };
+      return spread(0) >= spread(1) ? 0 : 1;
+    };
 
     const getDimOpts = (id: string, defaultGap: number) => {
       const cfg = customDimensions[id];
@@ -654,11 +687,11 @@ export function FiguresTab() {
     if (view === "top") {
       const sideL = customDimensions["dim_L"]?.side ?? "bottom";
       const yL = sideL === "top" ? y1 : y0;
-      s += dimension(proj([x0, yL, z1]), proj([x1, yL, z1]), c, symTspan("L"), st, getDimOpts("dim_L", 27));
+      s += dimension(project([x0, yL, z1]), project([x1, yL, z1]), c, symTspan("L"), st, getDimOpts("dim_L", 27));
 
       const sideW = customDimensions["dim_W"]?.side ?? "left";
       const xW = sideW === "right" ? x1 : x0;
-      s += dimension(proj([xW, y0, z1]), proj([xW, y1, z1]), c, symTspan("W"), st, getDimOpts("dim_W", 27));
+      s += dimension(project([xW, y0, z1]), project([xW, y1, z1]), c, symTspan("W"), st, getDimOpts("dim_W", 27));
 
       const cfgHp = customDimensions["dim_hp"] || {};
       const sideHp = cfgHp.side ?? "right";
@@ -671,8 +704,8 @@ export function FiguresTab() {
       if (hp1 > hp0 + 1e-6) {
         const hpX = sideHp === "left" ? x0 + r : x1 - r;
         s += dimension(
-          proj([hpX, hp0, z1]),
-          proj([hpX, hp1, z1]),
+          project([hpX, hp0, z1]),
+          project([hpX, hp1, z1]),
           c,
           symTspan("h", "p"),
           st,
@@ -680,9 +713,17 @@ export function FiguresTab() {
         );
       }
     } else if (view === "front") {
+      // The elevation callouts all hang off one side face; which part axis that
+      // is depends on how the part is turned towards this camera.
+      const la = lateralAxis();
+      const sideLo = box.min[la];
+      const sideHi = box.max[la];
+      const at = (side: number, z: number): [number, number, number] =>
+        la === 0 ? [side, cy, z] : [cx, side, z];
+
       const sideH = customDimensions["dim_H"]?.side ?? "left";
-      const xH = sideH === "right" ? x1 : x0;
-      s += dimension(proj([xH, cy, z0]), proj([xH, cy, z1]), c, symTspan("H"), st, getDimOpts("dim_H", 27));
+      const xH = sideH === "right" ? sideHi : sideLo;
+      s += dimension(project(at(xH, z0)), project(at(xH, z1)), c, symTspan("H"), st, getDimOpts("dim_H", 27));
 
       const cfgHl = customDimensions["dim_hl"] || {};
       const sideHl = cfgHl.side ?? "right";
@@ -693,10 +734,10 @@ export function FiguresTab() {
       const hl0 = z0 + r + (clampedHlIdx - 1) * p.layer_spacing;
       const hl1 = Math.min(z1 - r, hl0 + p.layer_spacing);
       if (hl1 > hl0 + 1e-6) {
-        const hlX = sideHl === "left" ? x0 + r : x1 - r;
+        const hlX = sideHl === "left" ? sideLo + r : sideHi - r;
         s += dimension(
-          proj([hlX, cy, hl0]),
-          proj([hlX, cy, hl1]),
+          project(at(hlX, hl0)),
+          project(at(hlX, hl1)),
           c,
           symTspan("h", "l"),
           st,
@@ -708,10 +749,10 @@ export function FiguresTab() {
       const targetLayerVal = dimDConfig.targetLayer ?? 2;
       const targetLayerIdx = Math.max(0, Math.min(p.layer_count - 1, targetLayerVal - 1));
       const sideD = dimDConfig.side ?? "right";
-      const circleX = sideD === "left" ? x0 + r : x1 - r;
+      const circleX = sideD === "left" ? sideLo + r : sideHi - r;
 
-      const circleCenter = proj([circleX, cy, z0 + r + targetLayerIdx * p.layer_spacing]);
-      const circleBottom = proj([circleX, cy, z0 + targetLayerIdx * p.layer_spacing]);
+      const circleCenter = project(at(circleX, z0 + r + targetLayerIdx * p.layer_spacing));
+      const circleBottom = project(at(circleX, z0 + targetLayerIdx * p.layer_spacing));
       const circleRadius = Math.abs(circleBottom.y - circleCenter.y);
       const labelD = "⌀" + symTspan("d");
       const shelfLen = 14 * k + labelWidth(labelD, st.font * k);

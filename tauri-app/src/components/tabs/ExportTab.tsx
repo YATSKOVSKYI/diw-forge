@@ -17,6 +17,8 @@ import {
   type GcodeExportResult,
 } from "@/lib/types";
 import { electrodeBrepParams } from "@/lib/electrodes";
+import { overallHeight } from "@/lib/dimensionVars";
+import { placedElectrodeAxis, placedStructureSpans } from "@/lib/partFrame";
 import { rebuildAndSortParseResult } from "@/lib/transform";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +44,15 @@ export function ExportTab() {
   const importedMode = useApp((s) => s.importedMode);
   const fuseBandMm       = useApp((s) => s.importedFuseBandMm);
   const fuseOnlyCaps     = useApp((s) => s.importedFuseOnlyCaps);
+
+  // Structural spans as the kernel must read them for the *placed* body it is
+  // handed — see lib/partFrame.ts.  Unturned and corner-placed (the default)
+  // this is just L and W, which is why the common export is unchanged.
+  const placedSpans = placedStructureSpans(transform, {
+    L: scaffold.structure_length,
+    W: scaffold.structure_width,
+    H: overallHeight(scaffold),
+  });
 
   const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -126,12 +137,18 @@ export function ExportTab() {
         corner_mode:         "auto" as const,
         fillet_radius:       0.0,
         solid_fillet_radius: 0.0,
-        structure_length:    scaffold.structure_length,
-        structure_width:     scaffold.structure_width,
+        // The toolpath below is exported *placed* — turned and parked on the bed
+        // — while these name part axes.  The kernel reads them as spans along
+        // world X and Y (`contact_faces` anchors the electrode faces off them),
+        // so they go through the placement as well; off a corner-placed quarter
+        // turn they come back as 0 and the kernel measures the body instead.
+        structure_length:    placedSpans.length,
+        structure_width:     placedSpans.width,
         trim_enabled:        false,
         trim_offset:         scaffold.applied_trim_offset ?? scaffold.trim_offset,
         trim_side:           scaffold.trim_side,
         ...electrodeBrepParams(scaffold),
+        electrode_axis:      placedElectrodeAxis(transform, scaffold.electrode_axis ?? "y"),
         fuse_layers:             fuseLayers,
         layer_spacing:       scaffold.layer_spacing,
         imported_mode:           importedMode,

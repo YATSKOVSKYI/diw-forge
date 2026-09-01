@@ -18,6 +18,8 @@ import {
 } from "@/lib/types";
 import { useApp } from "@/store";
 import { rebuildAndSortParseResult } from "@/lib/transform";
+import { overallHeight } from "@/lib/dimensionVars";
+import { placedStructureSpans } from "@/lib/partFrame";
 import { cn } from "@/lib/utils";
 
 // Width of the floating glass panels (ActivityBar + Inspector).
@@ -399,8 +401,22 @@ export function Viewport() {
   // `extend_leg_ends` skew to one side as soon as the leg count is even, so the
   // plate came out half a filament radius off the grid (pitch 1.6 on a 14.88 mm
   // scaffold; 1.0 / 1.2 / 1.4 have odd counts and stayed symmetric).
-  const activeWidth     = isScaffold ? scaffold.structure_width   : null;
-  const activeLength    = isScaffold ? scaffold.structure_length  : null;
+  //
+  // `structure_length` / `structure_width` name *part* axes, but the backend
+  // reads them as spans along world X and Y of the toolpath it is handed.  Those
+  // are the same thing only while the toolpath is still in part space — which it
+  // is everywhere except simulation mode, where the placement is baked in before
+  // meshing.  There the spans go through the placement too, or a quarter turn
+  // would anchor the faces to the wrong pair of sides.
+  const placedSpans     = sim.mode
+    ? placedStructureSpans(transform, {
+        L: scaffold.structure_length,
+        W: scaffold.structure_width,
+        H: overallHeight(scaffold),
+      })
+    : { length: scaffold.structure_length, width: scaffold.structure_width };
+  const activeWidth     = isScaffold ? placedSpans.width   : null;
+  const activeLength    = isScaffold ? placedSpans.length  : null;
   const activeArcRadius = trimActive ? (scaffold.line_path_radius ?? 0) : 0;
   const activeFuse      = false;
 
@@ -437,8 +453,13 @@ export function Viewport() {
       transform: sim.mode ? transform : null,
     });
 
+    // Simulation mode meshes an already-placed toolpath, so the geometry is not
+    // in the part's own frame; tell the scene, or its dimension callouts would
+    // read a turned part's width as its length.
+    const bakedPlacement = sim.mode ? transform : null;
+
     const applyMesh = (data: { geom: THREE.BufferGeometry; edgesGeom: THREE.BufferGeometry | null } | MeshData) => {
-      localScene.current?.setMesh(data);
+      localScene.current?.setMesh(data, bakedPlacement);
       if (fittedFileName.current !== fileName) {
         localScene.current?.fitToBounds();
         fittedFileName.current = fileName;
@@ -488,7 +509,7 @@ export function Viewport() {
         if (overlayTimer) clearTimeout(overlayTimer);
         if (!cancelled) {
           // Render mesh
-          localScene.current?.setMesh(data);
+          localScene.current?.setMesh(data, bakedPlacement);
 
           // Retrieve built geometries and cache them
           const scene = localScene.current;

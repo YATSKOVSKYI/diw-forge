@@ -12,10 +12,15 @@
 import { dimVar, formatMultiplier } from "./dimensionVars";
 import type { ElectrodeAlign, ElectrodeAxis, PShapeScaffoldParams } from "./types";
 
-/** World axis indices: 0 = X, 1 = Y, 2 = Z. */
+/**
+ * Axis indices: 0 = X, 1 = Y, 2 = Z — of the **part's** frame, not the bed's.
+ * Everything in this module is written in part space (X = L, Y = W, Z = H), the
+ * frame the parameters and the kernel are written in; a placement is applied to
+ * the result, never to the plan.  See `partFrame.ts`.
+ */
 export type AxisIndex = 0 | 1 | 2;
 
-/** An axis-aligned box in world space. */
+/** An axis-aligned box in the part's frame. */
 export interface Box3Tuple {
   lo: [number, number, number];
   hi: [number, number, number];
