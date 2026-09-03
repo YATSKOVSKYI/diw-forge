@@ -460,6 +460,10 @@ export interface AlignmentReport {
   suggestedScale: number | null;
   accepted: boolean;
   verdict: string;
+  /** Chord tolerance the mesh was actually built at, mm. */
+  chordTolMm: number;
+  /** What the tessellation cost, ms. */
+  importMs: number;
   import: ImportReport;
 }
 
@@ -537,7 +541,13 @@ export function clearBody(id: number): Promise<void> {
 export async function loadStep(
   id: number,
   path: string,
-  options: { scale: number; offset: [number, number, number]; force: boolean },
+  options: {
+    scale: number;
+    offset: [number, number, number];
+    force: boolean;
+    /** Mesh-to-surface tolerance in mm; null derives it from the field's cell. */
+    chordTol?: number | null;
+  },
 ): Promise<StepBody> {
   const resp = await invoke<ArrayBuffer | ArrayBufferView>("ansys_load_step", {
     id,

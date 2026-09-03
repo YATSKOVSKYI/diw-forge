@@ -65,6 +65,7 @@ loaded in {:.1}s: {} rows, conductor bounds {lo:?}..{hi:?}",
     let go = GlyphOptions {
         budget,
         stride: None,
+        spacing_mm: None,
         placement: Placement::Poisson,
         color_by: Derived::Magnitude,
         weight_by: Derived::Curvature,

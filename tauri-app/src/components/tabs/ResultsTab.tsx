@@ -19,6 +19,7 @@ import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
 import { Button } from "@/components/ui/Button";
+import { ColourWindow } from "@/components/ColourWindow";
 import { useApp } from "@/store";
 import { cn } from "@/lib/utils";
 import { sceneRef } from "@/lib/sceneRef";
@@ -68,6 +69,12 @@ const PLACEMENTS: ag.Placement[] = ["poisson", "poisson_weighted", "lattice"];
 const LENGTH_MODES = ["percentile", "linear", "log", "fixed"] as const;
 const GLYPH_STYLES: AnsysGlyphStyle[] = ["flat", "arrow", "line"];
 const ARROW_ANCHORS: AnsysArrowAnchor[] = ["tail", "centre", "head"];
+/** Chord tolerance offered for the imported CAD, mm. 0 = derive it from the
+ *  export's cell (a quarter of it). Measured cost on the paper's own 1.0 mm
+ *  scaffold at 0.0125 mm: the generator's 14-shell export meshes in 1.2 s and
+ *  205 k triangles; the modeller-fused single solid takes 59 s and 12.7 M. */
+const STEP_TOLERANCES: number[] = [0, 0.025, 0.0125, 0.005];
+
 /** 0 = continuous. 10 is what AEDT's own published figure measures. */
 const COLOUR_LEVELS: number[] = [0, 5, 6, 8, 10];
 
@@ -235,90 +242,6 @@ function describeExportEvent(e: Record<string, unknown>): string {
   }
 }
 
-/** Distribution of the field over the conductor volume.
- *
- *  Worth its space because a colour map cannot show a distribution: it maps
- *  value to hue and says nothing about how much of the body sits at each value.
- *  On a lattice scaffold |J| is strongly left-skewed — a narrow band holds most
- *  of the volume while a tail runs decades below it — and that tail is the dead
- *  material, which is exactly what a reader wants to find. */
-function Histogram({
-  stats,
-  kind,
-  onPick,
-}: {
-  stats: ag.FieldStats;
-  kind: ag.AnsysFieldKind;
-  onPick: (lo: number, hi: number) => void;
-}) {
-  const { t } = useTranslation();
-  const counts = stats.histCounts ?? [];
-  if (counts.length === 0) return null;
-  const edges = stats.histEdges ?? [];
-  const peak = Math.max(1, ...counts);
-  const W = 100;
-  const H = 34;
-  const bw = W / counts.length;
-
-  // Where the percentile markers fall along the (possibly log) axis.
-  const lo = edges[0];
-  const hi = edges[edges.length - 1];
-  const xOf = (v: number) => {
-    if (!(hi > lo)) return 0;
-    const t2 = stats.histLog && lo > 0 && v > 0
-      ? (Math.log(v) - Math.log(lo)) / (Math.log(hi) - Math.log(lo))
-      : (v - lo) / (hi - lo);
-    return Math.min(1, Math.max(0, t2)) * W;
-  };
-
-  return (
-    <div className="space-y-1">
-      <div className="flex items-baseline justify-between">
-        <span className="text-[9px] uppercase tracking-wider text-muted-foreground">
-          {t("resg.distribution")}
-        </span>
-        <span className="text-[8px] text-muted-foreground">
-          {stats.histLog ? t("resg.hist_log") : t("resg.hist_linear")}
-        </span>
-      </div>
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="w-full h-[46px]">
-        {counts.map((c, i) => (
-          <rect
-            key={i}
-            x={i * bw}
-            y={H - (c / peak) * H}
-            width={bw * 0.92}
-            height={(c / peak) * H}
-            className="fill-primary/70"
-          />
-        ))}
-        {[
-          { v: stats.percentiles[3], c: "stroke-foreground/50" },
-          { v: stats.percentiles[6], c: "stroke-amber-400/80" },
-        ].map((m, i) => (
-          <line
-            key={i}
-            x1={xOf(m.v)}
-            x2={xOf(m.v)}
-            y1={0}
-            y2={H}
-            strokeWidth={0.5}
-            className={m.c}
-          />
-        ))}
-      </svg>
-      <div className="flex justify-between text-[8px] font-mono text-muted-foreground">
-        <span>{ag.fmtField(lo, kind, 2)}</span>
-        <span className="text-foreground/60">p50 · p99</span>
-        <span>{ag.fmtField(hi, kind, 2)}</span>
-      </div>
-      <Button variant="outline" size="sm" className="w-full" onClick={() => onPick(lo, hi)}>
-        {t("resg.use_hist_range")}
-      </Button>
-    </div>
-  );
-}
-
 /** How much of the conduction each tenth of the volume actually does.
  *
  *  The percentile ladder says how values are spread; this says where the work
@@ -382,6 +305,7 @@ export function ResultsTab() {
   const addField = useApp((s) => s.addAnsysField);
   const removeField = useApp((s) => s.removeAnsysField);
   const resetGrid = useApp((s) => s.resetAnsysGrid);
+  const setGlyphScale = useApp((s) => s.setAnsysGlyphScale);
 
   const [scan, setScan] = useState<ag.ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -572,7 +496,12 @@ export function ResultsTab() {
       setStepBusy(true);
       setError(null);
       try {
-        const body = await ag.loadStep(active.id, path, { scale, offset: [0, 0, 0], force });
+        const body = await ag.loadStep(active.id, path, {
+          scale,
+          offset: [0, 0, 0],
+          force,
+          chordTol: g.stepChordTol > 0 ? g.stepChordTol : null,
+        });
         setStepBody(body);
         // Publish the CAD to the figure code: a section outline taken from the
         // real geometry beats one contoured out of the export's own sampling of
@@ -597,7 +526,7 @@ export function ResultsTab() {
         setStepBusy(false);
       }
     },
-    [active, stepPath, t],
+    [active, stepPath, t, g.stepChordTol],
   );
 
   const importSingleFile = useCallback(async () => {
@@ -791,7 +720,25 @@ export function ResultsTab() {
           );
           if (cancelled || req !== reqRef.current) return;
           setGlyphMeta(data.meta);
-          const [cLo, cHi] = glyphColorRange(data.meta.color, g.glyphContrastPct);
+          // Arrows coloured by |J| take the *scale* window, because that is the
+          // window the legend draws — a colour a reader cannot find on the bar
+          // is not a measurement, it is decoration. A feature field keeps its
+          // own range: curvature is 1/mm and has no business on a A/m² scale,
+          // and the legend says so when one is in use.
+          const onScale = g.glyphColorBy === "magnitude";
+          const [cLo, cHi] = onScale
+            ? [g.clampMin, g.clampMax]
+            : glyphColorRange(data.meta.color, g.glyphContrastPct);
+          setGlyphScale(
+            onScale || g.glyphColorMode !== "magnitude"
+              ? null
+              : {
+                  label: data.meta.color.label,
+                  unit: data.meta.color.unit,
+                  min: cLo,
+                  max: cHi,
+                },
+          );
           const mesh = buildGlyphs(data, {
             ...colorOpts,
             lengthScale: g.glyphLengthScale,
@@ -817,6 +764,7 @@ export function ResultsTab() {
           if (mesh) group.add(mesh);
         } else {
           setGlyphMeta(null);
+          setGlyphScale(null);
         }
         });
 
@@ -1305,18 +1253,7 @@ export function ResultsTab() {
               </div>
             )}
 
-            {stats && (
-              <>
-                <Histogram
-                  stats={stats}
-                  kind={kind}
-                  onPick={(lo, hi) =>
-                    setG({ clampMin: lo, clampMax: hi, logScale: stats.histLog })
-                  }
-                />
-                <VolumeShare shares={stats.shareByDecile} />
-              </>
-            )}
+            {stats && <VolumeShare shares={stats.shareByDecile} />}
 
             {current && (
               <div className="rounded-lg border border-border/40 bg-muted/5 p-2 space-y-1.5">
@@ -1377,32 +1314,25 @@ export function ResultsTab() {
             <p className="text-[9px] text-muted-foreground leading-normal">
               {g.colorLevels >= 2 ? t("resg.colour_levels_hint") : t("resg.levels_smooth_hint")}
             </p>
-            {stats && (
-              <div className="flex gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="flex-1"
-                  onClick={() => setG({ clampMin: stats.percentiles[0], clampMax: stats.percentiles[6] })}
-                >
-                  {t("resg.range_robust")}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="flex-1"
-                  onClick={() => setG({ clampMin: stats.min, clampMax: stats.max })}
-                >
-                  {t("resg.range_full")}
-                </Button>
-              </div>
+            {stats ? (
+              <ColourWindow
+                stats={stats}
+                kind={kind}
+                lo={g.clampMin}
+                hi={g.clampMax}
+                levels={g.colorLevels}
+                colormap={g.colormap}
+                reverse={g.colormapReverse}
+                onChange={(lo, hi) => setG({ clampMin: lo, clampMax: hi })}
+              />
+            ) : (
+              <p className="text-[9px] text-muted-foreground leading-normal">
+                {t("resg.range_current", {
+                  lo: ag.fmtField(g.clampMin, kind),
+                  hi: ag.fmtField(g.clampMax, kind),
+                })}
+              </p>
             )}
-            <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
-              {t("resg.range_current", {
-                lo: ag.fmtField(g.clampMin, kind),
-                hi: ag.fmtField(g.clampMax, kind),
-              })}
-            </p>
             <Switch label={t("resg.show_legend")} checked={g.showLegend} onChange={(v) => setG({ showLegend: v })} />
           </Section>
 
@@ -1527,6 +1457,19 @@ export function ResultsTab() {
                   <p className="text-[9px] text-muted-foreground leading-normal">
                     {t("resg.step_hint")}
                   </p>
+                  <Pills
+                    label={t("resg.step_quality")}
+                    cols={4}
+                    items={STEP_TOLERANCES.map((v) => ({
+                      key: v,
+                      label: v === 0 ? t("resg.step_quality_auto") : `${v}`,
+                    }))}
+                    value={STEP_TOLERANCES.includes(g.stepChordTol) ? g.stepChordTol : 0}
+                    onChange={(v) => setG({ stepChordTol: v })}
+                  />
+                  <p className="text-[9px] text-muted-foreground leading-normal">
+                    {t("resg.step_quality_hint")}
+                  </p>
                   <div className="flex gap-1.5">
                     <Button
                       variant="outline"
@@ -1581,6 +1524,12 @@ export function ResultsTab() {
                           out: (stepBody.report.outside * 100).toFixed(0),
                           deep: (stepBody.report.inside * 100).toFixed(0),
                           tris: stepBody.report.triangles.toLocaleString(),
+                        })}
+                      </p>
+                      <p className="text-[8px] text-muted-foreground/80 leading-tight">
+                        {t("resg.step_cost", {
+                          tol: stepBody.report.chordTolMm,
+                          secs: (stepBody.report.importMs / 1000).toFixed(1),
                         })}
                       </p>
                       {/* How the file was read, separately from whether it lines
@@ -1661,13 +1610,35 @@ export function ResultsTab() {
                 </div>
 
                 {shellMeta && (
-                  <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
-                    {t("resg.shell_report", {
-                      tris: shellMeta.triangleCount.toLocaleString(),
-                      cell: shellMeta.cellMm.toFixed(2),
-                      shift: shellMeta.maxShiftMm.toFixed(3),
-                    })}
-                  </p>
+                  <>
+                    <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                      {t("resg.shell_report", {
+                        tris: shellMeta.triangleCount.toLocaleString(),
+                        cell: shellMeta.cellMm.toFixed(2),
+                        shift: shellMeta.maxShiftMm.toFixed(3),
+                      })}
+                    </p>
+                    {/* The number that decides whether a junction is a junction
+                        or a blob. The extraction lattice is the export's own
+                        divided by the stride, so how many of its cells span a
+                        filament follows straight from the two. */}
+                    {(() => {
+                      const across =
+                        active.cellsAcrossFeature / Math.max(1, shellMeta.stride);
+                      return (
+                        <p
+                          className={cn(
+                            "text-[9px] -mt-1 leading-normal",
+                            across < 4 ? "text-amber-300/90" : "text-muted-foreground",
+                          )}
+                        >
+                          {t(across < 4 ? "resg.shell_coarse" : "resg.shell_across", {
+                            n: across.toFixed(1),
+                          })}
+                        </p>
+                      );
+                    })()}
+                  </>
                 )}
               </>
             )}
@@ -1978,17 +1949,23 @@ export function ResultsTab() {
                           })}
                         </p>
                       )}
-                      <Pills
-                        label={t("resg.contrast")}
-                        cols={3}
-                        items={[
-                          { key: 95, label: "p95" },
-                          { key: 99, label: "p99" },
-                          { key: 100, label: t("resg.contrast_max") },
-                        ]}
-                        value={g.glyphContrastPct}
-                        onChange={(v) => setG({ glyphContrastPct: v })}
-                      />
+                      {g.glyphColorBy === "magnitude" ? (
+                        <p className="text-[9px] text-muted-foreground leading-normal">
+                          {t("resg.glyph_uses_scale")}
+                        </p>
+                      ) : (
+                        <Pills
+                          label={t("resg.contrast")}
+                          cols={3}
+                          items={[
+                            { key: 95, label: "p95" },
+                            { key: 99, label: "p99" },
+                            { key: 100, label: t("resg.contrast_max") },
+                          ]}
+                          value={g.glyphContrastPct}
+                          onChange={(v) => setG({ glyphContrastPct: v })}
+                        />
+                      )}
                       <Slider
                         label={t("resg.hide_below_percentile")}
                         unit="%"

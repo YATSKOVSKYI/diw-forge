@@ -400,6 +400,17 @@ export type AnsysPlacement = "lattice" | "poisson" | "poisson_weighted";
 /** How arrow density is asked for: a count to fit, or a spacing to hold. */
 export type AnsysDensityMode = "budget" | "spacing";
 
+/** The scale the arrows are actually painted on, when it is not the scale bar's
+ *  own field — a feature field like curvature is in 1/mm and cannot share an
+ *  A/m² bar. Published by the Results tab so the legend can draw it rather than
+ *  leave the arrows unexplained. */
+export interface AnsysGlyphScale {
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+}
+
 /** How arrow length encodes magnitude. `percentile` uses the rank rather than
  *  the value, which is the only mode that shows contrast when the distribution
  *  is as narrow as |J| inside a conductor. */
@@ -462,6 +473,9 @@ export interface AnsysGridState {
   shellRim: number;
   shellBudgetTris: number;
   shellSmooth: number;
+  /** Chord tolerance for the imported CAD body, mm. 0 = derive it from the
+   *  export's cell. Takes effect on the next load. */
+  stepChordTol: number;
 
   // Glyphs
   showGlyphs: boolean;
@@ -571,6 +585,7 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   shellRim: 0.55,
   shellBudgetTris: 400000,
   shellSmooth: 3,
+  stepChordTol: 0,
 
   showGlyphs: true,
   glyphBudget: 60000,

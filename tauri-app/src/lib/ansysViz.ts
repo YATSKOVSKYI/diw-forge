@@ -132,6 +132,7 @@ export function colormapCssGradient(
   reverse: boolean,
   stops = 12,
   levels = 0,
+  direction: "to top" | "to right" = "to top",
 ): string {
   const cmap = getColormap(preset);
   const parts: string[] = [];
@@ -150,7 +151,7 @@ export function colormapCssGradient(
       const css = `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
       parts.push(`${css} ${lo * 100}%`, `${css} ${hi * 100}%`);
     }
-    return `linear-gradient(to top, ${parts.join(", ")})`;
+    return `linear-gradient(${direction}, ${parts.join(", ")})`;
   }
   for (let i = 0; i <= stops; i++) {
     let t = i / stops;
@@ -158,7 +159,7 @@ export function colormapCssGradient(
     const [r, g, b] = cmap(t);
     parts.push(`rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)}) ${(i / stops) * 100}%`);
   }
-  return `linear-gradient(to top, ${parts.join(", ")})`;
+  return `linear-gradient(${direction}, ${parts.join(", ")})`;
 }
 
 function boundsDiag(ds: AnsysFieldDataset): number {

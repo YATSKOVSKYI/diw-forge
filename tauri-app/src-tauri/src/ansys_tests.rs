@@ -157,6 +157,7 @@ fn uniform_glyph_sampling_respects_and_reports_its_stride() {
         &an::GlyphOptions {
             budget: 500,
             stride: None,
+            spacing_mm: None,
             placement: an::Placement::Lattice,
             color_by: Derived::Magnitude,
             weight_by: Derived::Curvature,
@@ -418,6 +419,7 @@ fn real_export_loads_when_provided() {
             &an::GlyphOptions {
                 budget,
                 stride: None,
+                spacing_mm: None,
                 placement,
                 color_by: Derived::Curvature,
                 weight_by: Derived::Curvature,
@@ -469,6 +471,7 @@ fn binary_payload_layouts_match_the_frontend_decoder() {
         &an::GlyphOptions {
             budget: 300,
             stride: None,
+            spacing_mm: None,
             placement: an::Placement::Lattice,
             color_by: Derived::Magnitude,
             weight_by: Derived::Curvature,
@@ -902,6 +905,7 @@ fn blue_noise_glyphs_respect_their_spacing() {
         &an::GlyphOptions {
             budget: 4000,
             stride: None,
+            spacing_mm: None,
             placement: an::Placement::Poisson,
             color_by: Derived::Magnitude,
             weight_by: Derived::Curvature,
@@ -942,6 +946,86 @@ fn blue_noise_glyphs_respect_their_spacing() {
     let _ = std::fs::remove_file(&p);
 }
 
+/// A named spacing must be the spacing, not a hint.
+///
+/// AEDT's own control is `ArrowSpacing` in millimetres, so matching one of its
+/// plots means asking for the same number and getting it. The budget stays a
+/// ceiling rather than a target: a spacing that asks for more arrows than the
+/// ceiling allows must truncate the picture, not silently spread the arrows
+/// apart to fit — the first is visible and reported, the second is a lie about
+/// the density.
+#[test]
+fn a_named_glyph_spacing_is_honoured_exactly() {
+    let p = tmp("spacing_named");
+    write_cylinder(&p, 2.0, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+
+    let ask = 0.25f32;
+    let opts = |spacing: Option<f32>, budget: usize| an::GlyphOptions {
+        budget,
+        stride: None,
+        spacing_mm: spacing,
+        placement: an::Placement::Poisson,
+        color_by: Derived::Magnitude,
+        weight_by: Derived::Curvature,
+        axis: 0,
+        min_magnitude_frac: 0.0,
+        min_color_percentile: 0.0,
+        clip_axis: None,
+        clip_pos: None,
+        clip_thickness: None,
+    };
+
+    let (meta, blob) = an::glyphs(9031, &g.field, &opts(Some(ask), 1_000_000));
+    assert!(
+        (meta.sample_spacing - ask).abs() < 1e-6,
+        "asked {ask} mm, reported {} mm",
+        meta.sample_spacing
+    );
+    assert!(meta.count > 0, "a 0.25 mm spacing placed nothing");
+
+    // The spacing is a real minimum distance, not a label on the metadata.
+    let rd = |i: usize| f32::from_le_bytes(blob[i..i + 4].try_into().unwrap());
+    let pts: Vec<[f32; 3]> = (0..meta.count)
+        .map(|i| [rd(8 + i * 12), rd(8 + i * 12 + 4), rd(8 + i * 12 + 8)])
+        .collect();
+    let mut worst = f32::INFINITY;
+    for i in (0..pts.len()).step_by(7) {
+        for j in (i + 1)..pts.len() {
+            let d2 = (pts[i][0] - pts[j][0]).powi(2)
+                + (pts[i][1] - pts[j][1]).powi(2)
+                + (pts[i][2] - pts[j][2]).powi(2);
+            worst = worst.min(d2.sqrt());
+        }
+    }
+    assert!(
+        worst >= ask * 0.99,
+        "two glyphs {worst:.4} mm apart under a {ask} mm spacing"
+    );
+
+    // Halving the spacing must raise the count, or the number means nothing.
+    let (fine, _) = an::glyphs(9032, &g.field, &opts(Some(ask * 0.5), 1_000_000));
+    assert!(
+        fine.count > meta.count,
+        "{} glyphs at {} mm vs {} at {ask} mm",
+        fine.count,
+        ask * 0.5,
+        meta.count
+    );
+
+    // The budget still caps, and the spacing is not widened to make room.
+    let capped = meta.count / 2;
+    let (cut, _) = an::glyphs(9033, &g.field, &opts(Some(ask), capped));
+    assert!(cut.count <= capped, "budget overrun: {}", cut.count);
+    assert!(
+        (cut.sample_spacing - ask).abs() < 1e-6,
+        "spacing moved to {} mm when the budget bit",
+        cut.sample_spacing
+    );
+
+    let _ = std::fs::remove_file(&p);
+}
+
 /// Blue-noise glyphs must sit at continuous positions, not on export nodes.
 ///
 /// Decorrelating *which* cells are picked is not enough: if every arrow still
@@ -960,6 +1044,7 @@ fn blue_noise_glyphs_are_not_stuck_to_lattice_nodes() {
         &an::GlyphOptions {
             budget: 3000,
             stride: None,
+            spacing_mm: None,
             placement: an::Placement::Poisson,
             color_by: Derived::Magnitude,
             weight_by: Derived::Curvature,

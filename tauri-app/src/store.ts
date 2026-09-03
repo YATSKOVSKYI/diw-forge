@@ -15,6 +15,7 @@ import {
   type Dim3dState, DEFAULT_DIM3D,
   type AnsysResultsState, type AnsysFieldDataset, DEFAULT_ANSYS_RESULTS,
   type AnsysGridState, DEFAULT_ANSYS_GRID,
+  type AnsysGlyphScale,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
@@ -257,6 +258,10 @@ interface AppState {
   addAnsysField:    (f: GridSummary) => void;
   removeAnsysField: (id: number) => void;
   resetAnsysGrid:   () => void;
+  /** Scale the arrows are painted on when it is not the colour bar's own field.
+   *  Written by the Results tab, read by the legend. */
+  ansysGlyphScale:    AnsysGlyphScale | null;
+  setAnsysGlyphScale: (s: AnsysGlyphScale | null) => void;
 
   // Incremented when a custom height-map texture is uploaded, so the live
   // preview ball in the Inspector knows to re-render.
@@ -973,7 +978,10 @@ export const useApp = create<AppState>((set, get) => ({
   resetAnsysGrid: () => set((s) => ({
     ansysFields: [],
     ansysGrid: { ...DEFAULT_ANSYS_GRID, folder: s.ansysGrid.folder },
+    ansysGlyphScale: null,
   })),
+  ansysGlyphScale: null,
+  setAnsysGlyphScale: (s) => set({ ansysGlyphScale: s }),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),

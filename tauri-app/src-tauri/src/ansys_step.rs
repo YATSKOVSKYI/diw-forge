@@ -48,6 +48,19 @@ pub struct StepOptions {
     /// Load the mesh even when it does not line up with the field.
     #[serde(default)]
     pub force: bool,
+    /// Chord tolerance in millimetres — how far the mesh may sit from the true
+    /// surface. `None` derives it from the field's own cell.
+    ///
+    /// Worth having as a knob rather than a constant because the two files a
+    /// scaffold usually comes in cost wildly different amounts at the same
+    /// tolerance. The generator's own export is a dozen overlapping shells of
+    /// analytic cylinders and meshes at 0.0125 mm in about a second; the same
+    /// part after a modeller has fused it is one solid whose filament crossings
+    /// are trimmed intersection curves, and that took a measured 59 s and 12.7
+    /// million triangles at the same number. A figure of one junction wants the
+    /// fine end; a first look at the whole part does not.
+    #[serde(default)]
+    pub chord_tol: Option<f64>,
 }
 
 fn one() -> f32 {
@@ -84,6 +97,13 @@ pub struct AlignmentReport {
     pub accepted: bool,
     /// Plain-language reason when it is not.
     pub verdict: String,
+    /// Chord tolerance the mesh was actually built at, in millimetres. Reported
+    /// rather than assumed: the panel offers "auto", and auto is a different
+    /// number for every export resolution.
+    pub chord_tol_mm: f64,
+    /// Wall-clock cost of the tessellation. A file that takes a minute should
+    /// say so, or the next person reads the wait as a hang.
+    pub import_ms: u64,
 }
 
 /// What the panel is told: how the CAD was read, and whether it lines up.
@@ -113,13 +133,20 @@ pub fn load_and_check(path: &str, f: &GridField, o: &StepOptions) -> Result<Load
 
     // Match the mesh to the grid it will be drawn against: a quarter of a cell
     // is finer than anything the field can resolve, so the CAD never looks
-    // coarser than the data, and never costs more than that is worth.
+    // coarser than the data, and never costs more than that is worth. A caller
+    // that has a reason to spend more (or less) says so.
     let cell = f.step[0].min(f.step[1]).min(f.step[2]) as f64;
+    let chord_tol = match o.chord_tol {
+        Some(t) if t > 0.0 => t.clamp(0.001, 0.2),
+        _ => (cell * 0.25).clamp(0.002, 0.05),
+    };
     let opts = brep::ImportOptions {
-        chord_tol: (cell * 0.25).clamp(0.002, 0.05),
+        chord_tol,
         ..Default::default()
     };
+    let t0 = std::time::Instant::now();
     let (faces, ir) = brep::import_step(&text, &opts)?;
+    let import_ms = t0.elapsed().as_millis() as u64;
     if faces.is_empty() {
         return Err("the STEP parsed but produced no surfaces".into());
     }
@@ -245,6 +272,8 @@ pub fn load_and_check(path: &str, f: &GridField, o: &StepOptions) -> Result<Load
                 suggested_scale,
                 accepted: false,
                 verdict,
+                chord_tol_mm: chord_tol,
+                import_ms,
             },
             import: ir,
             // Nothing to draw: handing back geometry that failed its own check
@@ -271,6 +300,8 @@ pub fn load_and_check(path: &str, f: &GridField, o: &StepOptions) -> Result<Load
             suggested_scale,
             accepted: true,
             verdict,
+            chord_tol_mm: chord_tol,
+            import_ms,
         },
         import: ir,
         positions,
