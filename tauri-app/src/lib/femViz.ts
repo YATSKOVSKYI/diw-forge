@@ -13,6 +13,7 @@
 //   • cut plane                   (scalar + vectors sampled on a slab)
 
 import * as THREE from "three";
+import { buildFlatArrows } from "@/lib/flatArrows";
 import type {
   VisualizationPayload,
   CutPlanePayload,
@@ -55,6 +56,8 @@ function norm(v: number, lo: number, hi: number): number {
 
 export type VectorColorMode = "magnitude" | "fixed" | "direction";
 export type LineColorMode = "magnitude" | "potential" | "fixed";
+/** Line segments with barbs, or the flat ANSYS arrow (see `lib/flatArrows.ts`). */
+export type FemVectorStyle = "line" | "flat";
 
 export interface FemVizOptions {
   elementSize: number;
@@ -71,6 +74,11 @@ export interface FemVizOptions {
   vectorNormalize: boolean; // all arrows same length
   vectorColorMode: VectorColorMode;
   vectorColor: string;
+  /** How each vector is drawn. `flat` is the ANSYS glyph — a hairline shaft
+   *  with a filled head, billboarded and unlit, so the arrow's colour is
+   *  exactly the legend's colour. `line` is the barbed line segment this view
+   *  has always drawn. */
+  vectorStyle: FemVectorStyle;
 
   showStreamlines: boolean;
   streamlineSeeds: number; // target number of seed lines
@@ -97,6 +105,7 @@ export const DEFAULT_VIZ_OPTIONS: FemVizOptions = {
   vectorNormalize: false,
   vectorColorMode: "magnitude",
   vectorColor: "#ffdd33",
+  vectorStyle: "line",
   showStreamlines: false,
   streamlineSeeds: 60,
   streamlineLength: 300,
@@ -214,6 +223,80 @@ export function buildPotentialMesh(
 // ── Current-density glyphs (J vectors) ──────────────────────────────────────────
 
 export function buildVectorGlyphs(
+  p: VisualizationPayload,
+  o: FemVizOptions,
+): THREE.LineSegments | THREE.Mesh | null {
+  return o.vectorStyle === "flat" ? buildFlatVectorGlyphs(p, o) : buildLineVectorGlyphs(p, o);
+}
+
+/**
+ * The same vectors as flat ANSYS arrows.
+ *
+ * Same sampling, same length rule, same colour rule as the line style — only
+ * the primitive differs, so switching is a legibility decision and never
+ * changes what the picture claims. Three triangles per arrow.
+ */
+function buildFlatVectorGlyphs(p: VisualizationPayload, o: FemVizOptions): THREE.Mesh | null {
+  const n = p.glyph_magnitude.length;
+  if (n === 0) return null;
+  const [, jmax] = p.j_magnitude_range;
+  const stride = Math.max(1, Math.floor(o.vectorDensity));
+  const baseLen = o.vectorScale * o.elementSize;
+  const fixed = new THREE.Color(o.vectorColor);
+
+  const cap = Math.ceil(n / stride);
+  const positions = new Float32Array(cap * 3);
+  const directions = new Float32Array(cap * 3);
+  const lengths = new Float32Array(cap);
+  const colors = new Float32Array(cap * 3);
+  let w = 0;
+
+  for (let i = 0; i < n; i += stride) {
+    const mag = p.glyph_magnitude[i];
+    if (mag <= 0) continue;
+    const jx = p.glyph_vectors[i * 3];
+    const jy = p.glyph_vectors[i * 3 + 1];
+    const jz = p.glyph_vectors[i * 3 + 2];
+
+    const ux = jx / mag;
+    const uy = jy / mag;
+    const uz = jz / mag;
+
+    let r: number, g: number, b: number;
+    if (o.vectorColorMode === "fixed") {
+      [r, g, b] = [fixed.r, fixed.g, fixed.b];
+    } else if (o.vectorColorMode === "direction") {
+      [r, g, b] = [Math.abs(ux), Math.abs(uy), Math.abs(uz)];
+    } else {
+      [r, g, b] = rainbow(jmax > 0 ? mag / jmax : 0);
+    }
+
+    positions[w * 3] = p.glyph_positions[i * 3];
+    positions[w * 3 + 1] = p.glyph_positions[i * 3 + 1];
+    positions[w * 3 + 2] = p.glyph_positions[i * 3 + 2];
+    directions[w * 3] = ux;
+    directions[w * 3 + 1] = uy;
+    directions[w * 3 + 2] = uz;
+    lengths[w] = o.vectorNormalize ? baseLen : baseLen * (jmax > 0 ? mag / jmax : 1);
+    colors[w * 3] = r;
+    colors[w * 3 + 1] = g;
+    colors[w * 3 + 2] = b;
+    w++;
+  }
+
+  if (w === 0) return null;
+  const mesh = buildFlatArrows({
+    count: w,
+    positions: positions.subarray(0, w * 3),
+    directions: directions.subarray(0, w * 3),
+    lengths: lengths.subarray(0, w),
+    colors: colors.subarray(0, w * 3),
+  });
+  if (mesh) mesh.renderOrder = 3;
+  return mesh;
+}
+
+function buildLineVectorGlyphs(
   p: VisualizationPayload,
   o: FemVizOptions,
 ): THREE.LineSegments | null {

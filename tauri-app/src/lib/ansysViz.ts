@@ -101,11 +101,57 @@ export function getColormap(preset: ColormapPreset): (t: number) => Rgb {
   }
 }
 
+/**
+ * Snap a 0..1 colour coordinate onto `levels` evenly spaced values, endpoints
+ * included.
+ *
+ * This is how ANSYS Electronics Desktop colours a spectrum plot, and it is not
+ * a guess: the published J figure was read back pixel by pixel and every arrow
+ * head lands on one of ten hues spaced exactly 1/9 apart in this colormap's
+ * parameter. The handful of intermediate hues in that image are image-resampling
+ * blends between two bands, not extra colours.
+ *
+ * Banding is not decoration. A reader can put an arrow in a band by eye and read
+ * its value off the bar; nobody can do that with a continuous ramp. `levels < 2`
+ * leaves the ramp continuous.
+ */
+export function quantize01(t: number, levels: number): number {
+  if (!(levels >= 2)) return t;
+  const n = Math.round(levels) - 1;
+  return Math.round(clamp01(t) * n) / n;
+}
+
 /** CSS gradient string for a colorbar legend, sampled from the same colormap
- *  function used for the point cloud (so the legend always matches). */
-export function colormapCssGradient(preset: ColormapPreset, reverse: boolean, stops = 12): string {
+ *  function used for the point cloud (so the legend always matches).
+ *
+ *  With `levels >= 2` the bar is drawn as hard-edged bands matching
+ *  `quantize01`, so the legend shows the colours the field is actually painted
+ *  in rather than a ramp the picture never uses. */
+export function colormapCssGradient(
+  preset: ColormapPreset,
+  reverse: boolean,
+  stops = 12,
+  levels = 0,
+): string {
   const cmap = getColormap(preset);
   const parts: string[] = [];
+  if (levels >= 2) {
+    const n = Math.round(levels);
+    for (let i = 0; i < n; i++) {
+      // Band i is exactly the set of values `quantize01` snaps to i/(n-1):
+      // everything within half a step of it. The first and last bands are half
+      // as wide as the rest, and the bar has to show that or it is lying about
+      // which values share a colour.
+      const lo = Math.max(0, (i - 0.5) / (n - 1));
+      const hi = Math.min(1, (i + 0.5) / (n - 1));
+      let t = i / (n - 1);
+      if (reverse) t = 1 - t;
+      const [r, g, b] = cmap(t);
+      const css = `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
+      parts.push(`${css} ${lo * 100}%`, `${css} ${hi * 100}%`);
+    }
+    return `linear-gradient(to top, ${parts.join(", ")})`;
+  }
   for (let i = 0; i <= stops; i++) {
     let t = i / stops;
     if (reverse) t = 1 - t;

@@ -1,0 +1,236 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flat arrow glyph — visual check</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; }
+  canvas { display: block; }
+  #hud {
+    position: fixed; left: 10px; top: 10px; z-index: 2;
+    font: 11px/1.5 ui-monospace, Consolas, monospace; color: #333;
+    background: rgba(255,255,255,.85); padding: 6px 8px; border: 1px solid #ccc;
+    white-space: pre;
+  }
+</style>
+<div id="hud">loading…</div>
+<canvas id="c"></canvas>
+
+<script type="module">
+// Visual check for the flat (ANSYS) arrow glyph — dev only, never built.
+//
+// `vite.config.ts` declares no extra rollup inputs, so only index.html ships;
+// this page exists so the glyph can be looked at directly, against the AEDT
+// figure it was measured from, without loading a gigabyte field export first.
+//
+// It draws the real module (`src/lib/flatArrows.ts`) through the same renderer
+// settings the app uses — orthographic camera, sRGB output, AgX tone mapping —
+// on a white ground, over a synthetic potential-flow field whose geometry is
+// deliberately the paper's: current running along x through a lattice of
+// transverse filaments seen end-on.
+//
+// What to look for, in order:
+//   • the shader compiles at all (a console error means it did not);
+//   • arrows point along the flow and stay legible edge-on to the camera;
+//   • the shaft holds ~1 px at any zoom (scroll to check both ends);
+//   • the head colour is exactly the band colour in the strip at the bottom —
+//     lighting and tone mapping must not touch it.
+//
+// Query string: ?n=40000&levels=10&fade=0&style=flat&spin=0
+
+import * as THREE from "three";
+import { buildFlatArrows } from "@/lib/flatArrows";
+import { getColormap, quantize01 } from "@/lib/ansysViz";
+
+const q = new URLSearchParams(location.search);
+const num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+
+const COUNT = num("n", 40000);
+const LEVELS = num("levels", 10);
+const FADE = num("fade", 0);
+const SPIN = num("spin", 0);
+
+// ── Synthetic field: uniform flow past a lattice of cylinders ───────────────
+//
+// Potential flow past a cylinder, superposed. Not a solved conduction problem
+// and not claimed to be one — it is a field with the right shape (straight runs
+// between junctions, crowding where the section narrows) to exercise the glyph.
+const A = 0.9;                       // cylinder radius, mm
+const PITCH = 3.6;                   // junction pitch, mm
+const W = 18, H = 11;                // domain, mm
+const centres = [];
+for (let x = PITCH * 0.6; x < W; x += PITCH) {
+  for (let y = PITCH * 0.55; y < H; y += PITCH) centres.push([x, y]);
+}
+
+function fieldAt(x, y) {
+  let u = 1, v = 0;
+  for (const [cx, cy] of centres) {
+    const dx = x - cx, dy = y - cy;
+    const r2 = dx * dx + dy * dy;
+    if (r2 < A * A * 0.25) return null;   // inside the filament core
+    const r4 = r2 * r2;
+    u += -(A * A) * (dx * dx - dy * dy) / r4;
+    v += -(A * A) * (2 * dx * dy) / r4;
+  }
+  return [u, v];
+}
+
+const mag = (x, y) => {
+  const f = fieldAt(x, y);
+  return f ? Math.hypot(f[0], f[1]) : null;
+};
+
+/** Relative gradient of |J| — the crowding measure the app's weighted
+ *  placement uses, and the stand-in for AEDT's adaptive-mesh density. */
+function crowding(x, y) {
+  const h = 0.04;
+  const m = mag(x, y);
+  if (m === null || m <= 0) return null;
+  const mx = mag(x + h, y), mX = mag(x - h, y);
+  const my = mag(x, y + h), mY = mag(x, y - h);
+  if (mx === null || mX === null || my === null || mY === null) return null;
+  return Math.hypot((mx - mX) / (2 * h), (my - mY) / (2 * h)) / m;
+}
+
+// ── Sampling: density led by crowding, as the AEDT preset does ──────────────
+const positions = new Float32Array(COUNT * 3);
+const directions = new Float32Array(COUNT * 3);
+const lengths = new Float32Array(COUNT);
+const colors = new Float32Array(COUNT * 3);
+
+const cmap = getColormap("rainbow");
+let lo = Infinity, hi = -Infinity;
+const samples = [];
+let guard = 0;
+while (samples.length < COUNT && guard++ < COUNT * 200) {
+  const x = Math.random() * W;
+  const y = Math.random() * H;
+  const f = fieldAt(x, y);
+  if (!f) continue;
+  const c = crowding(x, y);
+  if (c === null) continue;
+  // Accept with probability rising with crowding: the clusters in the AEDT
+  // picture are a sampling choice, and this is that choice made explicit.
+  if (Math.random() > Math.min(1, 0.12 + c * 1.4)) continue;
+  const m = Math.hypot(f[0], f[1]);
+  lo = Math.min(lo, m);
+  hi = Math.max(hi, m);
+  samples.push([x, y, f[0] / m, f[1] / m, m]);
+}
+
+const LEN = 0.30;   // mm — one length for every arrow, as ArrowMapSize=false
+samples.forEach(([x, y, ux, uy, m], i) => {
+  positions[i * 3] = x;
+  positions[i * 3 + 1] = y;
+  positions[i * 3 + 2] = 0;
+  directions[i * 3] = ux;
+  directions[i * 3 + 1] = uy;
+  directions[i * 3 + 2] = 0;
+  lengths[i] = LEN;
+  const t = quantize01(
+    (Math.log(m) - Math.log(lo)) / (Math.log(hi) - Math.log(lo)),
+    LEVELS,
+  );
+  const [r, g, b] = cmap(t);
+  colors[i * 3] = r;
+  colors[i * 3 + 1] = g;
+  colors[i * 3 + 2] = b;
+});
+
+// ── Scene, with the app's own renderer settings ────────────────────────────
+const canvas = document.getElementById("c");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.AgXToneMapping;   // must not affect the arrows
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#ffffff");
+
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -100, 100);
+camera.position.set(W / 2, H / 2, 10);
+camera.lookAt(W / 2, H / 2, 0);
+
+const mesh = buildFlatArrows(
+  {
+    count: samples.length,
+    positions: positions.subarray(0, samples.length * 3),
+    directions: directions.subarray(0, samples.length * 3),
+    lengths: lengths.subarray(0, samples.length),
+    colors: colors.subarray(0, samples.length * 3),
+  },
+  { tailFade: FADE, fadeColor: "auto" },
+);
+scene.add(mesh);
+
+// The colour strip: the same bands, drawn as plain DOM, so "exactly the
+// legend's colour" is checkable by eye rather than by assertion.
+const strip = document.createElement("div");
+strip.style.cssText =
+  "position:fixed;left:0;right:0;bottom:0;height:26px;display:flex;z-index:2";
+for (let i = 0; i < Math.max(2, LEVELS); i++) {
+  const [r, g, b] = cmap(i / (Math.max(2, LEVELS) - 1));
+  const cell = document.createElement("div");
+  cell.style.cssText = `flex:1;background:rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
+  strip.appendChild(cell);
+}
+document.body.appendChild(strip);
+
+let zoom = 1;
+addEventListener("wheel", (e) => {
+  zoom *= e.deltaY > 0 ? 0.9 : 1.1;
+  resize();
+}, { passive: true });
+
+function resize() {
+  // Size off the document element, not `innerWidth/innerHeight`: an embedded
+  // pane can report a zero-height window while the page is still being laid
+  // out, and a 0-high canvas renders nothing and looks exactly like a broken
+  // shader.
+  const de = document.documentElement;
+  const w = Math.max(1, de.clientWidth), h = Math.max(1, de.clientHeight);
+  renderer.setSize(w, h, false);
+  const halfH = (H / 2 / zoom) * 1.05;
+  const halfW = halfH * (w / h);
+  camera.left = W / 2 - halfW;
+  camera.right = W / 2 + halfW;
+  camera.top = H / 2 + halfH;
+  camera.bottom = H / 2 - halfH;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+new ResizeObserver(() => { resize(); renderer.render(scene, camera); })
+  .observe(document.documentElement);
+resize();
+
+// Handles for poking at the scene from the console (and for a headless check,
+// where requestAnimationFrame may never fire).
+window.__dbg = { renderer, scene, camera, mesh, resize, samples };
+
+// Draw once outside the animation loop: a throttled or paused rAF would
+// otherwise leave a blank canvas and look exactly like a broken shader.
+renderer.render(scene, camera);
+
+const hud = document.getElementById("hud");
+let frames = 0, last = performance.now(), fps = 0;
+function frame(now) {
+  if (SPIN) {
+    // Tilt the whole plate so the billboarding can be watched: arrows must stay
+    // visible and keep their width when the field turns edge-on.
+    const a = (now / 2000) % (Math.PI * 2);
+    mesh.rotation.y = Math.sin(a) * 1.35;
+  }
+  renderer.render(scene, camera);
+  frames++;
+  if (now - last > 500) {
+    fps = Math.round((frames * 1000) / (now - last));
+    frames = 0;
+    last = now;
+    hud.textContent =
+      `${samples.length.toLocaleString()} flat arrows · ${fps} fps · zoom ${zoom.toFixed(2)}\n` +
+      `bands ${LEVELS} · tail fade ${FADE} · length ${LEN} mm (equal)\n` +
+      `scroll to zoom · ?n= ?levels= ?fade= ?spin=1`;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
