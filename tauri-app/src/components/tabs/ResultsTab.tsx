@@ -26,6 +26,7 @@ import { ansysBodyRef } from "@/lib/ansysBodyRef";
 import * as ag from "@/lib/ansysGrid";
 import {
   ARROW_STYLE_CEILING,
+  GLYPH_TRIANGLES,
   buildGlyphs,
   buildStreamlines,
   buildSlicePlane,
@@ -51,7 +52,13 @@ import {
   Play,
   Terminal,
 } from "lucide-react";
-import { DEFAULT_ANSYS_GRID, type ColormapPreset } from "@/lib/types";
+import {
+  DEFAULT_ANSYS_GRID,
+  type AnsysArrowAnchor,
+  type AnsysGlyphStyle,
+  type AnsysGridState,
+  type ColormapPreset,
+} from "@/lib/types";
 
 const COLORMAPS: ColormapPreset[] = ["turbo", "viridis", "cividis", "plasma", "coolwarm", "jet", "rainbow"];
 const AXES = ["X", "Y", "Z"] as const;
@@ -59,6 +66,56 @@ const SEED_MODES: ag.SeedMode[] = ["uniform", "magnitude", "cross_layer", "rake"
 const DERIVED: ag.Derived[] = ["magnitude", "curvature", "transverse", "alignment", "crowding"];
 const PLACEMENTS: ag.Placement[] = ["poisson", "poisson_weighted", "lattice"];
 const LENGTH_MODES = ["percentile", "linear", "log", "fixed"] as const;
+const GLYPH_STYLES: AnsysGlyphStyle[] = ["flat", "arrow", "line"];
+const ARROW_ANCHORS: AnsysArrowAnchor[] = ["tail", "centre", "head"];
+/** 0 = continuous. 10 is what AEDT's own published figure measures. */
+const COLOUR_LEVELS: number[] = [0, 5, 6, 8, 10];
+
+/**
+ * The plot settings ANSYS Electronics Desktop was actually using when it drew
+ * the J figure in this project's paper — read out of
+ * `C:\Paper1V2\1.0mm\1.0mm.aedt` (`Arrow3DSettings`, `Arrow3DSpacingSettings`,
+ * `ColorMapSettings`, `Scale3DSettings`) and off the exported image itself.
+ *
+ * Two of these deserve saying out loud, because they are what makes the picture
+ * read as flowing current rather than a hedge of identical sticks:
+ *
+ *   • `ArrowMapSize=false` — length carries **no** information. Every arrow is
+ *     the same length; direction is the geometry and magnitude is the colour.
+ *     Trying to say both at once is what makes a vector plot unreadable.
+ *   • `ArrowUniform=false` — arrow placement is **not** on a regular grid. In
+ *     AEDT the arrows sit on the adaptive mesh, so they crowd wherever the mesh
+ *     refined, which is wherever the field varies fastest. There is no mesh in a
+ *     `.fld` grid export, so the equivalent here is feature-led placement with
+ *     spacing driven by crowding — the same physical quantity that drove AEDT's
+ *     refinement, but named rather than implied.
+ *
+ * That last substitution is the one honest caveat in this preset: the clustering
+ * is a sampling choice in both programs, not a measurement. What the arrows say
+ * about the current is in their direction and their colour.
+ */
+const AEDT_PRESET: Partial<AnsysGridState> = {
+  glyphStyle: "flat",
+  glyphLengthMode: "fixed",
+  glyphLengthScale: 1.0,
+  glyphPlacement: "poisson_weighted",
+  glyphWeightBy: "crowding",
+  glyphColorMode: "magnitude",
+  glyphColorBy: "magnitude",
+  glyphContrastPct: 100,
+  glyphMinColorPct: 0,
+  glyphBudget: 250000,
+  colormap: "rainbow",
+  colormapReverse: false,
+  logScale: true,
+  colorLevels: 10,
+  flatHeadLength: 0.3,
+  flatHeadWidth: 0.14,
+  flatShaftWidth: 0.035,
+  flatMinShaftPx: 1,
+  flatTailFade: 0,
+  flatAnchor: "tail",
+};
 
 /** Top of the glyph colour scale, from the field's own percentiles.
  *  A feature field is heavily zero-weighted, so mapping its full range onto the
@@ -624,6 +681,7 @@ export function ResultsTab() {
     clampMin: g.clampMin,
     clampMax: g.clampMax,
     logScale: g.logScale,
+    colorLevels: g.colorLevels,
   };
 
   useEffect(() => {
@@ -734,6 +792,16 @@ export function ResultsTab() {
             style: g.glyphStyle,
             scalarMin: cLo,
             scalarMax: cHi,
+            flatHeadLength: g.flatHeadLength,
+            flatHeadWidth: g.flatHeadWidth,
+            flatShaftWidth: g.flatShaftWidth,
+            flatMinShaftPx: g.flatMinShaftPx,
+            // AEDT's head is about four times the shaft; keep that ratio at the
+            // pixel floor too, or a zoomed-out plot degenerates into a field of
+            // one-pixel dashes with no readable direction.
+            flatMinHeadPx: g.flatMinShaftPx * 4,
+            flatTailFade: g.flatTailFade,
+            flatAnchor: g.flatAnchor,
           });
           if (mesh) group.add(mesh);
         } else {
@@ -843,7 +911,7 @@ export function ResultsTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     active?.id,
-    g.colormap, g.colormapReverse, g.clampMin, g.clampMax, g.logScale,
+    g.colormap, g.colormapReverse, g.clampMin, g.clampMax, g.logScale, g.colorLevels,
     stepBody,
     g.showShell, g.shellStyle, g.shellColorSource, g.shellColor, g.shellOpacity,
     g.shellRim, g.shellBudgetTris, g.shellSmooth,
@@ -851,6 +919,8 @@ export function ResultsTab() {
     g.glyphThickness, g.glyphHeadSize, g.glyphMinMagnitudePct, g.glyphColorMode, g.glyphColor,
     g.glyphsFollowSlice, g.glyphPlacement, g.glyphColorBy, g.glyphWeightBy, g.glyphStyle,
     g.glyphMinColorPct, g.glyphContrastPct, current?.axis,
+    g.flatHeadLength, g.flatHeadWidth, g.flatShaftWidth, g.flatMinShaftPx,
+    g.flatTailFade, g.flatAnchor,
     g.showStreamlines, g.seedMode, g.seedCount, g.maxLengthMm, g.stepFrac, g.bidirectional,
     g.streamMinMagnitudePct, g.streamRadiusScale, g.streamColorMode, g.streamColor, g.streamAnimate,
     g.showSlice, g.sliceAxis, g.slicePos, g.sliceRefine, g.sliceClipsModel,
@@ -1282,6 +1352,19 @@ export function ResultsTab() {
               checked={g.logScale}
               onChange={(v) => setG({ logScale: v })}
             />
+            <Pills
+              label={t("resg.colour_levels")}
+              cols={5}
+              items={COLOUR_LEVELS.map((n) => ({
+                key: n,
+                label: n === 0 ? t("resg.levels_smooth") : String(n),
+              }))}
+              value={COLOUR_LEVELS.includes(g.colorLevels) ? g.colorLevels : 0}
+              onChange={(v) => setG({ colorLevels: v })}
+            />
+            <p className="text-[9px] text-muted-foreground leading-normal">
+              {g.colorLevels >= 2 ? t("resg.colour_levels_hint") : t("resg.levels_smooth_hint")}
+            </p>
             {stats && (
               <div className="flex gap-1.5">
                 <Button
@@ -1589,6 +1672,18 @@ export function ResultsTab() {
               />
               {g.showGlyphs && (
                 <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full"
+                    onClick={() => setG(AEDT_PRESET)}
+                  >
+                    {t("resg.aedt_preset")}
+                  </Button>
+                  <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                    {t("resg.aedt_preset_hint")}
+                  </p>
+
                   <Pills
                     label={t("resg.placement")}
                     cols={3}
@@ -1623,11 +1718,8 @@ export function ResultsTab() {
 
                   <Pills
                     label={t("resg.glyph_style")}
-                    cols={2}
-                    items={[
-                      { key: "arrow" as const, label: t("resg.style_arrow") },
-                      { key: "line" as const, label: t("resg.style_line") },
-                    ]}
+                    cols={3}
+                    items={GLYPH_STYLES.map((s) => ({ key: s, label: t(`resg.style_${s}`) }))}
                     value={g.glyphStyle}
                     onChange={(v) => setG({ glyphStyle: v })}
                   />
@@ -1640,10 +1732,75 @@ export function ResultsTab() {
                       <p className="text-[9px] text-amber-300/90 leading-normal">
                         {t("resg.arrow_ceiling", {
                           n: ARROW_STYLE_CEILING.toLocaleString(),
-                          tris: Math.round((g.glyphBudget * 48) / 1e6),
+                          tris: Math.round((g.glyphBudget * GLYPH_TRIANGLES.arrow) / 1e6),
                         })}
                       </p>
                     </div>
+                  )}
+
+                  {g.glyphStyle === "flat" && (
+                    <>
+                      <Slider
+                        label={t("resg.flat_head_length")}
+                        unit=""
+                        value={g.flatHeadLength}
+                        min={0.1}
+                        max={0.6}
+                        step={0.01}
+                        digits={2}
+                        onChange={(v) => setG({ flatHeadLength: v })}
+                      />
+                      <Slider
+                        label={t("resg.flat_head_width")}
+                        unit=""
+                        value={g.flatHeadWidth}
+                        min={0.04}
+                        max={0.4}
+                        step={0.005}
+                        digits={3}
+                        onChange={(v) => setG({ flatHeadWidth: v })}
+                      />
+                      <Slider
+                        label={t("resg.flat_shaft_width")}
+                        unit=""
+                        value={g.flatShaftWidth}
+                        min={0}
+                        max={0.15}
+                        step={0.005}
+                        digits={3}
+                        onChange={(v) => setG({ flatShaftWidth: v })}
+                      />
+                      <Slider
+                        label={t("resg.flat_min_shaft_px")}
+                        unit="px"
+                        value={g.flatMinShaftPx}
+                        min={0}
+                        max={4}
+                        step={0.25}
+                        digits={2}
+                        onChange={(v) => setG({ flatMinShaftPx: v })}
+                      />
+                      <Slider
+                        label={t("resg.flat_tail_fade")}
+                        unit={t("common.percent")}
+                        value={g.flatTailFade}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        digits={2}
+                        onChange={(v) => setG({ flatTailFade: v })}
+                      />
+                      <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                        {t("resg.flat_tail_fade_hint")}
+                      </p>
+                      <Pills
+                        label={t("resg.flat_anchor")}
+                        cols={3}
+                        items={ARROW_ANCHORS.map((a) => ({ key: a, label: t(`resg.anchor_${a}`) }))}
+                        value={g.flatAnchor}
+                        onChange={(v) => setG({ flatAnchor: v })}
+                      />
+                    </>
                   )}
 
                   <Slider
@@ -1693,26 +1850,30 @@ export function ResultsTab() {
                   <p className="text-[9px] text-muted-foreground leading-normal">
                     {t(`resg.len_${g.glyphLengthMode}_hint`)}
                   </p>
-                  <Slider
-                    label={t("resg.glyph_thickness")}
-                    unit="×"
-                    value={g.glyphThickness}
-                    min={0.2}
-                    max={4}
-                    step={0.1}
-                    digits={1}
-                    onChange={(v) => setG({ glyphThickness: v })}
-                  />
-                  <Slider
-                    label={t("resg.glyph_head")}
-                    unit=""
-                    value={g.glyphHeadSize}
-                    min={0.1}
-                    max={0.6}
-                    step={0.01}
-                    digits={2}
-                    onChange={(v) => setG({ glyphHeadSize: v })}
-                  />
+                  {g.glyphStyle === "arrow" && (
+                    <>
+                      <Slider
+                        label={t("resg.glyph_thickness")}
+                        unit="×"
+                        value={g.glyphThickness}
+                        min={0.2}
+                        max={4}
+                        step={0.1}
+                        digits={1}
+                        onChange={(v) => setG({ glyphThickness: v })}
+                      />
+                      <Slider
+                        label={t("resg.glyph_head")}
+                        unit=""
+                        value={g.glyphHeadSize}
+                        min={0.1}
+                        max={0.6}
+                        step={0.01}
+                        digits={2}
+                        onChange={(v) => setG({ glyphHeadSize: v })}
+                      />
+                    </>
+                  )}
                   <Slider
                     label={t("resg.glyph_min_magnitude")}
                     unit={t("common.percent")}

@@ -12,8 +12,9 @@
 //   • hotspot markers — boxes around the concentrations the analysis found
 
 import * as THREE from "three";
-import { getColormap, unitArrowGeometry, type Rgb } from "@/lib/ansysViz";
-import type { ColormapPreset } from "@/lib/types";
+import { getColormap, quantize01, unitArrowGeometry, type Rgb } from "@/lib/ansysViz";
+import { buildFlatArrows, FLAT_ARROW_TRIANGLES, type ArrowAnchor } from "@/lib/flatArrows";
+import type { AnsysGlyphStyle, ColormapPreset } from "@/lib/types";
 import type { GlyphData, HotspotReport, SliceData, StreamlineData, SurfaceData } from "@/lib/ansysGrid";
 
 export interface ColorOptions {
@@ -23,6 +24,10 @@ export interface ColorOptions {
   clampMin: number;
   clampMax: number;
   logScale: boolean;
+  /** Discrete colour bands, endpoints included; < 2 leaves the ramp continuous.
+   *  ANSYS bands its spectrum plots, and a banded scale is the only one a
+   *  reader can actually match an arrow against by eye. */
+  colorLevels?: number;
 }
 
 function norm(v: number, o: ColorOptions): number {
@@ -35,6 +40,7 @@ function norm(v: number, o: ColorOptions): number {
     t = (v - lo) / (hi - lo);
   }
   t = Math.min(1, Math.max(0, t));
+  t = quantize01(t, o.colorLevels ?? 0);
   return o.reverse ? 1 - t : t;
 }
 
@@ -66,12 +72,28 @@ export interface GlyphViewOptions extends ColorOptions {
   headSize: number;
   colorMode: "magnitude" | "direction" | "fixed";
   fixedColor: string;
-  /** Solid arrow, or a two-vertex line segment. */
-  style: "arrow" | "line";
+  /** Solid arrow, a two-vertex line segment, or the flat ANSYS glyph. */
+  style: AnsysGlyphStyle;
   /** Colour-scale window for the per-glyph scalar. When the scalar is a feature
    *  field this is its own range, not the |J| range — they share no scale. */
   scalarMin: number;
   scalarMax: number;
+
+  // ── Flat (ANSYS) style only ────────────────────────────────────────────────
+  /** Head length as a fraction of the arrow. AEDT's own figure measures 0.30. */
+  flatHeadLength?: number;
+  /** Head width as a fraction of the arrow's length. Measured 0.14. */
+  flatHeadWidth?: number;
+  /** Shaft width as a fraction of the arrow's length. Measured 0.035. */
+  flatShaftWidth?: number;
+  /** Floor on the shaft width in screen pixels — AEDT's shaft is exactly one. */
+  flatMinShaftPx?: number;
+  flatMinHeadPx?: number;
+  /** Fade the shaft toward the background, 0..1. */
+  flatTailFade?: number;
+  /** Where the sample point sits along the arrow. */
+  flatAnchor?: ArrowAnchor;
+  flatOpacity?: number;
 }
 
 /** Rank of `v` within an ascending quantile table, as 0..1.
@@ -121,9 +143,130 @@ const _zAxis = new THREE.Vector3(0, 0, 1);
 export function buildGlyphs(
   data: GlyphData,
   o: GlyphViewOptions,
-): THREE.InstancedMesh | THREE.LineSegments | null {
-  return o.style === "line" ? buildLineGlyphs(data, o) : buildArrowGlyphs(data, o);
+): THREE.InstancedMesh | THREE.LineSegments | THREE.Mesh | null {
+  if (o.style === "line") return buildLineGlyphs(data, o);
+  if (o.style === "flat") return buildFlatGlyphs(data, o);
+  return buildArrowGlyphs(data, o);
 }
+
+/** Arrow length as a fraction of the base length, under the chosen mode.
+ *
+ *  Shared by all three styles on purpose: switching how a vector is *drawn*
+ *  must never change what the drawing claims about its magnitude. */
+function lengthFraction(mag: number, o: GlyphViewOptions, ref: number, quantiles: number[]): number {
+  switch (o.lengthMode) {
+    case "fixed":
+      return 1;
+    case "log":
+      return Math.min(1, Math.log1p(mag) / Math.log1p(ref));
+    case "percentile":
+      // 0.2 floor so the weakest arrows stay visible rather than vanishing.
+      return 0.2 + 0.8 * rank01(mag, quantiles);
+    default:
+      return Math.min(1, mag / ref);
+  }
+}
+
+/**
+ * The ANSYS glyph: a flat, camera-facing arrow, unlit, in exactly the legend's
+ * colour.
+ *
+ * Three triangles each against the solid arrow's ~48, so the practical ceiling
+ * is more than an order of magnitude higher — which matters, because the look
+ * this reproduces depends on there being enough arrows to show where the flow
+ * crowds. See `lib/flatArrows.ts` for what was measured out of AEDT and why.
+ */
+function buildFlatGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Mesh | null {
+  const n = data.meta.count;
+  if (n === 0) return null;
+
+  const baseLen = data.meta.sampleSpacing * 0.85 * o.lengthScale;
+  const ref = data.meta.magnitudeP99 || 1;
+  const quantiles = data.meta.magnitudeQuantiles ?? [];
+  const cmap = getColormap(o.colormap);
+  const fixed = new THREE.Color(o.fixedColor);
+  const levels = o.colorLevels ?? 0;
+
+  const sLo = o.scalarMin;
+  const sHi = o.scalarMax;
+  const scalarT = (v: number) => {
+    if (!(sHi > sLo)) return 0.5;
+    let t = Math.min(1, Math.max(0, (v - sLo) / (sHi - sLo)));
+    t = quantize01(t, levels);
+    return o.reverse ? 1 - t : t;
+  };
+
+  const positions = new Float32Array(n * 3);
+  const directions = new Float32Array(n * 3);
+  const lengths = new Float32Array(n);
+  const colors = new Float32Array(n * 3);
+  let w = 0;
+
+  for (let i = 0; i < n; i++) {
+    const jx = data.vectors[i * 3];
+    const jy = data.vectors[i * 3 + 1];
+    const jz = data.vectors[i * 3 + 2];
+    const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
+    if (mag <= 0) continue;
+
+    const ux = jx / mag;
+    const uy = jy / mag;
+    const uz = jz / mag;
+
+    let rgb: Rgb;
+    if (o.colorMode === "fixed") {
+      rgb = [fixed.r, fixed.g, fixed.b];
+    } else if (o.colorMode === "direction") {
+      rgb = [Math.abs(ux), Math.abs(uy), Math.abs(uz)];
+    } else {
+      const sv = data.scalars[i];
+      rgb = Number.isFinite(sv) ? cmap(scalarT(sv)) : [0.45, 0.45, 0.48];
+    }
+
+    positions[w * 3] = data.positions[i * 3];
+    positions[w * 3 + 1] = data.positions[i * 3 + 1];
+    positions[w * 3 + 2] = data.positions[i * 3 + 2];
+    directions[w * 3] = ux;
+    directions[w * 3 + 1] = uy;
+    directions[w * 3 + 2] = uz;
+    lengths[w] = baseLen * lengthFraction(mag, o, ref, quantiles);
+    colors[w * 3] = rgb[0];
+    colors[w * 3 + 1] = rgb[1];
+    colors[w * 3 + 2] = rgb[2];
+    w++;
+  }
+
+  if (w === 0) return null;
+
+  const mesh = buildFlatArrows(
+    {
+      count: w,
+      positions: positions.subarray(0, w * 3),
+      directions: directions.subarray(0, w * 3),
+      lengths: lengths.subarray(0, w),
+      colors: colors.subarray(0, w * 3),
+    },
+    {
+      headLength: o.flatHeadLength,
+      headWidth: o.flatHeadWidth,
+      shaftWidth: o.flatShaftWidth,
+      minShaftPx: o.flatMinShaftPx,
+      minHeadPx: o.flatMinHeadPx,
+      tailFade: o.flatTailFade,
+      anchor: o.flatAnchor,
+      opacity: o.flatOpacity ?? 1,
+    },
+  );
+  if (mesh) mesh.name = "ansysGridGlyphFlat";
+  return mesh;
+}
+
+/** Triangles a style costs per vector — for the panel's budget warnings. */
+export const GLYPH_TRIANGLES: Record<AnsysGlyphStyle, number> = {
+  arrow: 48,
+  line: 0,
+  flat: FLAT_ARROW_TRIANGLES,
+};
 
 /**
  * One line segment per vector: tail at the sample point, head along the field.
@@ -146,7 +289,8 @@ function buildLineGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.LineSegmen
   const sHi = o.scalarMax;
   const scalarT = (v: number) => {
     if (!(sHi > sLo)) return 0.5;
-    const t = Math.min(1, Math.max(0, (v - sLo) / (sHi - sLo)));
+    let t = Math.min(1, Math.max(0, (v - sLo) / (sHi - sLo)));
+    t = quantize01(t, o.colorLevels ?? 0);
     return o.reverse ? 1 - t : t;
   };
 
@@ -161,20 +305,7 @@ function buildLineGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.LineSegmen
     const mag = Math.sqrt(jx * jx + jy * jy + jz * jz);
     if (mag <= 0) continue;
 
-    let frac: number;
-    switch (o.lengthMode) {
-      case "fixed":
-        frac = 1;
-        break;
-      case "log":
-        frac = Math.min(1, Math.log1p(mag) / Math.log1p(ref));
-        break;
-      case "percentile":
-        frac = 0.2 + 0.8 * rank01(mag, quantiles);
-        break;
-      default:
-        frac = Math.min(1, mag / ref);
-    }
+    const frac = lengthFraction(mag, o, ref, quantiles);
     const len = baseLen * frac;
 
     const px = data.positions[i * 3];
@@ -243,6 +374,7 @@ function buildArrowGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Instanced
     if (!(sHi > sLo)) return 0.5;
     let t = (v - sLo) / (sHi - sLo);
     t = Math.min(1, Math.max(0, t));
+    t = quantize01(t, o.colorLevels ?? 0);
     return o.reverse ? 1 - t : t;
   };
 
@@ -270,21 +402,7 @@ function buildArrowGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Instanced
     }
 
     dir.set(jx / mag, jy / mag, jz / mag);
-    let frac: number;
-    switch (o.lengthMode) {
-      case "fixed":
-        frac = 1;
-        break;
-      case "log":
-        frac = Math.min(1, Math.log1p(mag) / Math.log1p(ref));
-        break;
-      case "percentile":
-        // 0.2 floor so the weakest arrows stay visible rather than vanishing.
-        frac = 0.2 + 0.8 * rank01(mag, quantiles);
-        break;
-      default:
-        frac = Math.min(1, mag / ref);
-    }
+    const frac = lengthFraction(mag, o, ref, quantiles);
     const len = baseLen * frac;
     // Thickness follows length so weak arrows thin out instead of becoming
     // stubby cylinders, but never vanish entirely.

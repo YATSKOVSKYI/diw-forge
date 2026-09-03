@@ -33,8 +33,11 @@ export function AnsysLegend() {
   const showStreamlineSwatch = r.showStreamlines && activeDs.hasVectors && r.streamColorMode === "fixed";
   if (!showScalarBar && !showVectorSwatch && !showStreamlineSwatch) return null;
 
-  const gradientCss = colormapCssGradient(r.colormap, r.colormapReverse);
+  const gradientCss = colormapCssGradient(r.colormap, r.colormapReverse, 12, r.colorLevels);
   const fieldLabel = t(`results.field_${["voltage", "current_density", "current_magnitude", "electric_field"][kind]}`);
+  // A banded bar is labelled at the band edges — those are the only values a
+  // reader can actually locate on it. A continuous one gets evenly spaced ticks.
+  const marks = ticks(r.clampMin, r.clampMax, r.logScale, r.colorLevels);
 
   return (
     <div className="absolute top-28 right-4 z-10 flex flex-col gap-2 pointer-events-none">
@@ -47,25 +50,24 @@ export function AnsysLegend() {
           <div className="flex items-stretch gap-1.5">
             <div className="relative" style={{ height: BAR_H }}>
               <div className="w-3 h-full rounded-sm" style={{ background: gradientCss }} />
-              {ticks(r.clampMin, r.clampMax, r.logScale).map((_, i, arr) => (
+              {marks.map((m, i) => (
                 <span
                   key={i}
                   className="absolute -right-[3px] w-[6px] h-px bg-foreground/40"
-                  style={{ top: `${(i / (arr.length - 1)) * 100}%` }}
+                  style={{ top: `${m.top * 100}%` }}
                 />
               ))}
             </div>
             <div className="relative text-[9px] font-mono text-muted-foreground" style={{ height: BAR_H }}>
-              {ticks(r.clampMin, r.clampMax, r.logScale).map((v, i, arr) => {
-                const top = (i / (arr.length - 1)) * 100;
-                const edge = i === 0 || i === arr.length - 1;
+              {marks.map((m, i) => {
+                const edge = i === 0 || i === marks.length - 1;
                 return (
                   <span
                     key={i}
                     className={edge ? "text-foreground/80 absolute -translate-y-1/2 whitespace-nowrap" : "absolute -translate-y-1/2 whitespace-nowrap"}
-                    style={{ top: `${top}%` }}
+                    style={{ top: `${m.top * 100}%` }}
                   >
-                    {fmt(v)}
+                    {fmt(m.value)}
                   </span>
                 );
               })}
@@ -99,21 +101,32 @@ function Swatch({ color }: { color: string }) {
   );
 }
 
-/** Evenly-spaced tick values from max (index 0, top) down to min (bottom),
- *  matching whichever scale (linear/log) is actually driving the colormap. */
-function ticks(min: number, max: number, log: boolean): number[] {
+/** Tick values with their position down the bar (`top` 0 = max, 1 = min),
+ *  matching whichever scale (linear/log) is actually driving the colormap.
+ *
+ *  With `levels >= 2` the ticks land on the band edges rather than at even
+ *  intervals, so every label marks a real boundary between two colours. */
+function ticks(min: number, max: number, log: boolean, levels = 0): { value: number; top: number }[] {
   const useLog = log && min > 0 && max > min;
-  const out: number[] = [];
-  for (let i = 0; i < TICKS; i++) {
-    const t = i / (TICKS - 1); // 0 → top (max), 1 → bottom (min)
-    if (useLog) {
-      const lv = Math.log(max) + (Math.log(min) - Math.log(max)) * t;
-      out.push(Math.exp(lv));
-    } else {
-      out.push(max + (min - max) * t);
-    }
+  /** Value at fraction `f` up from the bottom of the bar. */
+  const valueAt = (f: number) =>
+    useLog
+      ? Math.exp(Math.log(min) + (Math.log(max) - Math.log(min)) * f)
+      : min + (max - min) * f;
+
+  const fractions: number[] = [];
+  if (levels >= 2) {
+    const n = Math.round(levels);
+    fractions.push(0);
+    for (let k = 0; k < n - 1; k++) fractions.push((k + 0.5) / (n - 1));
+    fractions.push(1);
+  } else {
+    for (let i = 0; i < TICKS; i++) fractions.push(i / (TICKS - 1));
   }
-  return out;
+  // Bottom-up fractions, drawn top-down.
+  return fractions
+    .map((f) => ({ value: valueAt(f), top: 1 - f }))
+    .sort((a, b) => a.top - b.top);
 }
 
 function fmt(v: number): string {

@@ -403,10 +403,20 @@ export type AnsysPlacement = "lattice" | "poisson" | "poisson_weighted";
 export type AnsysLengthMode = "linear" | "log" | "percentile" | "fixed";
 
 /** How a single vector is drawn.
- *  A solid arrow is ~48 triangles; a line segment is two vertices. That is a
- *  25x difference per glyph, and it is what decides whether a hundred thousand
- *  vectors or several million are on the table. */
-export type AnsysGlyphStyle = "arrow" | "line";
+ *  A solid arrow is ~48 triangles; a line segment is two vertices; the flat
+ *  ANSYS glyph is three triangles. That is what decides whether a hundred
+ *  thousand vectors or several million are on the table.
+ *
+ *  `flat` is the glyph ANSYS Electronics Desktop draws — a hairline shaft with
+ *  a filled head, billboarded, unlit, in exactly the legend's colour. It is the
+ *  style to use for figures: see `lib/flatArrows.ts` for what was measured out
+ *  of the AEDT project and the published figure to pin it down. */
+export type AnsysGlyphStyle = "arrow" | "line" | "flat";
+/** Where the sampled point sits along the arrow that represents it.
+ *  Not cosmetic: a tail-anchored arrow says "the field at this point flows that
+ *  way", a centred one keeps the glyph's mass over its sample. */
+export type AnsysArrowAnchor = "tail" | "centre" | "head";
+
 export type AnsysShellStyle = "ghost" | "solid";
 export type AnsysShellColorSource = "fixed" | "field";
 
@@ -424,6 +434,10 @@ export interface AnsysGridState {
   clampMin: number;
   clampMax: number;
   logScale: boolean;
+  /** Discrete colour bands across the scale, endpoints included; 0 or 1 leaves
+   *  the ramp continuous. ANSYS bands its spectrum plots, and a banded bar is
+   *  the only one a reader can match an arrow against by eye. */
+  colorLevels: number;
   /** Percentile window used by "auto range"; kept so the label can state it. */
   autoRangeLo: number;
   autoRangeHi: number;
@@ -472,6 +486,20 @@ export interface AnsysGridState {
   /** Confine glyphs to the slice slab when a slice is shown. */
   glyphsFollowSlice: boolean;
 
+  // Flat (ANSYS) arrow shape — only read when `glyphStyle` is "flat".
+  /** Head length as a fraction of the arrow. AEDT's published figure: 0.30. */
+  flatHeadLength: number;
+  /** Head width as a fraction of the arrow's length. Measured 0.14. */
+  flatHeadWidth: number;
+  /** Shaft width as a fraction of the arrow's length. Measured 0.035. */
+  flatShaftWidth: number;
+  /** Floor on the shaft width in screen pixels. AEDT's shaft is exactly one. */
+  flatMinShaftPx: number;
+  /** Fade the shaft toward the background, 0..1. */
+  flatTailFade: number;
+  /** Where the sample point sits along the arrow. */
+  flatAnchor: AnsysArrowAnchor;
+
   // Streamlines
   showStreamlines: boolean;
   seedMode: AnsysSeedMode;
@@ -518,6 +546,7 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   clampMin: 0,
   clampMax: 1,
   logScale: false,
+  colorLevels: 0,
   autoRangeLo: 1,
   autoRangeHi: 99,
   showLegend: true,
@@ -553,6 +582,14 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   glyphStyle: "arrow",
   glyphContrastPct: 99,
   glyphsFollowSlice: false,
+
+  // Measured off AEDT's own output; see `lib/flatArrows.ts`.
+  flatHeadLength: 0.3,
+  flatHeadWidth: 0.14,
+  flatShaftWidth: 0.035,
+  flatMinShaftPx: 1,
+  flatTailFade: 0,
+  flatAnchor: "tail",
 
   showStreamlines: false,
   seedMode: "uniform",

@@ -1508,6 +1508,18 @@ export function FemSimulation() {
                 checked={vizOpts.vectorNormalize}
                 onChange={(v) => patchViz({ vectorNormalize: v })}
               />
+              <Segmented<"line" | "flat">
+                label={t("resg.glyph_style")}
+                value={vizOpts.vectorStyle}
+                onChange={(v) => patchViz({ vectorStyle: v })}
+                options={[
+                  { value: "flat", label: t("resg.style_flat") },
+                  { value: "line", label: t("resg.style_line") },
+                ]}
+              />
+              <p className="text-[9px] text-muted-foreground leading-normal">
+                {t(`resg.style_${vizOpts.vectorStyle}_hint`)}
+              </p>
               <Segmented<"magnitude" | "fixed" | "direction">
                 label={t("fem_sim.vector_color")}
                 value={vizOpts.vectorColorMode}
