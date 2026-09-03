@@ -21,8 +21,7 @@ import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import { FemFigureControls } from "@/components/figures/FemFigureControls";
 import {
-  DEFAULT_FEM_FIGURE, buildFemFigureSvg, fetchRows, scaleFromRows,
-  type FemFigureSettings, type RowData,
+  buildFemFigureSvg, fetchRows, scaleFromRows, matchFemFigureToView, type RowData,
 } from "@/lib/femFigureBuild";
 import { renderBody, vectorBody, type BodyMesh } from "@/lib/femBody";
 import { ansysBodyRef } from "@/lib/ansysBodyRef";
@@ -41,10 +40,18 @@ const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
   { key: "fem",            Icon: Waves },
 ];
 
+/** Raster width of the scene capture behind the scaffold figures.
+ *
+ *  Only the rendered model is a raster; every annotation is vector and stays
+ *  sharp at any magnification. So the number that matters is this one divided
+ *  by the figure's width in inches — the dots per inch the panel really has,
+ *  which is what the preview runs out of when you zoom into it. At 720 pt (10
+ *  in) that is 180 / 320 / 480 / 720 dpi. */
 const RES = [
   { key: 1, label: "1x", w: 1800, h: 1300 },
   { key: 2, label: "2x", w: 3200, h: 2300 },
   { key: 3, label: "3x", w: 4800, h: 3400 },
+  { key: 4, label: "4x", w: 7200, h: 5100 },
 ];
 
 const FIGURE_WIDTH_PT = 720;
@@ -320,7 +327,21 @@ export function FiguresTab() {
 
   // FEM section figure. Its data comes from the solved field rather than from
   // the scaffold parameters, so it keeps its own settings and its own build.
-  const [femSettings, setFemSettings] = useState<FemFigureSettings>({ ...DEFAULT_FEM_FIGURE });
+  // In the store, not in this component: the Inspector unmounts a tab as soon
+  // as you leave it, and figure settings held here were rebuilt from defaults
+  // every time you stepped back to Results and returned.
+  const femSettings = useApp((s) => s.femFigure);
+  const patchFem = useApp((s) => s.setFemFigure);
+  const [matchNotes, setMatchNotes] = useState<string[] | null>(null);
+
+  /** Make the figure be the viewport's picture. See `matchFemFigureToView`. */
+  const matchViewNow = () => {
+    const field = ansysFields.find((f) => f.id === ansysGrid.activeId);
+    if (!field) return;
+    const { patch, notes } = matchFemFigureToView(ansysGrid, field, femSettings);
+    patchFem(patch);
+    setMatchNotes(notes.length ? notes : null);
+  };
   const [femRows, setFemRows] = useState<RowData[] | null>(null);
   const [femBody, setFemBody] = useState<BodyMesh | null>(null);
   const [femStepBusy, setFemStepBusy] = useState(false);
@@ -341,17 +362,32 @@ export function FiguresTab() {
       if (typeof picked !== "string") return;
       setFemStepBusy(true);
       setFemStepNote(null);
-      const b = await loadStepBody(id, picked, { scale: 1, offset: [0, 0, 0], force: false });
+      const b = await loadStepBody(id, picked, {
+        scale: 1,
+        offset: [0, 0, 0],
+        force: false,
+        chordTol: ansysGrid.stepChordTol > 0 ? ansysGrid.stepChordTol : null,
+      });
       setFemStepNote(b.report.verdict);
-      ansysBodyRef.set(
+      // Publish the whole import, so a body loaded from here shows up in the
+      // Results panel too rather than only in the figure.
+      ansysBodyRef.setLoaded(
         id,
         b.report.accepted && b.indices.length
           ? {
+              mesh: {
+                positions: b.positions,
+                indices: b.indices,
+                normals: b.normals,
+                source: "step",
+                tolerance: b.report.chordTolMm || 0.01,
+              },
               positions: b.positions,
-              indices: b.indices,
               normals: b.normals,
-              source: "step",
-              tolerance: 0.01,
+              indices: b.indices,
+              report: b.report,
+              path: picked,
+              scale: 1,
             }
           : null,
       );
@@ -365,7 +401,7 @@ export function FiguresTab() {
 
   const femClearStep = () => {
     const id = ansysGrid.activeId;
-    ansysBodyRef.set(null, null);
+    ansysBodyRef.setLoaded(null, null);
     // The Rust side keeps its own copy for sectioning; clearing one and not the
     // other would leave the figure drawing an outline from a body the panel no
     // longer shows.
@@ -375,8 +411,6 @@ export function FiguresTab() {
   };
   const [femBusy, setFemBusy] = useState(false);
   const [femError, setFemError] = useState<string | null>(null);
-  const patchFem = (patch: Partial<FemFigureSettings>) =>
-    setFemSettings((prev) => ({ ...prev, ...patch }));
 
   const viewCacheRef = useRef<Record<string, any>>({});
   const blobUrlsRef = useRef<string[]>([]);
@@ -1351,7 +1385,7 @@ export function FiguresTab() {
       </Section>
 
       <Section title={t("figures.resolution")}>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-4 gap-1.5">
           {RES.map((r, i) => (
             <button
               key={r.key}
@@ -1369,7 +1403,15 @@ export function FiguresTab() {
           ))}
         </div>
         <p className="text-[11px] text-muted-foreground">
-          {t("figures.resolution_hint", { w: RES[resIdx].w, h: RES[resIdx].h })}
+          {/* The section figure renders its own body panel at its own
+              resolution, so this control only sizes the exported PNG for it.
+              Saying otherwise sends the reader here to fix a blur that lives
+              in a different setting. */}
+          {t(type === "fem" ? "figures.resolution_hint_fem" : "figures.resolution_hint", {
+            w: RES[resIdx].w,
+            h: RES[resIdx].h,
+            dpi: Math.round(RES[resIdx].w / (FIGURE_WIDTH_PT / 72)),
+          })}
         </p>
       </Section>
 
@@ -1436,6 +1478,8 @@ export function FiguresTab() {
             onClearStep={femClearStep}
             stepBusy={femStepBusy}
             stepNote={femStepNote}
+            onMatchView={matchViewNow}
+            matchNotes={matchNotes}
           />
         </>
       )}

@@ -24,6 +24,7 @@ import {
 import { applyElectrodeBindings } from "@/lib/electrodes";
 import type { FaceMesh } from "@/lib/fem";
 import type { GridSummary } from "@/lib/ansysGrid";
+import { DEFAULT_FEM_FIGURE, type FemFigureSettings } from "@/lib/femFigureBuild";
 
 // ── Structure / project helpers ──────────────────────────────────────────────
 
@@ -262,6 +263,16 @@ interface AppState {
    *  Written by the Results tab, read by the legend. */
   ansysGlyphScale:    AnsysGlyphScale | null;
   setAnsysGlyphScale: (s: AnsysGlyphScale | null) => void;
+
+  /** How the FEM figure is composed.
+   *
+   *  In the store rather than in the Figures tab because the Inspector unmounts
+   *  a tab the moment you leave it. Held as component state, every one of these
+   *  — the sections, the colour scale, the arrow style, the camera — was thrown
+   *  away and rebuilt from defaults on the walk back from Results, which reads
+   *  as the program forgetting what you told it. */
+  femFigure:    FemFigureSettings;
+  setFemFigure: (patch: Partial<FemFigureSettings>) => void;
 
   // Incremented when a custom height-map texture is uploaded, so the live
   // preview ball in the Inspector knows to re-render.
@@ -982,6 +993,9 @@ export const useApp = create<AppState>((set, get) => ({
   })),
   ansysGlyphScale: null,
   setAnsysGlyphScale: (s) => set({ ansysGlyphScale: s }),
+
+  femFigure: { ...DEFAULT_FEM_FIGURE },
+  setFemFigure: (patch) => set((s) => ({ femFigure: { ...s.femFigure, ...patch } })),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),
