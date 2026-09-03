@@ -335,6 +335,9 @@ export async function glyphs(
   options: {
     budget: number;
     stride?: number | null;
+    /** Blue-noise spacing in mm, named outright instead of derived from the
+     *  budget — AEDT's `ArrowSpacing`. The budget still caps the count. */
+    spacingMm?: number | null;
     placement: Placement;
     colorBy: Derived;
     weightBy: Derived;

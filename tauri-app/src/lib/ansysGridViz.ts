@@ -171,10 +171,10 @@ function lengthFraction(mag: number, o: GlyphViewOptions, ref: number, quantiles
  * The ANSYS glyph: a flat, camera-facing arrow, unlit, in exactly the legend's
  * colour.
  *
- * Three triangles each against the solid arrow's ~48, so the practical ceiling
- * is more than an order of magnitude higher — which matters, because the look
- * this reproduces depends on there being enough arrows to show where the flow
- * crowds. See `lib/flatArrows.ts` for what was measured out of AEDT and why.
+ * Three triangles each against the solid arrow's ~48 — sixteen times less
+ * geometry per vector, which matters because the look this reproduces depends
+ * on there being enough arrows to show where the flow crowds. See
+ * `lib/flatArrows.ts` for what was measured out of AEDT and why.
  */
 function buildFlatGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Mesh | null {
   const n = data.meta.count;

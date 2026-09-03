@@ -20,8 +20,8 @@
 //
 //   1. The glyph is **flat**: a hairline shaft ~1 px wide and a filled
 //      triangular head about four times that, roughly 30 % of the length. Not a
-//      shaded cylinder-and-cone. Three triangles instead of ~48, which is also
-//      why AEDT can put a hundred thousand of them on screen.
+//      shaded cylinder-and-cone. Three triangles instead of ~48, so the count
+//      that fits in a frame is a different order of magnitude.
 //   2. The colour is **flat and exact** — no lighting, no tone mapping. Every
 //      arrow head in the figure lands on one of ten discrete rainbow values;
 //      the pale tails are nothing but antialiasing of a sub-pixel line
@@ -167,6 +167,8 @@ uniform float uAnchor;
 varying vec3 vColor;
 varying float vHead;
 
+#include <clipping_planes_pars_vertex>
+
 void main() {
   vec4 pv = modelViewMatrix * vec4(iPos, 1.0);
 
@@ -195,11 +197,16 @@ void main() {
   float shaftEnd = 1.0 - uHeadLength;
   float axis01 = aHead > 0.5 ? mix(shaftEnd, 1.0, aAxis) : aAxis * shaftEnd;
 
-  vec3 p = pv.xyz + dv * ((axis01 - uAnchor) * iLen) + lat * (aSide * halfWidth);
+  // Named mvPosition because three's clipping chunk reads exactly that name:
+  // the slice plane has to cut the arrows as well as the body, or a section
+  // shows vectors floating in front of the cut.
+  vec4 mvPosition = vec4(pv.xyz + dv * ((axis01 - uAnchor) * iLen) + lat * (aSide * halfWidth), 1.0);
 
   vColor = iColor;
   vHead = aHead;
-  gl_Position = projectionMatrix * vec4(p, 1.0);
+  gl_Position = projectionMatrix * mvPosition;
+
+  #include <clipping_planes_vertex>
 }
 `;
 
@@ -211,7 +218,10 @@ uniform float uOpacity;
 varying vec3 vColor;
 varying float vHead;
 
+#include <clipping_planes_pars_fragment>
+
 void main() {
+  #include <clipping_planes_fragment>
   // Only the shaft fades; the head stays exactly the legend's colour.
   vec3 c = mix(mix(vColor, uFade, uTailFade), vColor, vHead);
   gl_FragColor = vec4(c, uOpacity);
@@ -297,6 +307,10 @@ export function buildFlatArrows(
     transparent: o.opacity < 1,
     depthWrite: o.depthWrite,
     side: THREE.DoubleSide,
+    // A custom shader only gets `NUM_CLIPPING_PLANES` and the `clippingPlanes`
+    // uniform when it says it wants them; without this the scene's slice plane
+    // would cut the body and leave these arrows hanging in front of the cut.
+    clipping: true,
   });
   mat.toneMapped = o.toneMapped;
 

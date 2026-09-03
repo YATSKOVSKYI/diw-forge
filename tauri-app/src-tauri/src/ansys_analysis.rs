@@ -362,6 +362,12 @@ pub struct GlyphOptions {
     pub budget: usize,
     /// Force this sub-lattice stride (lattice placement only).
     pub stride: Option<usize>,
+    /// Name the blue-noise spacing outright, in mm, instead of deriving it from
+    /// `budget` — the analogue of AEDT's `ArrowSpacing`, which is the number a
+    /// user of that program actually reaches for. `budget` still caps the
+    /// result. Ignored by lattice placement, which has `stride` for the job.
+    #[serde(default)]
+    pub spacing_mm: Option<f32>,
     /// Absent or unknown values fall back to the defaults rather than failing
     /// the request: a caller running slightly ahead of or behind this binary
     /// should get a picture, not an error that blanks every other layer too.
@@ -631,15 +637,26 @@ pub fn glyphs(field_id: u64, f: &GridField, o: &GlyphOptions) -> (GlyphMeta, Vec
             // hundred, which is not a sparse picture of the field, it is a
             // picture of the wrong volume.
             let vol = slab_volume(f, o, half);
-            let mut r_base = ((vol / budget as f64).cbrt() as f32) * 0.75;
-            // A slab thinner than that spacing is packed in two dimensions, not
-            // three, and the cube-root estimate would space the arrows far too
-            // widely across the face of it.
-            let thickness = (2.0 * half) as f64;
-            if half > 0.0 && (r_base as f64) > thickness {
-                let area = vol / thickness.max(1e-9);
-                r_base = ((area / budget as f64).sqrt() as f32) * 0.85;
-            }
+            let mut r_base = match o.spacing_mm.filter(|s| *s > 0.0) {
+                // Spacing named outright, the way AEDT's `ArrowSpacing` names
+                // it. Nothing is derived from the budget in this branch: the
+                // budget stays a hard cap, so asking for a spacing finer than
+                // the machine can draw truncates the picture rather than
+                // quietly widening the arrows apart from each other.
+                Some(s) => s,
+                None => {
+                    let mut r = ((vol / budget as f64).cbrt() as f32) * 0.75;
+                    // A slab thinner than that spacing is packed in two
+                    // dimensions, not three, and the cube-root estimate would
+                    // space the arrows far too widely across the face of it.
+                    let thickness = (2.0 * half) as f64;
+                    if half > 0.0 && (r as f64) > thickness {
+                        let area = vol / thickness.max(1e-9);
+                        r = ((area / budget as f64).sqrt() as f32) * 0.85;
+                    }
+                    r
+                }
+            };
             let (mut r_min, mut r_max) = (r_base * 0.45, r_base * 2.2);
 
             // Reference for the importance mapping: p95, so a handful of
@@ -655,7 +672,11 @@ pub fn glyphs(field_id: u64, f: &GridField, o: &GlyphOptions) -> (GlyphMeta, Vec
             // run ends up delivering a fraction of the budget while walking
             // every cell looking for room. Rescaling by the mean ratio makes
             // the weighted mode hit the same count as the uniform one.
-            if let (Some(w), Some(wr)) = (&weight, w_ref) {
+            //
+            // Skipped when the caller named a spacing: rescaling would move the
+            // mean spacing off the number they asked for, and then the control
+            // would not mean what it says.
+            if let (Some(w), Some(wr), None) = (&weight, w_ref, o.spacing_mm.filter(|s| *s > 0.0)) {
                 let lo_r = (r_base / r_max).powi(3);
                 let hi_r = (r_base / r_min).powi(3);
                 let mut sum = 0f64;

@@ -104,7 +104,11 @@ const AEDT_PRESET: Partial<AnsysGridState> = {
   glyphColorBy: "magnitude",
   glyphContrastPct: 100,
   glyphMinColorPct: 0,
-  glyphBudget: 250000,
+  // ArrowSpacing=0.8437 mm, straight out of the project file. The budget is
+  // only the ceiling that stops a fine spacing from stalling the window.
+  glyphDensityMode: "spacing",
+  glyphSpacingMm: 0.844,
+  glyphBudget: 1000000,
   colormap: "rainbow",
   colormapReverse: false,
   logScale: true,
@@ -761,12 +765,19 @@ export function ResultsTab() {
           const clipPos = g.showSlice && g.glyphsFollowSlice ? sliceWorld : null;
           const clipThickness =
             g.showSlice && g.glyphsFollowSlice ? Math.max(...active.step) * 2 : null;
+          // Spacing only reaches the blue-noise placements; the lattice has its
+          // own stride, and passing both would be two answers to one question.
+          const spacingMm =
+            g.glyphDensityMode === "spacing" && g.glyphPlacement !== "lattice"
+              ? g.glyphSpacingMm
+              : null;
           const data = await cached(
-            `glyphs|${active.id}|${Math.round(g.glyphBudget)}|${g.glyphStride}|${g.glyphPlacement}|${g.glyphColorBy}|${g.glyphWeightBy}|${currentAxis}|${g.glyphMinMagnitudePct}|${g.glyphMinColorPct}|${clipAxis}|${clipPos}|${clipThickness}`,
+            `glyphs|${active.id}|${Math.round(g.glyphBudget)}|${g.glyphStride}|${spacingMm}|${g.glyphPlacement}|${g.glyphColorBy}|${g.glyphWeightBy}|${currentAxis}|${g.glyphMinMagnitudePct}|${g.glyphMinColorPct}|${clipAxis}|${clipPos}|${clipThickness}`,
             () =>
               ag.glyphs(active.id, {
                 budget: Math.round(g.glyphBudget),
                 stride: g.glyphStride,
+                spacingMm,
                 placement: g.glyphPlacement,
                 colorBy: g.glyphColorBy,
                 weightBy: g.glyphWeightBy,
@@ -915,7 +926,8 @@ export function ResultsTab() {
     stepBody,
     g.showShell, g.shellStyle, g.shellColorSource, g.shellColor, g.shellOpacity,
     g.shellRim, g.shellBudgetTris, g.shellSmooth,
-    g.showGlyphs, g.glyphBudget, g.glyphStride, g.glyphLengthScale, g.glyphLengthMode,
+    g.showGlyphs, g.glyphBudget, g.glyphStride, g.glyphDensityMode, g.glyphSpacingMm,
+    g.glyphLengthScale, g.glyphLengthMode,
     g.glyphThickness, g.glyphHeadSize, g.glyphMinMagnitudePct, g.glyphColorMode, g.glyphColor,
     g.glyphsFollowSlice, g.glyphPlacement, g.glyphColorBy, g.glyphWeightBy, g.glyphStyle,
     g.glyphMinColorPct, g.glyphContrastPct, current?.axis,
@@ -1803,8 +1815,41 @@ export function ResultsTab() {
                     </>
                   )}
 
+                  {g.glyphPlacement !== "lattice" && (
+                    <Pills
+                      label={t("resg.density_mode")}
+                      cols={2}
+                      items={[
+                        { key: "budget" as const, label: t("resg.density_budget") },
+                        { key: "spacing" as const, label: t("resg.density_spacing") },
+                      ]}
+                      value={g.glyphDensityMode}
+                      onChange={(v) => setG({ glyphDensityMode: v })}
+                    />
+                  )}
+                  {g.glyphDensityMode === "spacing" && g.glyphPlacement !== "lattice" && (
+                    <>
+                      <Slider
+                        label={t("resg.glyph_spacing")}
+                        unit={t("common.mm")}
+                        value={g.glyphSpacingMm}
+                        min={0.05}
+                        max={3}
+                        step={0.005}
+                        digits={3}
+                        onChange={(v) => setG({ glyphSpacingMm: v })}
+                      />
+                      <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                        {t("resg.glyph_spacing_hint")}
+                      </p>
+                    </>
+                  )}
                   <Slider
-                    label={t("resg.glyph_budget")}
+                    label={
+                      g.glyphDensityMode === "spacing" && g.glyphPlacement !== "lattice"
+                        ? t("resg.glyph_budget_cap")
+                        : t("resg.glyph_budget")
+                    }
                     unit=""
                     value={g.glyphBudget}
                     min={500}
@@ -1830,6 +1875,19 @@ export function ResultsTab() {
                           })}
                     </p>
                   )}
+                  {glyphMeta &&
+                    g.glyphDensityMode === "spacing" &&
+                    g.glyphPlacement !== "lattice" &&
+                    glyphMeta.count >= Math.round(g.glyphBudget) && (
+                      <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <p className="text-[9px] text-amber-300/90 leading-normal">
+                          {t("resg.spacing_capped", {
+                            n: Math.round(g.glyphBudget).toLocaleString(),
+                          })}
+                        </p>
+                      </div>
+                    )}
                   <Slider
                     label={t("resg.glyph_length")}
                     unit="×"
