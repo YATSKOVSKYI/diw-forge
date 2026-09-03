@@ -18,6 +18,13 @@ import { rampAt } from "@/lib/femFigure";
 
 const AXES = ["X", "Y", "Z"] as const;
 
+/** The figure's own ramps first, then the viewport's — so "the same colours as
+ *  the view" is a choice you can make by hand as well as with the sync button. */
+const RAMP_CHOICES: RampName[] = [
+  "solver", "inferno", "grey",
+  "rainbow", "turbo", "viridis", "plasma", "coolwarm", "jet", "cividis",
+];
+
 interface Props {
   value: FemFigureSettings;
   onChange: (patch: Partial<FemFigureSettings>) => void;
@@ -30,6 +37,10 @@ interface Props {
   onClearStep: () => void;
   stepBusy: boolean;
   stepNote: string | null;
+  /** Copy the viewport's own settings onto the figure. */
+  onMatchView: () => void;
+  /** What the copy could not carry across verbatim, if anything. */
+  matchNotes: string[] | null;
 }
 
 /** A small strip of the ramp, so the choice is made by eye rather than by name. */
@@ -54,6 +65,8 @@ export function FemFigureControls({
   onClearStep,
   stepBusy,
   stepNote,
+  onMatchView,
+  matchNotes,
 }: Props) {
   const { t } = useTranslation();
 
@@ -83,7 +96,23 @@ export function FemFigureControls({
 
   return (
     <>
-      {/* Where the geometry comes from, first, because nothing else in this
+      {/* Making the figure be the view, first: the commonest way to publish the
+          wrong picture is to tune one and export the other. */}
+      <Section title={t("femfig.match_view")}>
+        <Button variant="outline" size="sm" className="w-full" onClick={onMatchView}>
+          {t("femfig.match_view_action")}
+        </Button>
+        <p className="text-[9px] text-muted-foreground leading-normal">
+          {t("femfig.match_view_hint")}
+        </p>
+        {matchNotes && matchNotes.length > 0 && (
+          <p className="text-[9px] text-amber-300/90 leading-normal">
+            {t("femfig.match_view_notes", { notes: matchNotes.join("; ") })}
+          </p>
+        )}
+      </Section>
+
+      {/* Where the geometry comes from, next, because nothing else in this
           panel matters as much. The mask-derived surface is a contour of the
           export's 0.05 mm sampling: filaments come out lumpy and the silhouette
           wobbles. The CAD is the shape that was actually printed. */}
@@ -316,6 +345,16 @@ export function FemFigureControls({
                 onChange={(v) => onChange({ bodyPixels: Math.round(v) })}
               />
             )}
+            {s.bodyStyle === "shaded" && (
+              <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+                {/* The body panel is about 3 inches wide on a 10-inch figure,
+                    so this is the dots per inch it really has — and the point
+                    past which zooming into the preview stops resolving
+                    anything. Every other mark in the figure is vector and has
+                    no such limit. */}
+                {t("femfig.body_pixels_hint", { dpi: Math.round(s.bodyPixels / 3) })}
+              </p>
+            )}
             <Switch
               label={t("femfig.occlude_arrows")}
               hint={t("femfig.occlude_arrows_hint")}
@@ -430,7 +469,7 @@ export function FemFigureControls({
 
       <Section title={t("femfig.colour")}>
         <div className="grid grid-cols-2 gap-1.5">
-          {(["solver", "viridis", "inferno", "grey"] as RampName[]).map((r) => (
+          {RAMP_CHOICES.map((r) => (
             <button
               key={r}
               type="button"

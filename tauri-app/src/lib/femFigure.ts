@@ -17,6 +17,8 @@
 // the arrow geometry independent of how large the panel ends up.
 
 import type { GlyphData, SliceData, SliceMeta } from "./ansysGrid";
+import { getColormap } from "./ansysViz";
+import type { ColormapPreset } from "./types";
 
 export type Vec3 = [number, number, number];
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -32,10 +34,19 @@ function esc(s: string): string {
 
 // ─────────────────────────────── colour scale ────────────────────────────────
 
-export type RampName = "solver" | "viridis" | "inferno" | "grey";
+/** Ramps a figure may be drawn in.
+ *
+ *  The first four are the figure's own. The rest are the viewport's colormaps,
+ *  named identically to `ColormapPreset`, so that a figure can be made to be
+ *  the same picture as the view rather than merely a similar one — the whole
+ *  point of the "match the view" action is that the two are not allowed to
+ *  disagree about what a colour means. */
+export type RampName =
+  | "solver" | "viridis" | "inferno" | "grey"
+  | ColormapPreset;
 
 /** Anchor colours, low value first. */
-const RAMPS: Record<RampName, string[]> = {
+const RAMPS: Partial<Record<RampName, string[]>> = {
   // The banded spectrum solvers have used since the 1980s. It is not
   // perceptually uniform and it is not colour-blind safe, but it is what a
   // reviewer comparing against an Ansys screenshot expects to see.
@@ -56,6 +67,26 @@ const RAMPS: Record<RampName, string[]> = {
   grey: ["#111111", "#3a3a3a", "#666666", "#949494", "#c4c4c4", "#f2f2f2"],
 };
 
+/** Sample one of the viewport's colormaps into the anchor list a ramp is.
+ *
+ *  33 stops: fine enough that the piecewise-linear interpolation between them
+ *  is indistinguishable from the function, coarse enough to stay readable in
+ *  the exported SVG's gradient. */
+function fromPreset(preset: ColormapPreset): string[] {
+  const cmap = getColormap(preset);
+  return Array.from({ length: 33 }, (_, i) => {
+    const [r, g, b] = cmap(i / 32);
+    const h = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0");
+    return `#${h(r)}${h(g)}${h(b)}`;
+  });
+}
+
+for (const preset of ["rainbow", "viridis", "plasma", "coolwarm", "jet", "turbo", "cividis"] as const) {
+  // `viridis` exists in both lists; the viewport's version wins, because the
+  // point is that the figure and the view agree.
+  RAMPS[preset] = fromPreset(preset);
+}
+
 function hex(c: string): [number, number, number] {
   return [
     parseInt(c.slice(1, 3), 16),
@@ -73,7 +104,7 @@ function mix(a: string, b: string, t: number): string {
 
 /** Sample a ramp at `t` in [0, 1]. */
 export function rampAt(name: RampName, t: number): string {
-  const c = RAMPS[name] ?? RAMPS.solver;
+  const c = RAMPS[name] ?? RAMPS.solver!;
   const x = Math.min(Math.max(t, 0), 1) * (c.length - 1);
   const i = Math.min(Math.floor(x), c.length - 2);
   return mix(c[i], c[i + 1], x - i);

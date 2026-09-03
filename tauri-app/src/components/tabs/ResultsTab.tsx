@@ -506,22 +506,31 @@ export function ResultsTab() {
         // Publish the CAD to the figure code: a section outline taken from the
         // real geometry beats one contoured out of the export's own sampling of
         // it, and only the Results tab knows the file was loaded.
-        ansysBodyRef.set(
+        const usable = body.report.accepted && body.indices.length > 0;
+        ansysBodyRef.setLoaded(
           active?.id ?? null,
-          body.report.accepted && body.indices.length
+          usable
             ? {
+                mesh: {
+                  positions: body.positions,
+                  indices: body.indices,
+                  normals: body.normals,
+                  source: "step",
+                  tolerance: body.report.chordTolMm || 0.01,
+                },
                 positions: body.positions,
-                indices: body.indices,
                 normals: body.normals,
-                source: "step",
-                tolerance: 0.01,
+                indices: body.indices,
+                report: body.report,
+                path,
+                scale,
               }
             : null,
         );
       } catch (e) {
         setError(String(e));
         setStepBody(null);
-        ansysBodyRef.set(null, null);
+        ansysBodyRef.setLoaded(null, null);
       } finally {
         setStepBusy(false);
       }
@@ -597,6 +606,27 @@ export function ResultsTab() {
   // A different field invalidates every cached payload.
   useEffect(() => {
     cacheRef.current.clear();
+  }, [active?.id]);
+
+  // Put the imported CAD back after a remount.
+  //
+  // The Inspector unmounts this tab on every switch, so a body loaded before a
+  // trip to Figures came back as `null`: the viewport quietly reverted to the
+  // mask shell and the panel offered to load a file it already had. The mesh
+  // itself never went anywhere — `ansysBodyRef` is module-level — so this is
+  // restoring the panel's knowledge of it, not re-reading the file.
+  useEffect(() => {
+    const keep = ansysBodyRef.getLoaded(active?.id ?? null);
+    if (!keep) return;
+    setStepBody({
+      report: keep.report,
+      positions: keep.positions,
+      normals: keep.normals,
+      indices: keep.indices,
+    });
+    setStepPath(keep.path);
+    setStepScale(keep.scale);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active?.id]);
 
   // Frame the camera on the conductor when a field becomes active.
@@ -1488,6 +1518,9 @@ export function ResultsTab() {
                         onClick={() => {
                           setStepBody(null);
                           setStepPath(null);
+                          // Clear the shared copy too, or the next remount
+                          // brings the body straight back.
+                          ansysBodyRef.setLoaded(null, null);
                         }}
                       >
                         {t("resg.step_clear")}

@@ -12,6 +12,7 @@
 
 import { slice as fetchSlice, glyphs as fetchGlyphs, bodySection } from "./ansysGrid";
 import type { GridSummary } from "./ansysGrid";
+import type { AnsysGridState } from "./types";
 import {
   buildSection,
   fitSection,
@@ -259,6 +260,89 @@ export const DEFAULT_FEM_FIGURE: FemFigureSettings = {
   labelPt: 13,
   title: "",
 };
+
+/**
+ * The figure, made into the picture the viewport is showing.
+ *
+ * A figure that disagrees with the view it was made from is worse than no
+ * figure: the author checks the numbers on screen and publishes the other
+ * thing. Everything here is a straight copy of a setting that exists on both
+ * sides — colour scale, cut plane, arrow rule — so the two cannot drift.
+ *
+ * Three deliberate exceptions, each because the two media are not the same:
+ *
+ *  • **Arrow count.** The viewport draws instanced geometry and is happy with a
+ *    million; the figure draws one SVG path per arrow, and a hundred thousand
+ *    paths is a file no vector editor will open. Capped, and the cap is
+ *    reported rather than hidden.
+ *  • **Bands.** A continuous ramp on screen is fine because the reader can
+ *    hover a value; on paper there is nothing to hover, so a continuous scale
+ *    becomes the figure's default band count instead of zero.
+ *  • **Arrow length.** On screen it is a fraction of the sample spacing, which
+ *    is a quantity the figure does not have until it has sampled; it is
+ *    converted through the export's own cell size.
+ */
+export function matchFemFigureToView(
+  view: AnsysGridState,
+  field: GridSummary,
+  current: FemFigureSettings,
+): { patch: Partial<FemFigureSettings>; notes: string[] } {
+  const notes: string[] = [];
+  const cell = Math.max(...field.step);
+
+  // The cut: same axis, same position along it.
+  const sections = current.sections.length
+    ? current.sections.map((sec, i) =>
+        i === 0 ? { ...sec, axis: view.sliceAxis, posFrac: view.slicePos } : sec,
+      )
+    : [{ id: "a", axis: view.sliceAxis, posFrac: view.slicePos, caption: "", detailU: 0.5, detailV: 0.5, detailR: 0.12 }];
+
+  const budget = Math.min(Math.round(view.glyphBudget), ARROW_SVG_CEILING);
+  if (budget < Math.round(view.glyphBudget)) {
+    notes.push(`arrows ${Math.round(view.glyphBudget).toLocaleString()} → ${budget.toLocaleString()}`);
+  }
+
+  const arrowMode: FemFigureSettings["arrowMode"] =
+    view.glyphLengthMode === "fixed"
+      ? "uniform"
+      : view.glyphLengthMode === "percentile"
+        ? "rank"
+        : "linear";
+
+  const bands = view.colorLevels >= 2 ? Math.round(view.colorLevels) : current.bands;
+  if (view.colorLevels < 2) notes.push("bands kept: the view's scale is continuous");
+
+  return {
+    patch: {
+      sections,
+      // Colour: the same ramp, the same window, the same axis.
+      ramp: view.colormap as RampName,
+      bands,
+      log: view.logScale,
+      scaleMin: view.clampMin,
+      scaleMax: view.clampMax,
+      // Arrows.
+      arrowBudget: budget,
+      minMagnitudeFrac: view.glyphMinMagnitudePct / 100,
+      arrowMode,
+      arrowMax: cell * 4 * view.glyphLengthScale,
+      arrowHead: view.flatHeadLength,
+      colorArrows: view.glyphColorMode !== "fixed",
+      arrowColor: view.glyphColor,
+      // The slab the view takes its section arrows from is one cell either way.
+      slabMm: cell,
+    },
+    notes,
+  };
+}
+
+/** Arrows a figure may carry before the SVG stops being openable.
+ *
+ *  Not a guess about taste: each arrow is a path with a head, and past this the
+ *  exported file runs into tens of megabytes and Illustrator stalls on it. The
+ *  viewport's own ceiling is three orders of magnitude higher because it draws
+ *  instanced geometry, not paths. */
+export const ARROW_SVG_CEILING = 20_000;
 
 /** Everything one row needs, fetched once. */
 export interface RowData {
