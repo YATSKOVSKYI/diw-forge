@@ -397,6 +397,9 @@ export type AnsysDerived =
 
 export type AnsysPlacement = "lattice" | "poisson" | "poisson_weighted";
 
+/** How arrow density is asked for: a count to fit, or a spacing to hold. */
+export type AnsysDensityMode = "budget" | "spacing";
+
 /** How arrow length encodes magnitude. `percentile` uses the rank rather than
  *  the value, which is the only mode that shows contrast when the distribution
  *  is as narrow as |J| inside a conductor. */
@@ -465,6 +468,11 @@ export interface AnsysGridState {
   glyphBudget: number;
   /** null = derive the stride from the budget. */
   glyphStride: number | null;
+  /** Whether density is set as a count or as a spacing. AEDT's own control is a
+   *  spacing, so matching one of its plots means naming the same number. */
+  glyphDensityMode: AnsysDensityMode;
+  /** Blue-noise spacing in mm when `glyphDensityMode` is "spacing". */
+  glyphSpacingMm: number;
   glyphLengthScale: number;
   glyphNormalize: boolean;
   glyphThickness: number;
@@ -567,6 +575,8 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   showGlyphs: true,
   glyphBudget: 60000,
   glyphStride: null,
+  glyphDensityMode: "budget",
+  glyphSpacingMm: 0.5,
   glyphLengthScale: 1.0,
   glyphNormalize: false,
   glyphThickness: 1.0,
