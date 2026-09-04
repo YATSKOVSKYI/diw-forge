@@ -472,6 +472,8 @@
   "femfig.plane_normal": "Plane normal",
   "femfig.plane_opacity": "Plane opacity",
   "femfig.plane_position": "Position",
+  "femfig.prepare_view": "Set the view up as a section",
+  "femfig.prepare_view_hint": "Switches the Results view to this cut and re-samples the arrows onto the slab, which is what gives the crowded-here, sparse-there field a solver plots. Arrows placed through the whole volume render as a thicket however thinly the picture is then clipped — they have to be placed on the plane, not merely cut to it. This is the one action that writes back to the view; the follow-sync never does.",
   "femfig.ramp_cividis": "Cividis",
   "femfig.ramp_coolwarm": "Cool–warm",
   "femfig.ramp_grey": "Greyscale",
