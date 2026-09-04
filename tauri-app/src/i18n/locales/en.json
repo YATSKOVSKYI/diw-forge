@@ -492,7 +492,7 @@
   "femfig.scale_min": "Min",
   "femfig.section_body": "Section body",
   "femfig.section_pixels": "Section resolution",
-  "femfig.section_pixels_hint": "≈ {{dpi}} dpi across the panel. The detail circle magnifies it {{zoom}}×, so it needs that much again to stay sharp inside the circle.",
+  "femfig.section_pixels_hint": "Rendered at this size for the panel, and again at the same size over the detail circle's own region — so the circle is a magnification, not an enlargement. ≈ {{dpi}} dpi across the panel, {{zoom}}× that inside the circle.",
   "femfig.section_source": "Section drawn from",
   "femfig.sections": "Sections",
   "femfig.show_axes": "Axis labels",

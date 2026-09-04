@@ -492,7 +492,7 @@
   "femfig.scale_min": "Мин",
   "femfig.section_body": "Тело среза",
   "femfig.section_pixels": "Разрешение сечения",
-  "femfig.section_pixels_hint": "≈ {{dpi}} dpi по панели. Лупа увеличивает его в {{zoom}}×, так что внутри круга нужен такой же запас.",
+  "femfig.section_pixels_hint": "Столько пикселей на панель и столько же — отдельным рендером на область лупы, так что круг — это увеличение, а не растягивание пикселей. ≈ {{dpi}} dpi по панели и в {{zoom}}× больше внутри круга.",
   "femfig.section_source": "Сечение рисуется",
   "femfig.sections": "Срезы",
   "femfig.show_axes": "Подписи осей",

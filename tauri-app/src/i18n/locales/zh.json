@@ -492,7 +492,7 @@
   "femfig.scale_min": "最小",
   "femfig.section_body": "截面本体",
   "femfig.section_pixels": "剖面分辨率",
-  "femfig.section_pixels_hint": "面板约 {{dpi}} dpi。放大镜会将其放大 {{zoom}} 倍，因此圆内需要同样多的余量。",
+  "femfig.section_pixels_hint": "面板以此尺寸渲染，放大镜区域再以同样尺寸单独渲染一次 —— 因此圆内是真正的放大，而非像素拉伸。面板约 {{dpi}} dpi，圆内为其 {{zoom}} 倍。",
   "femfig.section_source": "剖面来源",
   "femfig.sections": "截面",
   "femfig.show_axes": "坐标轴标注",

@@ -221,7 +221,7 @@ export const DEFAULT_FEM_FIGURE: FemFigureSettings = {
   ],
   followView: true,
   sectionSource: "view",
-  sectionPixels: 2400,
+  sectionPixels: 3000,
   showBody: true,
   showPlane: true,
   showSection: true,
@@ -387,6 +387,13 @@ export interface RowData {
   data: SectionData;
   /** World position of the plane along its axis. */
   world: number;
+  /** The slice grid in world coordinates: where node (0,0) sits and what one
+   *  step along u and v is worth. Carried so a panel rendered by the 3-D scene
+   *  and an outline drawn in grid coordinates can be put on top of each other
+   *  without either guessing where the other thinks the model is. */
+  gridOrigin: Vec3;
+  gridDu: Vec3;
+  gridDv: Vec3;
   /** Order statistics of |J| over the arrows, for rank-based lengths. */
   quantiles: number[];
   /** Outline where the plane meets the CAD body, in slice grid coordinates.
@@ -447,6 +454,9 @@ export async function fetchRows(
       gl = null;
     }
     const data = buildSection(sl, gl);
+    const gridOrigin = sl.meta.origin as Vec3;
+    const gridDu = sl.meta.du as Vec3;
+    const gridDv = sl.meta.dv as Vec3;
 
     // The outline comes from the Rust side, which cuts the body and takes the
     // *union* of what the plane meets. That is the whole difference between a
@@ -484,6 +494,9 @@ export async function fetchRows(
       outlineMethod,
       outlineDropped,
       outlineOpen,
+      gridOrigin,
+      gridDu,
+      gridDv,
     });
   }
   return rows;
@@ -532,6 +545,15 @@ export interface SectionView {
   width: number;
   height: number;
   project: (p: Vec3) => { x: number; y: number };
+  /** The same scene rendered again over the detail circle's own, smaller
+   *  region. Rendering twice is what makes the circle a magnification instead
+   *  of an enlargement of the panel's pixels. */
+  detail?: {
+    png: string;
+    width: number;
+    height: number;
+    project: (p: Vec3) => { x: number; y: number };
+  } | null;
 }
 
 export interface BodyView {
@@ -823,8 +845,69 @@ export function buildFemFigureSvg(o: {
       return { x: viewRect!.x + q.x * viewRect!.sc, y: viewRect!.y + q.y * viewRect!.sc };
     };
 
+    /** The grid-to-page mapping of a render, taken from its own projection.
+     *
+     *  Derived rather than assumed: the render is an axis-aligned orthographic
+     *  view, so grid u and v land on page x and y (up to a flip), and three
+     *  projected points fix the mapping exactly. Assuming it instead would put
+     *  the cut line a few tenths of a millimetre off the material it is the
+     *  edge of, which is precisely the error a section figure exists to
+     *  rule out. */
+    const styleForView = (
+      view: { project: (p: Vec3) => { x: number; y: number } },
+      rect: { x: number; y: number; sc: number },
+    ): SectionStyle | null => {
+      const at = (u: number, v: number): Vec3 => [
+        row.gridOrigin[0] + row.gridDu[0] * u + row.gridDv[0] * v,
+        row.gridOrigin[1] + row.gridDu[1] * u + row.gridDv[1] * v,
+        row.gridOrigin[2] + row.gridDu[2] * u + row.gridDv[2] * v,
+      ];
+      const onPage = (p: Vec3) => {
+        const q = view.project(p);
+        return { x: rect.x + q.x * rect.sc, y: rect.y + q.y * rect.sc };
+      };
+      const p00 = onPage(at(0, 0));
+      const p10 = onPage(at(1, 0));
+      const p01 = onPage(at(0, 1));
+      const sx = p10.x - p00.x;
+      const sy = p01.y - p00.y;
+      // u must run along the page's x and v along its y, or this is not the
+      // view this outline belongs on and drawing it would be a fiction.
+      if (Math.abs(sx) < 1e-9 || Math.abs(sy) < 1e-9) return null;
+      if (Math.abs(p10.y - p00.y) > Math.abs(sx) * 0.05) return null;
+      if (Math.abs(p01.x - p00.x) > Math.abs(sy) * 0.05) return null;
+      const flipV = sy < 0;
+      const scale = Math.abs(sx);
+      return {
+        scale,
+        ox: p00.x,
+        oy: flipV ? p00.y - (row.data.nv - 1) * scale : p00.y,
+        flipV,
+        outlineWidth: s.outlineWidth,
+        outlineColor: INK,
+        outlineSmooth: s.outlineSmooth,
+        fill: null,
+        fillOpacity: 0,
+        arrowWidth: s.arrowWidth,
+        arrowMax: s.arrowMax,
+        arrowMode: s.arrowMode,
+        arrowScale: null,
+        arrowColor: s.arrowColor,
+        arrowHead: s.arrowHead,
+        markOutOfPlane: false,
+      } as SectionStyle;
+    };
+
     if (s.showSection && secView && viewRect) {
       images += imagePanel(secView.png, viewRect.x, viewRect.y, viewRect.w, viewRect.h);
+      // The cut line, as a line. The panel underneath is the scene; this is the
+      // boundary of the material on the plane, vector, at whatever weight the
+      // author set — the one thing a rendered view cannot give you and the one
+      // a section figure is judged on.
+      if (s.outlineWidth > 0 && row.outline) {
+        const os = styleForView(secView, viewRect);
+        if (os) bodySvg += outlineSvg(row.data, os, row.outline);
+      }
       if (s.showScaleBar) {
         // Measured off the render's own projection rather than assumed: two
         // world points a millimetre apart, projected.
@@ -918,11 +1001,30 @@ export function buildFemFigureSvg(o: {
       at[a2] = bb[0][a2] + (bb[1][a2] - bb[0][a2]) * row.section.detailV;
       const from = onView(at);
       const fromR = Math.max(2, row.section.detailR * Math.min(viewRect.w, viewRect.h));
-      const inner =
-        `<image href="${secView.png}" xlink:href="${secView.png}" ` +
-        `x="${f(toX + (viewRect.x - from.x) * z)}" y="${f(toY + (viewRect.y - from.y) * z)}" ` +
-        `width="${f(viewRect.w * z)}" height="${f(viewRect.h * z)}" ` +
-        `preserveAspectRatio="xMidYMid meet"/>`;
+      // A second render of the same scene over a region `z` times smaller, when
+      // one was made: that is a magnification. Falling back to scaling the
+      // panel's own pixels is an enlargement, and it looks like one.
+      let inner: string;
+      const det = secView.detail;
+      if (det) {
+        const dsc = (toR * 2) / Math.min(det.width, det.height);
+        const dRect = {
+          x: toX - (det.width * dsc) / 2,
+          y: toY - (det.height * dsc) / 2,
+          sc: dsc,
+        };
+        inner = imagePanel(det.png, dRect.x, dRect.y, det.width * dsc, det.height * dsc);
+        if (s.outlineWidth > 0 && row.outline) {
+          const ds = styleForView(det, dRect);
+          if (ds) inner += outlineSvg(row.data, ds, row.outline);
+        }
+      } else {
+        inner =
+          `<image href="${secView.png}" xlink:href="${secView.png}" ` +
+          `x="${f(toX + (viewRect.x - from.x) * z)}" y="${f(toY + (viewRect.y - from.y) * z)}" ` +
+          `width="${f(viewRect.w * z)}" height="${f(viewRect.h * z)}" ` +
+          `preserveAspectRatio="xMidYMid meet"/>`;
+      }
       bodySvg += magnifier({
         from: { x: from.x, y: from.y, r: fromR },
         to: { x: toX, y: toY, r: toR },
