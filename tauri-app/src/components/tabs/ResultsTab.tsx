@@ -926,17 +926,15 @@ export function ResultsTab() {
     if (edges) edges.visible = g.showGeometry && g.geometryWireframe;
   }, [active, g.showGeometry, g.geometryOpacity, g.geometryWireframe]);
 
-  // Leave the tab clean.
-  useEffect(
-    () => () => {
-      const scene = sceneRef.get();
-      scene?.clearAnsysOverlay();
-      scene?.setAnsysFlow(null);
-      scene?.setAnsysClip(null);
-      scene?.setModelOpacity(1);
-    },
-    [],
-  );
+  // No unmount cleanup, deliberately.
+  //
+  // This used to wipe the overlay, the clip and the model opacity when the tab
+  // was left — and the Inspector unmounts a tab on every switch, so walking to
+  // Figures emptied the viewport of the very field the figure is about. The
+  // field belongs to the scene, not to this panel: the figure renders that
+  // scene to make its section, and a reader who tabs away and back expects to
+  // find the picture they set up. The overlay is cleared where it should be,
+  // when there is no active field (see the rebuild effect above).
 
   const kind = (active?.fieldType ?? 0) as ag.AnsysFieldKind;
   const flyTo = useCallback((c: ag.Hotspot) => {

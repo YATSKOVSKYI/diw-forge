@@ -59,6 +59,40 @@ export interface FemSection {
 export interface FemFigureSettings {
   sections: FemSection[];
 
+  /**
+   * Where the section panel comes from.
+   *
+   * `view` renders **the viewport itself**, cut at the section plane and seen
+   * down the plane normal: the same arrows, the same glyph shape, the same
+   * density, the same shell, the same colours, because it is the same scene
+   * and the same renderer. Copying settings between two drawing systems can
+   * only ever get close; this is the picture, opened up.
+   *
+   * `outline` is the vector composition — a cut outline with SVG arrows on it.
+   * It scales without limit and every arrow is selectable, but it is a
+   * re-drawing, and a re-drawing of a million instanced arrows is not the same
+   * object. Choose it when the figure has to survive magnification more than it
+   * has to match the screen.
+   */
+  sectionSource: "view" | "outline";
+
+  /** Pixels across a view-sourced section panel. */
+  sectionPixels: number;
+
+  /**
+   * Keep the figure equal to the Results view, continuously.
+   *
+   * On by default, and it is the default because the alternative was tried and
+   * is worse: as a button you have to remember, the figure sits on whatever it
+   * was last set to and quietly publishes a different picture from the one the
+   * author checked. Everything `matchFemFigureToView` copies is re-copied
+   * whenever the view changes.
+   *
+   * Turn it off to compose a figure that deliberately differs from the view —
+   * a second colour window, another cut — without the view overwriting it.
+   */
+  followView: boolean;
+
   // What is drawn
   showBody: boolean;
   showPlane: boolean;
@@ -185,6 +219,9 @@ export const DEFAULT_FEM_FIGURE: FemFigureSettings = {
   sections: [
     { id: "a", axis: 2, posFrac: 0.5, caption: "", detailU: 0.5, detailV: 0.5, detailR: 0.12 },
   ],
+  followView: true,
+  sectionSource: "view",
+  sectionPixels: 2400,
   showBody: true,
   showPlane: true,
   showSection: true,
@@ -483,6 +520,20 @@ export function scaleFromRows(rows: RowData[], s: FemFigureSettings): BandScale 
   return makeBandScale(s.scaleMin ?? lo, s.scaleMax ?? hi, s.bands, s.log, s.ramp);
 }
 
+/**
+ * The viewport, rendered down a section plane's normal and cut at it.
+ *
+ * `project` maps a world point into this panel's own pixel coordinates, which
+ * is what lets the detail circle magnify a named place on the model rather than
+ * a guessed fraction of the image.
+ */
+export interface SectionView {
+  png: string;
+  width: number;
+  height: number;
+  project: (p: Vec3) => { x: number; y: number };
+}
+
 export interface BodyView {
   /** Raster panel, when the body was rendered as an image. */
   png?: string;
@@ -511,6 +562,8 @@ export function buildFemFigureSvg(o: {
   settings: FemFigureSettings;
   /** One rendered body per row: each row is cut at its own plane. */
   bodies: (BodyView | null)[];
+  /** One rendered viewport per row, when the section is drawn from the view. */
+  sectionViews?: (SectionView | null)[];
   field: GridSummary;
   /** Extent of the body actually drawn. The CAD is not always exactly the box
    *  the field was exported over, and framing the picture on the wrong one
@@ -721,9 +774,14 @@ export function buildFemFigureSvg(o: {
     }
 
     // ── the section itself ───────────────────────────────────────────────────
+    //
+    // Two sources, and they are not two styles of the same drawing. `view` is
+    // the scene itself, cut; `outline` re-draws the cut as vector. Everything
+    // below that positions a panel is shared; only what goes inside it differs.
+    const secView = s.sectionSource === "view" ? (o.sectionViews?.[i] ?? null) : null;
     let secStyle: SectionStyle | null = null;
     let secContent = "";
-    if (s.showSection || s.showDetail) {
+    if ((s.showSection || s.showDetail) && !secView) {
       const rect = { x, y, w: col.section || col.detail, h };
       secStyle = fitSection(row.data, rect, Math.min(rect.w, rect.h) * 0.04);
       secStyle.outlineWidth = s.outlineWidth;
@@ -743,7 +801,65 @@ export function buildFemFigureSvg(o: {
         arrowsSvg(row.data, secStyle, row.quantiles);
     }
 
-    if (s.showSection && secStyle) {
+    // Where a view panel sits on the page, and how the model maps onto it.
+    // `preserveAspectRatio` fits the render uniformly and centres it, so the
+    // same fit has to be reproduced here or every annotation lands off the
+    // model it points at.
+    const viewRect = (() => {
+      if (!secView) return null;
+      const w = col.section || col.detail;
+      const sc = Math.min(w / secView.width, h / secView.height);
+      return {
+        sc,
+        w: secView.width * sc,
+        h: secView.height * sc,
+        x: x + (w - secView.width * sc) / 2,
+        y: y + (h - secView.height * sc) / 2,
+      };
+    })();
+    /** A world point in page coordinates, on the view panel. */
+    const onView = (p: Vec3) => {
+      const q = secView!.project(p);
+      return { x: viewRect!.x + q.x * viewRect!.sc, y: viewRect!.y + q.y * viewRect!.sc };
+    };
+
+    if (s.showSection && secView && viewRect) {
+      images += imagePanel(secView.png, viewRect.x, viewRect.y, viewRect.w, viewRect.h);
+      if (s.showScaleBar) {
+        // Measured off the render's own projection rather than assumed: two
+        // world points a millimetre apart, projected.
+        const a = onView(o.bodyBBox![0]);
+        const bpt: Vec3 = [...o.bodyBBox![0]] as Vec3;
+        const along = row.section.axis === 0 ? 1 : 0;
+        bpt[along] += 1;
+        const b = onView(bpt);
+        const pxPerMm = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        bodySvg += scaleBar({
+          x: x + (col.section || col.detail) * 0.55,
+          y: y + h - s.font * 0.5,
+          pxPerMm,
+          font: s.font * 0.85,
+        });
+      }
+      if (s.showAxes) {
+        const a1 = row.section.axis === 0 ? 1 : 0;
+        const a2 = row.section.axis === 2 ? 1 : 2;
+        const ax = x + (col.section || col.detail) * 0.04;
+        const ay = y + h - s.font * 0.9;
+        const L = s.font * 1.7;
+        bodySvg +=
+          `<path d="M${f(ax)} ${f(ay)}h${f(L)}M${f(ax)} ${f(ay)}v${f(-L)}" stroke="${INK}" ` +
+          `stroke-width="${f(st.axisLine ?? 0.7)}" fill="none"/>` +
+          `<text x="${f(ax + L + s.font * 0.3)}" y="${f(ay + s.font * 0.3)}" font-family="${SERIF}" ` +
+          `font-size="${f(s.font)}" font-style="italic" fill="${INK}">${AXIS_NAME[a1]}</text>` +
+          `<text x="${f(ax - s.font * 0.15)}" y="${f(ay - L - s.font * 0.25)}" text-anchor="middle" ` +
+          `font-family="${SERIF}" font-size="${f(s.font)}" font-style="italic" fill="${INK}">${AXIS_NAME[a2]}</text>`;
+      }
+      if (s.panelLabels && !s.showBody) {
+        bodySvg += panelLabel(x + s.font * 0.2, y + s.labelPt, `(${letters[i]})`, st, s.labelPt);
+      }
+      x += (col.section || col.detail) + gap;
+    } else if (s.showSection && secStyle) {
       bodySvg += secContent;
       if (s.showScaleBar) {
         const pxPerMm = secStyle.scale / (row.data.mmPerU || 1);
@@ -780,7 +896,46 @@ export function buildFemFigureSvg(o: {
     }
 
     // ── the detail circle ────────────────────────────────────────────────────
-    if (s.showDetail && secStyle) {
+    //
+    // On a view-sourced section the magnifier scales the render, because there
+    // is nothing else to scale: the panel is pixels. It is the one place the
+    // figure trades resolution for fidelity, which is why `sectionPixels`
+    // exists — the circle magnifies by `detailZoom`, so the render has to carry
+    // that many times the panel's own dots.
+    if (s.showDetail && secView && viewRect) {
+      const toR = Math.min(col.detail, h) * 0.45;
+      const toX = x + col.detail / 2;
+      const toY = y + h / 2;
+      const z = Math.max(1.2, s.detailZoom);
+      // The detail point, named on the model and then projected, so the circle
+      // magnifies the same place whatever the camera did.
+      const bb = o.bodyBBox ?? [o.field.boundsMin as Vec3, o.field.boundsMax as Vec3];
+      const a1 = row.section.axis === 0 ? 1 : 0;
+      const a2 = row.section.axis === 2 ? 1 : 2;
+      const at: Vec3 = [...bb[0]] as Vec3;
+      at[row.section.axis] = row.world;
+      at[a1] = bb[0][a1] + (bb[1][a1] - bb[0][a1]) * row.section.detailU;
+      at[a2] = bb[0][a2] + (bb[1][a2] - bb[0][a2]) * row.section.detailV;
+      const from = onView(at);
+      const fromR = Math.max(2, row.section.detailR * Math.min(viewRect.w, viewRect.h));
+      const inner =
+        `<image href="${secView.png}" xlink:href="${secView.png}" ` +
+        `x="${f(toX + (viewRect.x - from.x) * z)}" y="${f(toY + (viewRect.y - from.y) * z)}" ` +
+        `width="${f(viewRect.w * z)}" height="${f(viewRect.h * z)}" ` +
+        `preserveAspectRatio="xMidYMid meet"/>`;
+      bodySvg += magnifier({
+        from: { x: from.x, y: from.y, r: fromR },
+        to: { x: toX, y: toY, r: toR },
+        content: inner,
+        clipId: `femdetail-${i}`,
+        stroke: INK,
+        width: st.line,
+      });
+      if (s.panelLabels && !s.showBody && !s.showSection) {
+        bodySvg += panelLabel(x + s.font * 0.2, y + s.labelPt, `(${letters[i]})`, st, s.labelPt);
+      }
+      x += col.detail + gap;
+    } else if (s.showDetail && secStyle) {
       const short = Math.min(col.section || col.detail, h);
       const cu = row.section.detailU * (row.data.nu - 1);
       const cv = row.section.detailV * (row.data.nv - 1);

@@ -342,6 +342,31 @@ export function FiguresTab() {
     patchFem(patch);
     setMatchNotes(notes.length ? notes : null);
   };
+
+  // Follow the view, continuously, while the switch is on.
+  //
+  // Deliberately keyed off the *view*, never off the figure: writing the figure
+  // must not be able to re-trigger this, and the equality check below is the
+  // second guard against that. A figure that only matches the view when someone
+  // remembers to press a button is a figure that will eventually be published
+  // showing something the author never looked at.
+  const followView = femSettings.followView;
+  useEffect(() => {
+    if (type !== "fem" || !followView) return;
+    const field = ansysFields.find((f) => f.id === ansysGrid.activeId);
+    if (!field) return;
+    const current = useApp.getState().femFigure;
+    const { patch, notes } = matchFemFigureToView(ansysGrid, field, current);
+    const cur = current as unknown as Record<string, unknown>;
+    const changed = Object.entries(patch).some(([k, v]) =>
+      k === "sections"
+        ? JSON.stringify(v) !== JSON.stringify(cur[k])
+        : v !== cur[k],
+    );
+    if (!changed) return;
+    patchFem(patch);
+    setMatchNotes(notes.length ? notes : null);
+  }, [type, followView, ansysGrid, ansysFields, patchFem]);
   const [femRows, setFemRows] = useState<RowData[] | null>(null);
   const [femBody, setFemBody] = useState<BodyMesh | null>(null);
   const [femStepBusy, setFemStepBusy] = useState(false);
@@ -1256,12 +1281,34 @@ export function FiguresTab() {
     });
 
     const scale = scaleFromRows(femRows, femSettings);
+    // The section panels, when the figure is the view rather than a re-drawing
+    // of it: the live scene, cut at the plane and looked at straight down its
+    // normal. Same renderer, same overlay, same arrows — so it cannot disagree
+    // with what is on screen, which is the whole point.
+    const VIEW_FOR_AXIS = ["right", "front", "top"] as const;
+    const sectionViews = femSettings.sectionSource === "view"
+      ? femRows.map((row) => {
+          const scene = sceneRef.get();
+          if (!scene) return null;
+          const px = Math.max(600, Math.round(femSettings.sectionPixels));
+          const v = scene.buildFigureView(VIEW_FOR_AXIS[row.section.axis], px, px, {
+            cutPlane: {
+              axis: row.section.axis,
+              position: row.world,
+              keep: femSettings.cutKeep,
+            },
+          });
+          return v ? { png: v.png, width: v.width, height: v.height, project: v.project } : null;
+        })
+      : undefined;
+
     const out = buildFemFigureSvg({
       bodyBBox: bodyBox,
       rows: femRows,
       scale,
       settings: femSettings,
       bodies,
+      sectionViews,
       field,
       width: FIGURE_WIDTH_PT,
     });
