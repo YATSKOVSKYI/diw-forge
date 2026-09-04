@@ -99,12 +99,56 @@ export function FemFigureControls({
       {/* Making the figure be the view, first: the commonest way to publish the
           wrong picture is to tune one and export the other. */}
       <Section title={t("femfig.match_view")}>
-        <Button variant="outline" size="sm" className="w-full" onClick={onMatchView}>
-          {t("femfig.match_view_action")}
+        <Switch
+          label={t("femfig.follow_view")}
+          hint={t("femfig.follow_view_hint")}
+          checked={s.followView}
+          onChange={(v) => onChange({ followView: v })}
+        />
+        <Button
+          variant="outline"
+          size="sm"
+          className="w-full"
+          disabled={s.followView}
+          onClick={onMatchView}
+        >
+          {s.followView ? t("femfig.match_view_following") : t("femfig.match_view_action")}
         </Button>
         <p className="text-[9px] text-muted-foreground leading-normal">
           {t("femfig.match_view_hint")}
         </p>
+        <Segmented<"view" | "outline">
+          label={t("femfig.section_source")}
+          value={s.sectionSource}
+          onChange={(v) => onChange({ sectionSource: v })}
+          options={[
+            { value: "view", label: t("femfig.source_view") },
+            { value: "outline", label: t("femfig.source_outline") },
+          ]}
+        />
+        <p className="text-[9px] text-muted-foreground leading-normal">
+          {t(`femfig.source_${s.sectionSource}_hint`)}
+        </p>
+        {s.sectionSource === "view" && (
+          <>
+            <Slider
+              label={t("femfig.section_pixels")}
+              unit="px"
+              value={s.sectionPixels}
+              min={600}
+              max={6000}
+              step={100}
+              digits={0}
+              onChange={(v) => onChange({ sectionPixels: Math.round(v) })}
+            />
+            <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+              {t("femfig.section_pixels_hint", {
+                dpi: Math.round(s.sectionPixels / 3),
+                zoom: Math.max(1.2, s.detailZoom).toFixed(1),
+              })}
+            </p>
+          </>
+        )}
         {matchNotes && matchNotes.length > 0 && (
           <p className="text-[9px] text-amber-300/90 leading-normal">
             {t("femfig.match_view_notes", { notes: matchNotes.join("; ") })}
