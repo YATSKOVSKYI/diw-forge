@@ -1291,14 +1291,56 @@ export function FiguresTab() {
           const scene = sceneRef.get();
           if (!scene) return null;
           const px = Math.max(600, Math.round(femSettings.sectionPixels));
-          const v = scene.buildFigureView(VIEW_FOR_AXIS[row.section.axis], px, px, {
-            cutPlane: {
-              axis: row.section.axis,
-              position: row.world,
-              keep: femSettings.cutKeep,
-            },
+          const axis = row.section.axis;
+          // The two axes the plane is spanned by. Width always follows the
+          // first, height the second, for every one of the three canonical
+          // views — which is what lets one aspect calculation serve all three.
+          const a1 = axis === 0 ? 1 : 0;
+          const a2 = axis === 2 ? 1 : 2;
+          const extU = Math.max(1e-6, bodyBox[1][a1] - bodyBox[0][a1]);
+          const extV = Math.max(1e-6, bodyBox[1][a2] - bodyBox[0][a2]);
+          // Render at the model's own aspect and frame on the model alone.
+          // Squaring it up instead — which is what this did — spent four
+          // fifths of the pixels on empty margin and then handed the remainder
+          // to the magnifier.
+          const aspect = extU / extV;
+          const wPx = Math.round(aspect >= 1 ? px : px * aspect);
+          const hPx = Math.round(aspect >= 1 ? px / aspect : px);
+          const centre: [number, number, number] = [0, 0, 0];
+          centre[axis] = row.world;
+          centre[a1] = (bodyBox[0][a1] + bodyBox[1][a1]) / 2;
+          centre[a2] = (bodyBox[0][a2] + bodyBox[1][a2]) / 2;
+          const halfH = (extV / 2) * 1.02;
+          const cutPlane = {
+            axis,
+            position: row.world,
+            keep: femSettings.cutKeep,
+          } as const;
+          const v = scene.buildFigureView(VIEW_FOR_AXIS[axis], wPx, hPx, {
+            cutPlane,
+            frame: { center: centre, halfH },
           });
-          return v ? { png: v.png, width: v.width, height: v.height, project: v.project } : null;
+          if (!v) return null;
+
+          // The detail circle's own render: the same scene over a region
+          // `detailZoom` times smaller, at the same pixel count.
+          let detail = null;
+          if (femSettings.showDetail) {
+            const z = Math.max(1.2, femSettings.detailZoom);
+            const dc: [number, number, number] = [0, 0, 0];
+            dc[axis] = row.world;
+            dc[a1] = bodyBox[0][a1] + extU * row.section.detailU;
+            dc[a2] = bodyBox[0][a2] + extV * row.section.detailV;
+            const side = Math.round(px);
+            const dv = scene.buildFigureView(VIEW_FOR_AXIS[axis], side, side, {
+              cutPlane,
+              frame: { center: dc, halfH: halfH / z },
+            });
+            if (dv) {
+              detail = { png: dv.png, width: dv.width, height: dv.height, project: dv.project };
+            }
+          }
+          return { png: v.png, width: v.width, height: v.height, project: v.project, detail };
         })
       : undefined;
 

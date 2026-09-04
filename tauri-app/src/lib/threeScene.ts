@@ -1948,6 +1948,26 @@ export class ThreeScene {
        * `keep` names the side that survives, in world coordinates.
        */
       cutPlane?: { axis: 0 | 1 | 2; position: number; keep: "below" | "above" };
+      /**
+       * Frame the camera explicitly instead of on the whole model.
+       *
+       * The default framing pads by a quarter of the model so dimension lines
+       * have somewhere to go. That is right for a dimensioned drawing and wrong
+       * for a section panel: a 15 x 5.4 mm body in a square frame ends up
+       * occupying a fifth of the height, which both looks like the model has
+       * been pushed into the distance and throws away four fifths of the
+       * pixels — and those are exactly the pixels the detail circle then
+       * magnifies. Giving the caller the frustum lets it ask for the model and
+       * nothing else, and lets the detail circle ask for a *smaller* region at
+       * the same resolution, which is a real magnification rather than an
+       * enlargement of the same dots.
+       */
+      frame?: {
+        /** World point at the centre of the frame. Defaults to the bounds centre. */
+        center?: [number, number, number];
+        /** Half-height of the orthographic frustum, mm. Width follows w/h. */
+        halfH?: number;
+      };
     },
   ): {
     png: string;
@@ -2344,6 +2364,9 @@ export class ThreeScene {
         const padY = visH * 0.26 + 6;
         halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
       }
+      if (options?.frame?.halfH && options.frame.halfH > 0) halfH = options.frame.halfH;
+      if (options?.frame?.center) center.set(...options.frame.center);
+
       const standoff = radius * 4 + 10;
       const cam = new THREE.OrthographicCamera(
         -halfH * aspect, halfH * aspect, halfH, -halfH,
