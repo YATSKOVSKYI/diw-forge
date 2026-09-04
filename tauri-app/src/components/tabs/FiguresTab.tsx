@@ -244,6 +244,7 @@ export function FiguresTab() {
   const figure = useApp((s) => s.figure);
   const selectedDimIds = useApp((s) => s.selectedDimIds);
   const ansysGrid = useApp((s) => s.ansysGrid);
+  const setAnsysGrid = useApp((s) => s.setAnsysGrid);
   const ansysFields = useApp((s) => s.ansysFields);
   const setSelectedDimIds = useApp((s) => s.setSelectedDimIds);
   const customDimensions = useApp((s) => s.customDimensions);
@@ -333,6 +334,28 @@ export function FiguresTab() {
   const femSettings = useApp((s) => s.femFigure);
   const patchFem = useApp((s) => s.setFemFigure);
   const [matchNotes, setMatchNotes] = useState<string[] | null>(null);
+
+  /**
+   * Set the viewport up to be a section, so the render of it is one.
+   *
+   * The figure renders the scene; a scene showing arrows through the whole
+   * volume renders as a thicket however thinly it is then clipped, because the
+   * arrows were never placed on the plane in the first place. The solver-side
+   * sampler re-spaces them over the slab when asked, which is what turns a
+   * volume of vectors into the plot ANSYS draws. This writes to the view
+   * deliberately and only when pressed — the follow-sync never does.
+   */
+  const prepareViewForSection = () => {
+    const sec = femSettings.sections[0];
+    if (!sec) return;
+    setAnsysGrid({
+      showSlice: true,
+      sliceAxis: sec.axis,
+      slicePos: sec.posFrac,
+      glyphsFollowSlice: true,
+      showGlyphs: true,
+    });
+  };
 
   /** Make the figure be the viewport's picture. See `matchFemFigureToView`. */
   const matchViewNow = () => {
@@ -1311,10 +1334,15 @@ export function FiguresTab() {
           centre[a1] = (bodyBox[0][a1] + bodyBox[1][a1]) / 2;
           centre[a2] = (bodyBox[0][a2] + bodyBox[1][a2]) / 2;
           const halfH = (extV / 2) * 1.02;
+          // A slab, not a half-space: the section has to be the plane, not
+          // everything behind it. `slabMm` is the half-thickness the arrows
+          // were sampled over, so the render keeps exactly what the sampling
+          // put there and nothing from the layers beyond.
           const cutPlane = {
             axis,
             position: row.world,
             keep: femSettings.cutKeep,
+            slabMm: Math.max(0.02, femSettings.slabMm * 2),
           } as const;
           const v = scene.buildFigureView(VIEW_FOR_AXIS[axis], wPx, hPx, {
             cutPlane,
@@ -1569,6 +1597,7 @@ export function FiguresTab() {
             stepNote={femStepNote}
             onMatchView={matchViewNow}
             matchNotes={matchNotes}
+            onPrepareView={prepareViewForSection}
           />
         </>
       )}

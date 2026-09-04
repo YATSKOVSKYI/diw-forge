@@ -1947,7 +1947,24 @@ export class ThreeScene {
        *
        * `keep` names the side that survives, in world coordinates.
        */
-      cutPlane?: { axis: 0 | 1 | 2; position: number; keep: "below" | "above" };
+      cutPlane?: {
+        axis: 0 | 1 | 2;
+        position: number;
+        keep: "below" | "above";
+        /**
+         * Keep a slab of this total thickness centred on the plane, instead of
+         * the whole half-space.
+         *
+         * A half-space is the right cut for the body panel: the model opened up,
+         * so the reader can see where the plane sits. It is the wrong cut for a
+         * section, because everything behind the plane is still in the picture,
+         * and a scaffold seen through six remaining layers of arrows is a
+         * thicket rather than a section. A solver plots its vectors *on* the
+         * plane; a slab is how you say that to a renderer that only knows about
+         * volumes.
+         */
+        slabMm?: number;
+      };
       /**
        * Frame the camera explicitly instead of on the whole model.
        *
@@ -2009,16 +2026,24 @@ export class ThreeScene {
 
     try {
       if (options?.cutPlane) {
-        const { axis, position, keep } = options.cutPlane;
+        const { axis, position, keep, slabMm } = options.cutPlane;
         // The plane is expressed in world millimetres; the model group carries
-        // its own placement transform, so the plane has to travel with it.
-        const nrm = new THREE.Vector3();
-        nrm.setComponent(axis, keep === "below" ? -1 : 1);
-        const plane = new THREE.Plane(nrm, keep === "below" ? position : -position);
+        // its own placement transform, so the planes have to travel with it.
         this.modelGroup.updateMatrixWorld(true);
-        plane.applyMatrix4(this.modelGroup.matrixWorld);
+        const half = slabMm && slabMm > 0 ? slabMm / 2 : 0;
+        const makePlane = (sign: -1 | 1, at: number) => {
+          const nrm = new THREE.Vector3();
+          nrm.setComponent(axis, sign);
+          const pl = new THREE.Plane(nrm, sign < 0 ? at : -at);
+          pl.applyMatrix4(this.modelGroup.matrixWorld);
+          return pl;
+        };
+        // A slab is two opposed half-spaces; a cut is one.
+        const cutPlanes = half > 0
+          ? [makePlane(-1, position + half), makePlane(1, position - half)]
+          : [makePlane(keep === "below" ? -1 : 1, position)];
 
-        const withCut = [...(this.material.clippingPlanes ?? []), plane];
+        const withCut = [...(this.material.clippingPlanes ?? []), ...cutPlanes];
         this.material.clippingPlanes = withCut;
         this.material.needsUpdate = true;
         this.edgeMaterial.clippingPlanes = withCut;
@@ -2034,7 +2059,7 @@ export class ThreeScene {
         // The field overlay has to be cut too, or the arrows go on hanging in
         // the air where the body they belong to has been removed.
         figureAnsysClip = this.ansysClipPlanes;
-        this.ansysClipPlanes = [...(figureAnsysClip ?? []), plane];
+        this.ansysClipPlanes = [...(figureAnsysClip ?? []), ...cutPlanes];
         this.applyAnsysOverlayClip();
         cutApplied = true;
       }

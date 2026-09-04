@@ -472,6 +472,8 @@
   "femfig.plane_normal": "平面法向",
   "femfig.plane_opacity": "平面不透明度",
   "femfig.plane_position": "位置",
+  "femfig.prepare_view": "将视图设为剖面",
+  "femfig.prepare_view_hint": "将 Results 视图切换到该剖面，并将箭头重新采样到该薄层上 —— 这正是求解器图中时密时疏的矢量场的来源。在整个体积中布置的箭头，无论裁切得多薄都会成为一片乱线：它们必须被放在平面上，而不是被平面切开。这是唯一会反向修改视图的操作；跟随视图从不修改它。",
   "femfig.ramp_cividis": "Cividis",
   "femfig.ramp_coolwarm": "冷–暖",
   "femfig.ramp_grey": "灰度",

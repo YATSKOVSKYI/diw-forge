@@ -41,6 +41,8 @@ interface Props {
   onMatchView: () => void;
   /** What the copy could not carry across verbatim, if anything. */
   matchNotes: string[] | null;
+  /** Put the viewport into the state a section render needs. */
+  onPrepareView: () => void;
 }
 
 /** A small strip of the ramp, so the choice is made by eye rather than by name. */
@@ -67,6 +69,7 @@ export function FemFigureControls({
   stepNote,
   onMatchView,
   matchNotes,
+  onPrepareView,
 }: Props) {
   const { t } = useTranslation();
 
@@ -131,6 +134,12 @@ export function FemFigureControls({
         </p>
         {s.sectionSource === "view" && (
           <>
+            <Button variant="outline" size="sm" className="w-full" onClick={onPrepareView}>
+              {t("femfig.prepare_view")}
+            </Button>
+            <p className="text-[9px] text-muted-foreground leading-normal">
+              {t("femfig.prepare_view_hint")}
+            </p>
             <Slider
               label={t("femfig.section_pixels")}
               unit="px"
