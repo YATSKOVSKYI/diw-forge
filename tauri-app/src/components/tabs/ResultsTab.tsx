@@ -81,25 +81,34 @@ const COLOUR_LEVELS: number[] = [0, 5, 6, 8, 10];
 /**
  * The plot settings ANSYS Electronics Desktop was actually using when it drew
  * the J figure in this project's paper — read out of
- * `C:\Paper1V2\1.0mm\1.0mm.aedt` (`Arrow3DSettings`, `Arrow3DSpacingSettings`,
- * `ColorMapSettings`, `Scale3DSettings`) and off the exported image itself.
+ * `C:\Paper1V2.0mm.0mm.aedt` and off the exported image itself.
  *
- * Two of these deserve saying out loud, because they are what makes the picture
- * read as flowing current rather than a hedge of identical sticks:
+ * Three of them decide what the picture looks like:
  *
  *   • `ArrowMapSize=false` — length carries **no** information. Every arrow is
  *     the same length; direction is the geometry and magnitude is the colour.
- *     Trying to say both at once is what makes a vector plot unreadable.
- *   • `ArrowUniform=false` — arrow placement is **not** on a regular grid. In
- *     AEDT the arrows sit on the adaptive mesh, so they crowd wherever the mesh
- *     refined, which is wherever the field varies fastest. There is no mesh in a
- *     `.fld` grid export, so the equivalent here is feature-led placement with
- *     spacing driven by crowding — the same physical quantity that drove AEDT's
- *     refinement, but named rather than implied.
+ *   • `ArrowUniform=false` — placement is **not** on a regular grid. In AEDT the
+ *     arrows sit on the adaptive mesh, so they crowd wherever it refined, which
+ *     is wherever the field varies fastest. The equivalent here is feature-led
+ *     placement weighted by crowding — the same physical quantity that drove
+ *     that refinement, named rather than implied.
+ *   • The plot is **on a plane**, not through the volume. AEDT's figure is a
+ *     field plot on the cut face; the arrows in it are two-dimensional.
  *
- * That last substitution is the one honest caveat in this preset: the clustering
- * is a sampling choice in both programs, not a measurement. What the arrows say
- * about the current is in their direction and their colour.
+ * That last one is where an earlier version of this preset was simply wrong.
+ * It copied `ArrowSpacing=0.844` across as a three-dimensional blue-noise
+ * radius, which over this conductor's 618 mm³ yields **about five hundred
+ * arrows in the whole model** — measured, 482 — against the thousands in the
+ * figure it claims to reproduce. AEDT's number is a slider position on its own
+ * tetrahedral mesh for a surface plot, not a spacing in millimetres between
+ * arrows in a volume, and the two cannot be equated.
+ *
+ * So this preset sets up the **section**: the arrows are confined to the slice
+ * slab, where a spacing is a spacing on the plane and comparable to the figure.
+ * 0.15 mm puts roughly 2500 arrows on a 15 x 5.4 mm cut, which is the density
+ * the published panels have. It is also three export cells apart at 0.05 mm —
+ * about as fine as this export can go before the lattice starts showing through
+ * the placement. A denser plot needs a finer export, not a smaller number here.
  */
 const AEDT_PRESET: Partial<AnsysGridState> = {
   glyphStyle: "flat",
@@ -114,8 +123,13 @@ const AEDT_PRESET: Partial<AnsysGridState> = {
   // ArrowSpacing=0.8437 mm, straight out of the project file. The budget is
   // only the ceiling that stops a fine spacing from stalling the window.
   glyphDensityMode: "spacing",
-  glyphSpacingMm: 0.844,
+  glyphSpacingMm: 0.15,
   glyphBudget: 1000000,
+  // The figure this is named after is a plot on a plane. Confining the arrows
+  // to the slab is what makes it one — and what makes the spacing above mean
+  // the same thing it means in AEDT.
+  showSlice: true,
+  glyphsFollowSlice: true,
   colormap: "rainbow",
   colormapReverse: false,
   logScale: true,
@@ -1875,6 +1889,63 @@ export function ResultsTab() {
                             total: glyphMeta.totalValid.toLocaleString(),
                             spacing: glyphMeta.sampleSpacing.toFixed(3),
                           })}
+                    </p>
+                  )}
+                  {/* The reason a field of arrows comes out in ranks.
+                      Blue noise can only decorrelate positions it has room to
+                      move: once the spacing approaches the export's own cell,
+                      every valid cell has to take a point and the lattice shows
+                      through whatever the placement is set to. Clusters need
+                      room between them, and that is a density decision, not a
+                      style one. */}
+                  {glyphMeta && g.glyphPlacement !== "lattice" && (() => {
+                    const cell = Math.max(...active.step);
+                    const ratio = glyphMeta.sampleSpacing / (cell || 1);
+                    if (ratio > 2.5) return null;
+                    return (
+                      <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <p className="text-[9px] text-amber-300/90 leading-normal">
+                          {t("resg.spacing_at_lattice", {
+                            spacing: glyphMeta.sampleSpacing.toFixed(3),
+                            cell: cell.toFixed(3),
+                            ratio: ratio.toFixed(1),
+                          })}
+                        </p>
+                      </div>
+                    );
+                  })()}
+                  {/* What the density means, in the terms the plot is judged
+                      in. A spacing is a spacing in three dimensions, and a
+                      solver's own figure is a plot on a plane: the same number
+                      buys a few hundred arrows in one and tens of thousands in
+                      the other. Saying which of the two this is, and how many
+                      arrows per square millimetre it works out at, is the
+                      difference between a number that can be copied from a
+                      published figure and one that only looks as if it can. */}
+                  {glyphMeta && (
+                    <p className="text-[9px] text-muted-foreground leading-normal">
+                      {(() => {
+                        const onPlane = g.showSlice && g.glyphsFollowSlice;
+                        const r = glyphMeta.sampleSpacing || 1;
+                        if (onPlane) {
+                          const perMm2 = 0.7 / (r * r);
+                          return t("resg.density_plane", {
+                            spacing: r.toFixed(3),
+                            per: perMm2.toFixed(0),
+                          });
+                        }
+                        const perMm3 = 0.5 / (r * r * r);
+                        return t("resg.density_volume", {
+                          spacing: r.toFixed(3),
+                          per: perMm3.toFixed(1),
+                        });
+                      })()}
+                    </p>
+                  )}
+                  {glyphMeta && g.glyphPlacement === "poisson" && (
+                    <p className="text-[9px] text-muted-foreground leading-normal">
+                      {t("resg.poisson_is_uniform")}
                     </p>
                   )}
                   {glyphMeta &&
