@@ -15,7 +15,7 @@ import {
   type Dim3dState, DEFAULT_DIM3D,
   type AnsysResultsState, type AnsysFieldDataset, DEFAULT_ANSYS_RESULTS,
   type AnsysGridState, DEFAULT_ANSYS_GRID,
-  type AnsysGlyphScale,
+  type AnsysGlyphScale, type StructureAnsys,
   SCAFFOLD_DEFAULTS, DEFAULT_MATERIAL, DEFAULT_TUBE, DEFAULT_TRANSFORM,
   DEFAULT_RENDER, DEFAULT_RENDER_STATS, DEFAULT_SIM,
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
@@ -38,6 +38,64 @@ function genId(): string {
  *  Viewport.tsx keys trim/structure logic off `fileName.startsWith("Scaffold")`. */
 function scaffoldTag(p: PShapeScaffoldParams): string {
   return `Scaffold ${p.structure_length}×${p.structure_width} mm`;
+}
+
+/** The Results/figure state a structure starts life with. */
+function freshAnsys(): StructureAnsys {
+  return {
+    grid: { ...DEFAULT_ANSYS_GRID },
+    figure: { ...DEFAULT_FEM_FIGURE },
+    fieldPaths: [],
+    activePath: null,
+    stepPath: null,
+    stepScale: 1,
+  };
+}
+
+/** Restore a structure's Results/figure state onto the live slices.
+ *
+ *  The field id is re-matched **by path** against what the Rust registry is
+ *  currently holding. Within a session that makes switching structures
+ *  instant — the export is already loaded, so the picture comes straight back.
+ *  After a restart nothing matches, the id lands on null, and the tab shows the
+ *  remembered folder with the file waiting to be opened, which is the honest
+ *  answer: it cannot show a field it has not read.
+ */
+function restoreAnsys(st: Structure | undefined, fields: GridSummary[]) {
+  const a = st?.ansys;
+  if (!a) {
+    return {
+      ansysGrid: { ...DEFAULT_ANSYS_GRID },
+      femFigure: { ...DEFAULT_FEM_FIGURE },
+      ansysGlyphScale: null,
+    };
+  }
+  const match = a.activePath ? fields.find((f) => f.path === a.activePath) : undefined;
+  return {
+    ansysGrid: { ...DEFAULT_ANSYS_GRID, ...a.grid, activeId: match?.id ?? null },
+    femFigure: { ...DEFAULT_FEM_FIGURE, ...a.figure },
+    ansysGlyphScale: null,
+  };
+}
+
+/** The ANSYS state belonging to whichever structure is active. */
+function activeAnsys(s: { structures: Structure[]; activeId: string }): StructureAnsys | null {
+  return s.structures.find((st) => st.id === s.activeId)?.ansys ?? null;
+}
+
+/** Fold a change to the live ANSYS state back into the structure it belongs to.
+ *
+ *  Written through on every change rather than captured on the way out, the
+ *  same way `setScaffold` does it: a commit-on-switch has to be remembered at
+ *  every exit, and the one that gets forgotten is the one that loses an hour of
+ *  a user's settings. The payload is a few dozen numbers. */
+function withAnsys(
+  s: { structures: Structure[]; activeId: string },
+  patch: Partial<StructureAnsys>,
+): Structure[] {
+  return s.structures.map((st) =>
+    st.id === s.activeId ? { ...st, ansys: { ...(st.ansys ?? freshAnsys()), ...patch } } : st,
+  );
 }
 
 function cloneMaterial(m: MaterialState = DEFAULT_MATERIAL): MaterialState {
@@ -263,6 +321,9 @@ interface AppState {
    *  Written by the Results tab, read by the legend. */
   ansysGlyphScale:    AnsysGlyphScale | null;
   setAnsysGlyphScale: (s: AnsysGlyphScale | null) => void;
+  /** Remember which CAD file this structure's results were shown on. The mesh
+   *  itself stays in `ansysBodyRef`; only the provenance is saved. */
+  setAnsysStep:       (path: string | null, scale?: number) => void;
 
   /** How the FEM figure is composed.
    *
@@ -646,6 +707,8 @@ export const useApp = create<AppState>((set, get) => ({
       layerMin: 0,
       layerMax: t.parsed ? Math.max(0, t.parsed.layer_count - 1) : 0,
       tube: { ...s.tube, diameter: t.tubeDiameter },
+      // Each structure carries its own field, colour window, cut and figure.
+      ...restoreAnsys(t, s.ansysFields),
     };
   }),
 
@@ -662,6 +725,7 @@ export const useApp = create<AppState>((set, get) => ({
         fileName:   null,
         layerMin: 0, layerMax: 0,
         tube: { ...s.tube, diameter: fresh.tubeDiameter },
+        ...restoreAnsys(fresh, s.ansysFields),
       };
     }
     const idx = s.structures.findIndex((st) => st.id === id);
@@ -680,6 +744,7 @@ export const useApp = create<AppState>((set, get) => ({
       layerMin: 0,
       layerMax: next.parsed ? Math.max(0, next.parsed.layer_count - 1) : 0,
       tube: { ...s.tube, diameter: next.tubeDiameter },
+      ...restoreAnsys(next, s.ansysFields),
     };
   }),
 
@@ -795,6 +860,9 @@ export const useApp = create<AppState>((set, get) => ({
       layerMin: settings?.layerMin ?? 0,
       layerMax: settings?.layerMax ?? (active.parsed ? Math.max(0, active.parsed.layer_count - 1) : 0),
       tube: { ...s.tube, diameter: settings?.tube?.diameter ?? active.tubeDiameter },
+      // A reopened project has no fields registered yet, so the id lands on
+      // null and the tab offers the remembered folder.
+      ...restoreAnsys(active, s.ansysFields),
       render: s.render,
       transform: active.transform ?? DEFAULT_TRANSFORM,
       substrate: settings?.substrate ?? s.substrate,
@@ -963,39 +1031,80 @@ export const useApp = create<AppState>((set, get) => ({
   resetAnsysResults: () => set({ ansysResults: { ...DEFAULT_ANSYS_RESULTS } }),
 
   ansysGrid: { ...DEFAULT_ANSYS_GRID },
-  setAnsysGrid: (r) => set((s) => ({ ansysGrid: { ...s.ansysGrid, ...r } })),
+  setAnsysGrid: (r) => set((s) => {
+    const ansysGrid = { ...s.ansysGrid, ...r };
+    return { ansysGrid, structures: withAnsys(s, { grid: ansysGrid }), projectDirty: true };
+  }),
   ansysFields: [],
-  addAnsysField: (f) => set((s) => ({
-    ansysFields: [...s.ansysFields.filter((x) => x.id !== f.id), f],
-    ansysGrid: {
+  addAnsysField: (f) => set((s) => {
+    const ansysFields = [...s.ansysFields.filter((x) => x.id !== f.id), f];
+    const ansysGrid = {
       ...s.ansysGrid,
       activeId: f.id,
       // Open on the full data range; the tab immediately narrows it to the
       // robust percentile window once stats come back.
       clampMin: f.scalarMin,
       clampMax: f.scalarMax,
-    },
-  })),
-  removeAnsysField: (id) => set((s) => {
-    const fields = s.ansysFields.filter((f) => f.id !== id);
+    };
     return {
-      ansysFields: fields,
-      ansysGrid: {
-        ...s.ansysGrid,
-        activeId: s.ansysGrid.activeId === id ? (fields[0]?.id ?? null) : s.ansysGrid.activeId,
-      },
+      ansysFields,
+      ansysGrid,
+      // Remembered by path, not by id: the id is a handle into the Rust
+      // registry and means nothing after a restart.
+      structures: withAnsys(s, {
+        grid: ansysGrid,
+        fieldPaths: Array.from(new Set([...(activeAnsys(s)?.fieldPaths ?? []), f.path])),
+        activePath: f.path,
+      }),
+      projectDirty: true,
     };
   }),
-  resetAnsysGrid: () => set((s) => ({
-    ansysFields: [],
-    ansysGrid: { ...DEFAULT_ANSYS_GRID, folder: s.ansysGrid.folder },
-    ansysGlyphScale: null,
-  })),
+  removeAnsysField: (id) => set((s) => {
+    const gone = s.ansysFields.find((f) => f.id === id);
+    const fields = s.ansysFields.filter((f) => f.id !== id);
+    const nextActive = s.ansysGrid.activeId === id ? (fields[0]?.id ?? null) : s.ansysGrid.activeId;
+    const ansysGrid = { ...s.ansysGrid, activeId: nextActive };
+    const keep = activeAnsys(s);
+    return {
+      ansysFields: fields,
+      ansysGrid,
+      structures: withAnsys(s, {
+        grid: ansysGrid,
+        fieldPaths: (keep?.fieldPaths ?? []).filter((p) => p !== gone?.path),
+        activePath: fields.find((f) => f.id === nextActive)?.path ?? null,
+      }),
+      projectDirty: true,
+    };
+  }),
+  resetAnsysGrid: () => set((s) => {
+    // The folder survives: it is where this structure's exports live, and
+    // unloading the fields is not a statement about the folder.
+    const ansysGrid = { ...DEFAULT_ANSYS_GRID, folder: s.ansysGrid.folder };
+    return {
+      ansysFields: [],
+      ansysGrid,
+      ansysGlyphScale: null,
+      structures: withAnsys(s, {
+        grid: ansysGrid,
+        fieldPaths: [],
+        activePath: null,
+        stepPath: null,
+      }),
+      projectDirty: true,
+    };
+  }),
   ansysGlyphScale: null,
   setAnsysGlyphScale: (s) => set({ ansysGlyphScale: s }),
+  setAnsysStep: (path, scale = 1) => set((s) => ({
+    structures: withAnsys(s, { stepPath: path, stepScale: scale }),
+    projectDirty: true,
+  })),
 
   femFigure: { ...DEFAULT_FEM_FIGURE },
-  setFemFigure: (patch) => set((s) => ({ femFigure: { ...s.femFigure, ...patch } })),
+  setFemFigure: (patch) => set((s) => {
+    const femFigure = { ...s.femFigure, ...patch };
+    return { femFigure, structures: withAnsys(s, { figure: femFigure }), projectDirty: true };
+  }),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),

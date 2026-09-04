@@ -1,16 +1,17 @@
-// The CAD body the Results tab has loaded, made reachable to the figure code —
-// and back to the Results tab itself after it has been unmounted.
+// The CAD bodies the Results tab has loaded, reachable to the figure code and
+// back to the Results tab after it has been unmounted.
 //
 // A module-level holder rather than store state: the payload is a few hundred
 // thousand floats, and the store is serialised into the project file. Same
 // pattern as `sceneRef`.
 //
-// It carries the import report and the file path as well as the mesh, because
-// the Inspector unmounts a tab the moment you leave it. Keeping only the mesh
-// meant the figure code could still draw the CAD while the Results panel, on
-// the walk back, had forgotten there was one: the body silently reverted to the
-// mask shell and the button offered to load a file that was already loaded.
-// Whatever is needed to put the panel back the way the user left it lives here.
+// Keyed by field, and holding **several** of them, because a project has
+// several structures and each has its own export and its own CAD. Keeping only
+// the last one meant switching to another model dropped its body on the floor
+// and silently fell back to the mask shell; switching back had to re-read a
+// STEP that can take a minute. The file path, the import report and the scale
+// live here too, so a remounted panel can put itself back exactly as it was
+// without touching the disk.
 
 import type { BodyMesh } from "./femBody";
 import type { AlignmentReport } from "./ansysGrid";
@@ -28,29 +29,65 @@ export interface LoadedBody {
   scale: number;
 }
 
-let _body: BodyMesh | null = null;
-let _loaded: LoadedBody | null = null;
-let _forField: number | null = null;
+/** How many bodies to keep. Each is a few hundred thousand floats — a handful
+ *  is tens of megabytes, which is worth it to make switching models instant;
+ *  an unbounded map is not, because nothing here is ever explicitly freed. */
+const KEEP = 4;
+
+const _bodies = new Map<number, LoadedBody>();
+
+function trim(): void {
+  while (_bodies.size > KEEP) {
+    const oldest = _bodies.keys().next().value;
+    if (oldest === undefined) break;
+    _bodies.delete(oldest);
+  }
+}
 
 export const ansysBodyRef = {
   /** Remember the imported CAD for a field, or clear it. */
   set(fieldId: number | null, body: BodyMesh | null): void {
-    _body = body;
-    _forField = body ? fieldId : null;
-    if (!body) _loaded = null;
+    if (fieldId == null) return;
+    if (!body) {
+      _bodies.delete(fieldId);
+      return;
+    }
+    const prev = _bodies.get(fieldId);
+    _bodies.set(fieldId, {
+      mesh: body,
+      positions: body.positions,
+      normals: body.normals ?? new Float32Array(0),
+      indices: body.indices,
+      report: prev?.report as AlignmentReport,
+      path: prev?.path ?? "",
+      scale: prev?.scale ?? 1,
+    });
+    trim();
   },
   /** The body belonging to this field, if one was imported. */
   get(fieldId: number | null): BodyMesh | null {
-    return _body && _forField === fieldId ? _body : null;
+    if (fieldId == null) return null;
+    return _bodies.get(fieldId)?.mesh ?? null;
   },
   /** Remember the whole import, mesh and provenance together. */
   setLoaded(fieldId: number | null, loaded: LoadedBody | null): void {
-    _loaded = loaded;
-    _body = loaded ? loaded.mesh : null;
-    _forField = loaded ? fieldId : null;
+    if (fieldId == null) return;
+    if (!loaded) {
+      _bodies.delete(fieldId);
+      return;
+    }
+    // Re-inserting moves it to the end, so the most recently used survives.
+    _bodies.delete(fieldId);
+    _bodies.set(fieldId, loaded);
+    trim();
   },
   /** The full import for this field — what a remounted panel restores from. */
   getLoaded(fieldId: number | null): LoadedBody | null {
-    return _loaded && _forField === fieldId ? _loaded : null;
+    if (fieldId == null) return null;
+    return _bodies.get(fieldId) ?? null;
+  },
+  /** Forget everything. Used when the whole ANSYS session is reset. */
+  clear(): void {
+    _bodies.clear();
   },
 };

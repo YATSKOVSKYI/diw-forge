@@ -449,7 +449,7 @@ export function FiguresTab() {
 
   const femClearStep = () => {
     const id = ansysGrid.activeId;
-    ansysBodyRef.setLoaded(null, null);
+    ansysBodyRef.setLoaded(id, null);
     // The Rust side keeps its own copy for sectioning; clearing one and not the
     // other would leave the figure drawing an outline from a body the panel no
     // longer shows.
@@ -1326,14 +1326,34 @@ export function FiguresTab() {
           // Squaring it up instead — which is what this did — spent four
           // fifths of the pixels on empty margin and then handed the remainder
           // to the magnifier.
-          const aspect = extU / extV;
+          // A window, when one is asked for: a square crop of the cut, the way
+          // a solver figure of a lattice always is. Across the whole 15 mm cut
+          // an arrow is under a hundredth of the panel and reads as dust.
+          const span = femSettings.sectionSpanMm;
+          const windowed = span > 0;
+          const aspect = windowed ? 1 : extU / extV;
           const wPx = Math.round(aspect >= 1 ? px : px * aspect);
           const hPx = Math.round(aspect >= 1 ? px / aspect : px);
           const centre: [number, number, number] = [0, 0, 0];
           centre[axis] = row.world;
-          centre[a1] = (bodyBox[0][a1] + bodyBox[1][a1]) / 2;
-          centre[a2] = (bodyBox[0][a2] + bodyBox[1][a2]) / 2;
-          const halfH = (extV / 2) * 1.02;
+          if (windowed) {
+            // Kept inside the model, so dragging the window to an edge shows
+            // the edge rather than empty space beside it.
+            const hu = Math.min(span / 2, extU / 2);
+            const hv = Math.min(span / 2, extV / 2);
+            centre[a1] = Math.min(
+              Math.max(bodyBox[0][a1] + extU * row.section.windowU, bodyBox[0][a1] + hu),
+              bodyBox[1][a1] - hu,
+            );
+            centre[a2] = Math.min(
+              Math.max(bodyBox[0][a2] + extV * row.section.windowV, bodyBox[0][a2] + hv),
+              bodyBox[1][a2] - hv,
+            );
+          } else {
+            centre[a1] = (bodyBox[0][a1] + bodyBox[1][a1]) / 2;
+            centre[a2] = (bodyBox[0][a2] + bodyBox[1][a2]) / 2;
+          }
+          const halfH = windowed ? span / 2 : (extV / 2) * 1.02;
           // A slab, not a half-space: the section has to be the plane, not
           // everything behind it. `slabMm` is the half-thickness the arrows
           // were sampled over, so the render keeps exactly what the sampling
@@ -1357,8 +1377,12 @@ export function FiguresTab() {
             const z = Math.max(1.2, femSettings.detailZoom);
             const dc: [number, number, number] = [0, 0, 0];
             dc[axis] = row.world;
-            dc[a1] = bodyBox[0][a1] + extU * row.section.detailU;
-            dc[a2] = bodyBox[0][a2] + extV * row.section.detailV;
+            // Detail fractions are of the panel, and the panel is the window
+            // when there is one — otherwise the circle would point outside it.
+            const spanU = windowed ? span : extU;
+            const spanV = windowed ? span : extV;
+            dc[a1] = centre[a1] + (row.section.detailU - 0.5) * spanU;
+            dc[a2] = centre[a2] + (row.section.detailV - 0.5) * spanV;
             const side = Math.round(px);
             const dv = scene.buildFigureView(VIEW_FOR_AXIS[axis], side, side, {
               cutPlane,
@@ -1544,6 +1568,20 @@ export function FiguresTab() {
           )}
           {femBusy && (
             <p className="px-3 pb-2 text-[11px] text-muted-foreground">{t("femfig.sampling_busy")}</p>
+          )}
+          {/* How many arrows the plane actually got.
+              An empty section has exactly one cause worth naming: the view is
+              placing its arrows through the volume, so a slab a few tenths of a
+              millimetre thick catches a handful of them. Nothing else about the
+              figure can fix that, and until this said so the only symptom was a
+              blank panel. */}
+          {femRows?.[0] && femRows[0].data.arrows.length < 200 && (
+            <div className="mx-3 mb-2 flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2">
+              <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <p className="text-[10px] text-amber-300/90 leading-normal">
+                {t("femfig.section_empty", { n: femRows[0].data.arrows.length })}
+              </p>
+            </div>
           )}
           {/* Where the outline came from. The imported CAD is exact; the mask
               surface is limited by the export grid and smoothed, so it is worth
