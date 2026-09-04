@@ -3,6 +3,7 @@
 
 import type { DimVarId } from "@/lib/dimensionVars";
 import { DIM_DEFAULT_ITEMS } from "@/lib/dimensions3d";
+import type { FemFigureSettings } from "@/lib/femFigureBuild";
 
 export type SectionType =
   | "perimeter" | "inner_perimeter" | "infill" | "solid_infill"
@@ -642,6 +643,33 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   currentRefine: 3,
 };
 
+/**
+ * Everything the Results tab and the section figure need to come back to one
+ * structure, so two models in a project do not share a colour window, a cut
+ * plane or a CAD body.
+ *
+ * What is here and what is not follows one rule: **paths persist, handles do
+ * not**. A field is registered in the Rust process and referred to by a number
+ * that means nothing after a restart; the file it came from means the same
+ * thing forever. So the file names are saved and the ids are re-matched against
+ * whatever is loaded, which also makes switching structures within a session
+ * instant — the field is already in the registry — while a reopened project
+ * asks for one click rather than silently pointing at the wrong export.
+ */
+export interface StructureAnsys {
+  /** The Results view for this structure. */
+  grid: AnsysGridState;
+  /** The section figure for this structure. */
+  figure: FemFigureSettings;
+  /** Field exports that were open, by path. */
+  fieldPaths: string[];
+  /** Which of them was showing. */
+  activePath: string | null;
+  /** CAD body loaded against that field. */
+  stepPath: string | null;
+  stepScale: number;
+}
+
 export interface Structure {
   id:           string;
   name:         string;
@@ -660,6 +688,10 @@ export interface Structure {
   createdAt:    number;
   /** Cached FEM simulation for this structure (optional). */
   femCache?:    FemPersisted | null;
+  /** ANSYS results and figure state belonging to this structure.
+   *  Absent on projects written before this existed — the store falls back to
+   *  the defaults, which is the same thing those projects had. */
+  ansys?:       StructureAnsys | null;
 }
 
 /** A structure as written to a `.scaffoldproj` file, including warm caches. */

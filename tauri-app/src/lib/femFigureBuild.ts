@@ -54,6 +54,10 @@ export interface FemSection {
   detailV: number;
   /** Radius of the detail circle as a fraction of the section's short side. */
   detailR: number;
+  /** Centre of the section window, in fractions of the model's extent on the
+   *  plane. Only used when `sectionSpanMm` crops the panel. */
+  windowU: number;
+  windowV: number;
 }
 
 export interface FemFigureSettings {
@@ -78,6 +82,19 @@ export interface FemFigureSettings {
 
   /** Pixels across a view-sourced section panel. */
   sectionPixels: number;
+
+  /**
+   * Width of the section panel in millimetres of model. 0 shows the whole cut.
+   *
+   * The single reason a section of this scaffold comes out looking like dust.
+   * Measured off the published AEDT panels this figure is compared against:
+   * their scale bars say each one spans 1.5-2 mm, and an arrow in them is 3-4 %
+   * of the panel's width. Drawn across the whole 15 mm cut the same arrow is
+   * 0.9 % — a third of the size, at a tenth of the area per arrow — and no
+   * amount of density or colour work makes that legible. A solver figure of a
+   * lattice is always a crop of a few cells; this is that crop.
+   */
+  sectionSpanMm: number;
 
   /**
    * Keep the figure equal to the Results view, continuously.
@@ -217,11 +234,12 @@ export interface FemFigureSettings {
 
 export const DEFAULT_FEM_FIGURE: FemFigureSettings = {
   sections: [
-    { id: "a", axis: 2, posFrac: 0.5, caption: "", detailU: 0.5, detailV: 0.5, detailR: 0.12 },
+    { id: "a", axis: 2, posFrac: 0.5, caption: "", detailU: 0.5, detailV: 0.5, detailR: 0.12, windowU: 0.5, windowV: 0.5 },
   ],
   followView: true,
   sectionSource: "view",
   sectionPixels: 3000,
+  sectionSpanMm: 2.0,
   showBody: true,
   showPlane: true,
   showSection: true,
@@ -332,7 +350,7 @@ export function matchFemFigureToView(
     ? current.sections.map((sec, i) =>
         i === 0 ? { ...sec, axis: view.sliceAxis, posFrac: view.slicePos } : sec,
       )
-    : [{ id: "a", axis: view.sliceAxis, posFrac: view.slicePos, caption: "", detailU: 0.5, detailV: 0.5, detailR: 0.12 }];
+    : [{ id: "a", axis: view.sliceAxis, posFrac: view.slicePos, caption: "", detailU: 0.5, detailV: 0.5, detailR: 0.12, windowU: 0.5, windowV: 0.5 }];
 
   const budget = Math.min(Math.round(view.glyphBudget), ARROW_SVG_CEILING);
   if (budget < Math.round(view.glyphBudget)) {
@@ -619,7 +637,12 @@ export function buildFemFigureSvg(o: {
   };
 
   // Row height follows the tallest thing in it: the section's own aspect.
-  const aspect = o.rows.map((r) => (r.data.nv - 1) / Math.max(1, r.data.nu - 1));
+  // A windowed panel is square by construction; the grid's own aspect describes
+  // the whole cut and would set the row height for a panel that is not shown.
+  const windowed = s.sectionSource === "view" && s.sectionSpanMm > 0;
+  const aspect = o.rows.map((r) =>
+    windowed ? 1 : (r.data.nv - 1) / Math.max(1, r.data.nu - 1),
+  );
   const rowH = o.rows.map((_, i) => {
     const secW = col.section || col.detail || col.body;
     return Math.min(Math.max(secW * (aspect[i] || 1), W * 0.16), W * 0.42);

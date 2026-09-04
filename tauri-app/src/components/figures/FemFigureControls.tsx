@@ -81,7 +81,11 @@ export function FemFigureControls({
     onChange({
       sections: [
         ...s.sections,
-        { id, axis: 2, posFrac: 0.5, caption: "", detailU: 0.5, detailV: 0.5, detailR: 0.12 },
+        {
+          id, axis: 2, posFrac: 0.5, caption: "",
+          detailU: 0.5, detailV: 0.5, detailR: 0.12,
+          windowU: 0.5, windowV: 0.5,
+        },
       ],
     });
   };
@@ -140,6 +144,45 @@ export function FemFigureControls({
             <p className="text-[9px] text-muted-foreground leading-normal">
               {t("femfig.prepare_view_hint")}
             </p>
+            <Slider
+              label={t("femfig.section_span")}
+              unit={t("common.mm")}
+              value={s.sectionSpanMm}
+              min={0}
+              max={16}
+              step={0.25}
+              digits={2}
+              onChange={(v) => onChange({ sectionSpanMm: v })}
+            />
+            <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+              {s.sectionSpanMm > 0
+                ? t("femfig.section_span_hint", { span: s.sectionSpanMm.toFixed(2) })
+                : t("femfig.section_span_whole")}
+            </p>
+            {s.sectionSpanMm > 0 && s.sections[0] && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <Slider
+                  label="u"
+                  unit=""
+                  value={s.sections[0].windowU}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  digits={2}
+                  onChange={(v) => patchSection(s.sections[0].id, { windowU: v })}
+                />
+                <Slider
+                  label="v"
+                  unit=""
+                  value={s.sections[0].windowV}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  digits={2}
+                  onChange={(v) => patchSection(s.sections[0].id, { windowV: v })}
+                />
+              </div>
+            )}
             <Slider
               label={t("femfig.section_pixels")}
               unit="px"

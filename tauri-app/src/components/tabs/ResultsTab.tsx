@@ -320,6 +320,7 @@ export function ResultsTab() {
   const removeField = useApp((s) => s.removeAnsysField);
   const resetGrid = useApp((s) => s.resetAnsysGrid);
   const setGlyphScale = useApp((s) => s.setAnsysGlyphScale);
+  const setStepRecord = useApp((s) => s.setAnsysStep);
 
   const [scan, setScan] = useState<ag.ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -521,6 +522,7 @@ export function ResultsTab() {
         // real geometry beats one contoured out of the export's own sampling of
         // it, and only the Results tab knows the file was loaded.
         const usable = body.report.accepted && body.indices.length > 0;
+        setStepRecord(usable ? path : null, scale);
         ansysBodyRef.setLoaded(
           active?.id ?? null,
           usable
@@ -544,12 +546,13 @@ export function ResultsTab() {
       } catch (e) {
         setError(String(e));
         setStepBody(null);
-        ansysBodyRef.setLoaded(null, null);
+        setStepRecord(null);
+        ansysBodyRef.setLoaded(active?.id ?? null, null);
       } finally {
         setStepBusy(false);
       }
     },
-    [active, stepPath, t, g.stepChordTol],
+    [active, stepPath, t, g.stepChordTol, setStepRecord],
   );
 
   const importSingleFile = useCallback(async () => {
@@ -631,7 +634,19 @@ export function ResultsTab() {
   // restoring the panel's knowledge of it, not re-reading the file.
   useEffect(() => {
     const keep = ansysBodyRef.getLoaded(active?.id ?? null);
-    if (!keep) return;
+    if (!keep) {
+      // Nothing cached, but the structure may remember which file it was.
+      // Offering "reload" beats offering "load" and making the user find a
+      // path they already chose — and it is all a reopened project can honestly
+      // do, since the mesh itself was never in the file.
+      const remembered = useApp.getState().structures
+        .find((st) => st.id === useApp.getState().activeId)?.ansys ?? null;
+      if (remembered?.stepPath) {
+        setStepPath(remembered.stepPath);
+        setStepScale(remembered.stepScale || 1);
+      }
+      return;
+    }
     setStepBody({
       report: keep.report,
       positions: keep.positions,
@@ -1530,9 +1545,10 @@ export function ResultsTab() {
                         onClick={() => {
                           setStepBody(null);
                           setStepPath(null);
+                          setStepRecord(null);
                           // Clear the shared copy too, or the next remount
                           // brings the body straight back.
-                          ansysBodyRef.setLoaded(null, null);
+                          ansysBodyRef.setLoaded(active.id, null);
                         }}
                       >
                         {t("resg.step_clear")}
