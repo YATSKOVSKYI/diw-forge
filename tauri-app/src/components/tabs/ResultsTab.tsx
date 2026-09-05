@@ -321,6 +321,8 @@ export function ResultsTab() {
   const resetGrid = useApp((s) => s.resetAnsysGrid);
   const setGlyphScale = useApp((s) => s.setAnsysGlyphScale);
   const setStepRecord = useApp((s) => s.setAnsysStep);
+  // The generated scaffold's own extent, for the offset check below.
+  const parsed = useApp((s) => s.parsed);
 
   const [scan, setScan] = useState<ag.ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -1396,6 +1398,36 @@ export function ResultsTab() {
           {/* ── Geometry ─────────────────────────────────────────────────── */}
           <Section title={t("resg.geometry")}>
             <Switch label={t("resg.show_model")} checked={g.showGeometry} onChange={(v) => setG({ showGeometry: v })} />
+            <p className="text-[9px] text-muted-foreground leading-normal">
+              {t("resg.show_model_hint")}
+            </p>
+            {/* How far apart the two bodies are. The generated scaffold is
+                placed by the structure's own transform and the field sits where
+                AEDT exported it; nothing has ever made those agree, so the
+                honest thing is to measure the gap rather than let the viewport
+                imply there is none. */}
+            {g.showGeometry && parsed && (() => {
+              const fc = [0, 1, 2].map((i) => (active.boundsMin[i] + active.boundsMax[i]) / 2);
+              const mc = [0, 1, 2].map(
+                (i) => (parsed.bounds_min[i] + parsed.bounds_max[i]) / 2,
+              );
+              const d = Math.hypot(fc[0] - mc[0], fc[1] - mc[1], fc[2] - mc[2]);
+              const cell = Math.max(...active.step);
+              if (d <= cell) return null;
+              return (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <p className="text-[9px] text-amber-300/90 leading-normal">
+                    {t("resg.model_offset", {
+                      d: d.toFixed(2),
+                      dx: (mc[0] - fc[0]).toFixed(2),
+                      dy: (mc[1] - fc[1]).toFixed(2),
+                      dz: (mc[2] - fc[2]).toFixed(2),
+                    })}
+                  </p>
+                </div>
+              );
+            })()}
             {g.showGeometry && (
               <>
                 <Slider

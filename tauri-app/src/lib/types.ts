@@ -459,6 +459,16 @@ export interface AnsysGridState {
   showLegend: boolean;
 
   // Geometry
+  /** Draw the *generated* scaffold alongside the field.
+   *
+   *  Off by default, and that is not a taste. The scaffold is built from the
+   *  structure's parameters and placed by its own transform; the field sits at
+   *  the coordinates AEDT exported it at, and the export already carries its own
+   *  body — the mask shell, or the CAD when one is loaded. Two bodies from two
+   *  sources in two frames do not coincide, they interpenetrate, and the result
+   *  reads as a broken model rather than as two things being compared. Turn it
+   *  on deliberately when comparing them is the point; the panel then says how
+   *  far apart they actually are. */
   showGeometry: boolean;
   geometryOpacity: number;
   geometryWireframe: boolean;
@@ -574,7 +584,7 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   autoRangeHi: 99,
   showLegend: true,
 
-  showGeometry: true,
+  showGeometry: false,
   geometryOpacity: 0.25,
   geometryWireframe: false,
 
