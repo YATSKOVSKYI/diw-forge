@@ -1045,6 +1045,10 @@ export const useApp = create<AppState>((set, get) => ({
       // robust percentile window once stats come back.
       clampMin: f.scalarMin,
       clampMax: f.scalarMax,
+      // The export carries its own body. Leaving the generated scaffold drawn
+      // as well puts two solids from two frames in one scene, and they
+      // interpenetrate — see `showGeometry`.
+      showGeometry: false,
     };
     return {
       ansysFields,
