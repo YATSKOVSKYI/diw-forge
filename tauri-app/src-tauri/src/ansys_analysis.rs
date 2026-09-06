@@ -700,8 +700,36 @@ pub fn glyphs(field_id: u64, f: &GridField, o: &GlyphOptions) -> (GlyphMeta, Vec
 
             let (nx, ny, nz) = (f.dims[0], f.dims[1], f.dims[2]);
             let total = (nx * ny * nz) as u64;
+
+            // How many candidate points to offer per cell.
+            //
+            // The loop below walks the lattice and offers **one** jittered point
+            // per cell, so the densest picture it could ever draw was one arrow
+            // per export cell. That is a hard ceiling nothing in the interface
+            // could get past, and it bites exactly where it matters: a solver's
+            // own section figure of this scaffold wants arrows about 0.06 mm
+            // apart, and the export is 0.05 mm, so the wanted spacing is barely
+            // over one cell. Asking for it produced a sparse, visibly gridded
+            // field — one candidate per cell, most of them rejected by their
+            // neighbours, the survivors sitting a lattice step apart.
+            //
+            // The field is trilinearly interpolable everywhere, so there is no
+            // reason a glyph has to belong to a cell at all. Offering several
+            // independently jittered candidates per cell lifts the ceiling; blue
+            // noise still decides which survive, so the minimum-distance
+            // property — the whole point of it — is untouched. Capped, because
+            // this multiplies the walk.
+            let cell = f.mean_step().max(1e-6);
+            let passes = if r_base >= cell {
+                1usize
+            } else {
+                ((cell / r_base).powi(3).ceil() as usize).clamp(1, 64)
+            };
+
             let mut k: u64 = 0;
-            while k < total && bn.pts.len() < budget {
+            let sweep = total * passes as u64;
+            while k < sweep && bn.pts.len() < budget {
+                let pass = (k / total) as u32;
                 let li = ((k.wrapping_mul(SCATTER_PRIME)) % total) as usize;
                 k += 1;
 
@@ -724,7 +752,11 @@ pub fn glyphs(field_id: u64, f: &GridField, o: &GlyphOptions) -> (GlyphMeta, Vec
                 // sampling trilinearly puts the glyph at a genuinely continuous
                 // position, using the same interpolant the streamline
                 // integrator and the slice already use.
-                let h = ((li as u64).wrapping_mul(SCATTER_PRIME)) ^ 0x9E37_79B9_7F4A_7C15;
+                // Seeded by the pass as well, so a cell visited twice offers
+                // two different points rather than the same one twice.
+                let h = ((li as u64).wrapping_mul(SCATTER_PRIME))
+                    ^ 0x9E37_79B9_7F4A_7C15
+                    ^ ((pass as u64).wrapping_mul(0xD1B5_4A32_D192_ED03));
                 let jit = |shift: u32| -> f32 {
                     (((h >> shift) & 0xFFFF) as f32 / 65535.0) - 0.5
                 };
