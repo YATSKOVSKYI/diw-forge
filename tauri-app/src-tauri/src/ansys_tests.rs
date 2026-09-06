@@ -1026,6 +1026,62 @@ fn a_named_glyph_spacing_is_honoured_exactly() {
     let _ = std::fs::remove_file(&p);
 }
 
+/// A spacing finer than the export cell must still be honoured.
+///
+/// The sampler used to offer one candidate point per lattice cell, which put a
+/// hard ceiling of one arrow per cell on every picture it could draw. That is
+/// exactly where a solver's own section figure lives: it wants arrows about a
+/// cell apart, and asking for that produced a sparse, visibly gridded field
+/// instead — the survivors of one-per-cell sitting a lattice step from each
+/// other. The field is interpolable everywhere, so the ceiling was an artefact
+/// of the loop, not of the data.
+#[test]
+fn spacing_finer_than_a_cell_is_still_honoured() {
+    let p = tmp("subcell");
+    // 0.05 mm cells, matching the exports this is used on.
+    write_cylinder(&p, 2.0, 1.0e4);
+    let g = load_grid(p.to_str().unwrap(), |_| {}).unwrap();
+    let cell = g.field.mean_step();
+
+    let opts = |spacing: f32| an::GlyphOptions {
+        budget: 2_000_000,
+        stride: None,
+        spacing_mm: Some(spacing),
+        placement: an::Placement::Poisson,
+        color_by: Derived::Magnitude,
+        weight_by: Derived::Curvature,
+        axis: 0,
+        min_magnitude_frac: 0.0,
+        min_color_percentile: 0.0,
+        clip_axis: None,
+        clip_pos: None,
+        clip_thickness: None,
+    };
+
+    let (coarse, _) = an::glyphs(9101, &g.field, &opts(cell * 3.0));
+    let (fine, _) = an::glyphs(9102, &g.field, &opts(cell * 1.2));
+
+    // Density goes as 1/r^3, so cutting the spacing by 2.5 should multiply the
+    // count by roughly fifteen. Anything near 1 means the per-cell ceiling is
+    // still in force.
+    let ratio = fine.count as f64 / coarse.count.max(1) as f64;
+    assert!(
+        ratio > 6.0,
+        "sub-cell spacing gained almost nothing: {} -> {} glyphs (x{ratio:.1})",
+        coarse.count,
+        fine.count
+    );
+    // And it is still a real minimum distance, not just more points.
+    assert!(
+        (fine.sample_spacing - cell * 1.2).abs() < 1e-6,
+        "reported {} for a requested {}",
+        fine.sample_spacing,
+        cell * 1.2
+    );
+
+    let _ = std::fs::remove_file(&p);
+}
+
 /// Blue-noise glyphs must sit at continuous positions, not on export nodes.
 ///
 /// Decorrelating *which* cells are picked is not enough: if every arrow still
