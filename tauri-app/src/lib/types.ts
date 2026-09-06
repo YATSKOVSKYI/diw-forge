@@ -547,7 +547,17 @@ export interface AnsysGridState {
   streamAnimate: boolean;
 
   // Slice
+  /** A cut plane exists: it clips the model, and the arrows are re-sampled onto
+   *  a slab around it when `glyphsFollowSlice` is on. */
   showSlice: boolean;
+  /** Paint the field on that plane as an image.
+   *
+   *  Separate from `showSlice` because the two are wanted independently and
+   *  used to be one switch: turning the plane on to get the arrows placed on it
+   *  also laid a coloured texture over them, which is the picture the arrows
+   *  were meant to be. A solver's section figure is one or the other, rarely
+   *  both. */
+  sliceAsImage: boolean;
   sliceAxis: 0 | 1 | 2;
   /** 0..1 along the axis. */
   slicePos: number;
@@ -640,6 +650,7 @@ export const DEFAULT_ANSYS_GRID: AnsysGridState = {
   streamAnimate: false,
 
   showSlice: false,
+  sliceAsImage: true,
   sliceAxis: 1,
   slicePos: 0.5,
   sliceRefine: 2,

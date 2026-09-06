@@ -130,6 +130,8 @@ const AEDT_PRESET: Partial<AnsysGridState> = {
   // the same thing it means in AEDT.
   showSlice: true,
   glyphsFollowSlice: true,
+  // The plane is there to place the arrows, not to be painted over them.
+  sliceAsImage: false,
   colormap: "rainbow",
   colormapReverse: false,
   logScale: true,
@@ -323,6 +325,8 @@ export function ResultsTab() {
   const setStepRecord = useApp((s) => s.setAnsysStep);
   // The generated scaffold's own extent, for the offset check below.
   const parsed = useApp((s) => s.parsed);
+  // Switching structures must re-run the restore for the new one.
+  const activeStructureId = useApp((s) => s.activeId);
 
   const [scan, setScan] = useState<ag.ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -470,6 +474,87 @@ export function ResultsTab() {
     if (g.folder) void doScan(g.folder, g.scanRecursive);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [g.folder, g.scanRecursive]);
+
+  /**
+   * Reopen what this structure had: the field export, and the CAD body on it.
+   *
+   * The project file remembers both by path, and saving them was never the
+   * problem — reading them back was. A reopened project restored the settings
+   * and then sat there with nothing loaded, so every session began by finding
+   * the same two files by hand.
+   *
+   * Done here rather than on project load, and once per path: a field export is
+   * a gigabyte, and opening a project to change a filament diameter must not
+   * spend a minute reading one. Coming to this tab is the moment the field is
+   * actually wanted.
+   *
+   * The saved colour window is re-applied *after* the load, because registering
+   * a field resets the window to the data's full range — correct for a file
+   * being opened for the first time, wrong for one being restored.
+   */
+  const restoredRef = useRef<string | null>(null);
+  useEffect(() => {
+    const st = useApp.getState();
+    const a = st.structures.find((x) => x.id === st.activeId)?.ansys;
+    const path = a?.activePath;
+    if (!path || restoredRef.current === path) return;
+    if (fields.some((f) => f.path === path)) return;
+    restoredRef.current = path;
+    const savedGrid = a.grid;
+    const savedStep = a.stepPath;
+    const savedScale = a.stepScale || 1;
+
+    void (async () => {
+      setBusy("restore");
+      setError(null);
+      try {
+        const summary = await ag.loadGrid(path);
+        addField(summary);
+        setG({ ...savedGrid, activeId: summary.id });
+        if (savedStep) {
+          setStepBusy(true);
+          try {
+            const body = await ag.loadStep(summary.id, savedStep, {
+              scale: savedScale,
+              offset: [0, 0, 0],
+              force: false,
+              chordTol: savedGrid.stepChordTol > 0 ? savedGrid.stepChordTol : null,
+            });
+            setStepBody(body);
+            setStepPath(savedStep);
+            setStepScale(savedScale);
+            if (body.report.accepted && body.indices.length > 0) {
+              ansysBodyRef.setLoaded(summary.id, {
+                mesh: {
+                  positions: body.positions,
+                  indices: body.indices,
+                  normals: body.normals,
+                  source: "step",
+                  tolerance: body.report.chordTolMm || 0.01,
+                },
+                positions: body.positions,
+                normals: body.normals,
+                indices: body.indices,
+                report: body.report,
+                path: savedStep,
+                scale: savedScale,
+              });
+            }
+          } catch (e) {
+            // A missing CAD must not cost the field that did load.
+            setError(String(e));
+          } finally {
+            setStepBusy(false);
+          }
+        }
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setBusy(null);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fields, activeStructureId]);
 
   /** Load a path, replacing any field already loaded from the same file.
    *  A reload after an AEDT re-solve gets a fresh id, so the previous one has
@@ -871,7 +956,9 @@ export function ResultsTab() {
         });
 
         await layer("slice", async () => {
-        if (g.showSlice) {
+        // The plane can be in use for clipping and for arrow placement without
+        // being painted; see `sliceAsImage`.
+        if (g.showSlice && g.sliceAsImage) {
           const data = await cached(
             `slice|${active.id}|${g.sliceAxis}|${sliceWorld}|${g.sliceRefine}`,
             () => ag.slice(active.id, g.sliceAxis, sliceWorld, g.sliceRefine),
@@ -944,7 +1031,7 @@ export function ResultsTab() {
     g.flatTailFade, g.flatAnchor,
     g.showStreamlines, g.seedMode, g.seedCount, g.maxLengthMm, g.stepFrac, g.bidirectional,
     g.streamMinMagnitudePct, g.streamRadiusScale, g.streamColorMode, g.streamColor, g.streamAnimate,
-    g.showSlice, g.sliceAxis, g.slicePos, g.sliceRefine, g.sliceClipsModel,
+    g.showSlice, g.sliceAsImage, g.sliceAxis, g.slicePos, g.sliceRefine, g.sliceClipsModel,
     g.showHotspots, g.hotspotPercentile, g.hotspotMinVolumeMm3, g.hotspotLimit,
   ]);
 
@@ -2306,6 +2393,12 @@ export function ResultsTab() {
             />
             {g.showSlice && (
               <>
+                <Switch
+                  label={t("resg.slice_as_image")}
+                  hint={t("resg.slice_as_image_hint")}
+                  checked={g.sliceAsImage}
+                  onChange={(v) => setG({ sliceAsImage: v })}
+                />
                 <Pills
                   label={t("resg.slice_axis")}
                   items={AXES.map((a, i) => ({ key: i as 0 | 1 | 2, label: a }))}
