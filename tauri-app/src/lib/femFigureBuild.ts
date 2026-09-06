@@ -929,7 +929,19 @@ export function buildFemFigureSvg(o: {
       // a section figure is judged on.
       if (s.outlineWidth > 0 && row.outline) {
         const os = styleForView(secView, viewRect);
-        if (os) bodySvg += outlineSvg(row.data, os, row.outline);
+        if (os) {
+          // Clipped to the panel. The outline is the cut of the **whole** body,
+          // in grid coordinates that span the whole cut; a windowed panel shows
+          // a couple of millimetres of it, so unclipped the rest of the model's
+          // section is drawn straight across the page as loose arcs.
+          const cid = `femsec-${i}`;
+          bodySvg +=
+            `<clipPath id="${cid}"><rect x="${f(viewRect.x)}" y="${f(viewRect.y)}" ` +
+            `width="${f(viewRect.w)}" height="${f(viewRect.h)}"/></clipPath>` +
+            `<g clip-path="url(#${cid})">` +
+            outlineSvg(row.data, os, row.outline) +
+            `</g>`;
+        }
       }
       if (s.showScaleBar) {
         // Measured off the render's own projection rather than assumed: two
@@ -1039,6 +1051,9 @@ export function buildFemFigureSvg(o: {
         inner = imagePanel(det.png, dRect.x, dRect.y, det.width * dsc, det.height * dsc);
         if (s.outlineWidth > 0 && row.outline) {
           const ds = styleForView(det, dRect);
+          // The magnifier already clips to its circle, so the outline needs no
+          // clip of its own here — but it does need the same guard against a
+          // mapping that is not axis-aligned.
           if (ds) inner += outlineSvg(row.data, ds, row.outline);
         }
       } else {
