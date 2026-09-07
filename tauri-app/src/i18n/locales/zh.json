@@ -465,6 +465,7 @@
   "femfig.outline_smooth": "轮廓平滑",
   "femfig.outline_smooth_hint": "切角处理。为零时保留掩膜原始边界；每一次处理最多移动线条四分之一个网格步长。",
   "femfig.outline_width": "轮廓线宽",
+  "femfig.outline_width_hint": "= 页面上 {{mm}} mm。期刊通常以磅值要求线宽；1.0 mm = 2.83 pt。线宽是页面量，因此在放大镜内保持不变，而不随几何放大。",
   "femfig.panel_labels": "(a) (b) (c) 标号",
   "femfig.panels": "面板",
   "femfig.plane_colour": "平面颜色",

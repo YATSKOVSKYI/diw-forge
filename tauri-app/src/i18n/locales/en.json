@@ -465,6 +465,7 @@
   "femfig.outline_smooth": "Outline smoothing",
   "femfig.outline_smooth_hint": "Corner cutting. Off keeps the mask's own boundary; each pass moves the line by at most a quarter of a grid step.",
   "femfig.outline_width": "Outline width",
+  "femfig.outline_width_hint": "= {{mm}} mm on the page. Points are what a journal asks for; 1.0 mm is 2.83 pt. The weight is a page quantity, so it stays the same inside the detail circle rather than being magnified with the geometry.",
   "femfig.panel_labels": "(a) (b) (c) labels",
   "femfig.panels": "Panels",
   "femfig.plane_colour": "Plane colour",
