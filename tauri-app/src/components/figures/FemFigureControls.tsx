@@ -776,11 +776,18 @@ export function FemFigureControls({
           unit="pt"
           value={s.outlineWidth}
           min={0.1}
-          max={3}
+          max={8}
           step={0.05}
           digits={2}
           onChange={(v) => onChange({ outlineWidth: v })}
         />
+        {/* Line weights are quoted in points by every journal, so the slider
+            stays in points — but the number people reach for is millimetres,
+            and one is 2.835 of the other. Printing both saves the conversion
+            and stops a "1 mm line" being set as 1 pt by mistake. */}
+        <p className="text-[9px] text-muted-foreground -mt-1 leading-normal">
+          {t("femfig.outline_width_hint", { mm: (s.outlineWidth / 2.8346).toFixed(2) })}
+        </p>
         {s.showPlane && (
           <>
             <div className="space-y-1">
