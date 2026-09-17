@@ -8,10 +8,12 @@ import { Button }   from "@/components/ui/Button";
 import { Switch }   from "@/components/ui/Toggle";
 import { NumberField, sanitizeNumeric } from "@/components/ui/NumberField";
 import { SciLabel, SYM, SYM_PLAIN } from "@/lib/sci";
+import { ConductionAdvisor } from "@/components/tabs/ConductionAdvisor";
 import {
   fitsFlush, honeycombAmplitude, honeycombInfillLength, honeycombWallAngle, legLayout,
 } from "@/lib/scaffoldMetrics";
 import { useApp }   from "@/store";
+import { rememberGenerated } from "@/lib/generatedParams";
 import {
   type GcodeExportResult, type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
 } from "@/lib/types";
@@ -600,11 +602,28 @@ export function ScaffoldTab() {
     }
     try {
       const result = await invoke<ParseResult>("generate_scaffold", { params });
+      rememberGenerated(result, params);
       const tag = `Scaffold ${params.structure_length}×${params.structure_width} mm`;
       setLoaded(tag, result);
       // Sync the viewport tube diameter to the scaffold's filament diameter so
       // the user doesn't have to manually match it in the Render tab.
       setTube({ diameter: params.filament_diameter });
+      setStatus({ ok: true, msg: `Generated · ${result.segments.length} segments · ${result.layer_count} layers` });
+    } catch (e) {
+      setStatus({ ok: false, msg: String(e) });
+    }
+  }
+
+  /** Regenerate from whatever the store holds now — callers may have just
+   *  committed a patch this render has not seen yet. */
+  async function regenerateLatest() {
+    if (!tauriReady) return;
+    const latest = useApp.getState().scaffold;
+    try {
+      const result = await invoke<ParseResult>("generate_scaffold", { params: latest });
+      rememberGenerated(result, latest);
+      setLoaded(`Scaffold ${latest.structure_length}×${latest.structure_width} mm`, result);
+      setTube({ diameter: latest.filament_diameter });
       setStatus({ ok: true, msg: `Generated · ${result.segments.length} segments · ${result.layer_count} layers` });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
@@ -835,6 +854,12 @@ export function ScaffoldTab() {
           </div>
         )}
       </Section>
+
+      {/* ── Conduction advisor ──────────────────────────────────────────────── */}
+      <ConductionAdvisor
+        onApply={(patch) => commitScaffold(patch)}
+        onRegenerate={regenerateLatest}
+      />
 
       {/* ── Structure ───────────────────────────────────────────────────────── */}
       <Section title={t("scaffold.structure")}>
@@ -1214,11 +1239,12 @@ export function ScaffoldTab() {
                     type="button"
                     onClick={() => setDensityType(type)}
                     className={cn(
-                      "py-1 text-[10px] font-medium rounded-md transition-colors border",
+                      "min-w-0 truncate px-1 py-1 text-[10px] font-medium rounded-md transition-colors border",
                       densityType === type
                         ? "bg-secondary text-secondary-foreground border-border/80"
                         : "bg-transparent border-border/30 text-muted-foreground hover:bg-secondary/40 hover:text-foreground",
                     )}
+                    title={labels[type]}
                   >
                     {labels[type]}
                   </button>

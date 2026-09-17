@@ -6,3 +6,8 @@ edition = "2021"
 [dependencies]
 gcode-parser = { path = "../gcode-parser" }
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# Validation only: the conduction network is checked against the voxel FEM in
+# `examples/conduction_vs_fem.rs`.
+fem-solver = { path = "../fem-solver" }

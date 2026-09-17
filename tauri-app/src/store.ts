@@ -25,6 +25,13 @@ import { applyElectrodeBindings } from "@/lib/electrodes";
 import type { FaceMesh } from "@/lib/fem";
 import type { GridSummary } from "@/lib/ansysGrid";
 import { DEFAULT_FEM_FIGURE, type FemFigureSettings } from "@/lib/femFigureBuild";
+import {
+  DEFAULT_COND_VIZ,
+  mergeCondViz,
+  type AdvisorReport,
+  type ConductionReport,
+  type CondVizState,
+} from "@/lib/conduction";
 
 // ── Structure / project helpers ──────────────────────────────────────────────
 
@@ -302,6 +309,22 @@ interface AppState {
   dim3d: Dim3dState;
   setDim3d: (p: Partial<Dim3dState>) => void;
   toggleDim3dItem: (id: string) => void;
+
+  // Conduction advisor: viewport hint settings (saved with the project) and
+  // the latest results (transient — recomputed from the geometry).
+  condViz: CondVizState;
+  setCondViz: (p: Partial<CondVizState>) => void;
+  /** Solve of the geometry on screen, with the field the overlay draws. */
+  condField: ConductionReport | null;
+  condFieldBusy: boolean;
+  condFieldError: string | null;
+  setCondField: (r: ConductionReport | null, error?: string | null) => void;
+  setCondFieldBusy: (busy: boolean) => void;
+  /** Advisor run for the current parameters. */
+  condAdvice: AdvisorReport | null;
+  condAdviceBusy: boolean;
+  setCondAdvice: (r: AdvisorReport | null) => void;
+  setCondAdviceBusy: (busy: boolean) => void;
 
   // ANSYS FEM results viewer
   ansysResults:        AnsysResultsState;
@@ -886,6 +909,9 @@ export const useApp = create<AppState>((set, get) => ({
             items: { ...DEFAULT_DIM3D.items, ...(settings.dim3d.items ?? {}) },
           }
         : s.dim3d,
+      condViz: settings?.condViz ? mergeCondViz(settings.condViz) : s.condViz,
+      condField: null,
+      condAdvice: null,
       autosaveEnabled: settings?.autosaveEnabled ?? s.autosaveEnabled,
       autosaveMinutes: settings?.autosaveMinutes ?? s.autosaveMinutes,
       femMode: settings?.femMode ?? s.femMode,
@@ -937,6 +963,7 @@ export const useApp = create<AppState>((set, get) => ({
         customDimensions: s.customDimensions,
         selectedDimIds: s.selectedDimIds,
         dim3d: s.dim3d,
+        condViz: s.condViz,
         autosaveEnabled: s.autosaveEnabled,
         autosaveMinutes: s.autosaveMinutes,
         femMode: s.femMode,
@@ -989,6 +1016,18 @@ export const useApp = create<AppState>((set, get) => ({
     }
     return { customDimensions: next, projectDirty: true };
   }),
+
+  condViz: { ...DEFAULT_COND_VIZ },
+  setCondViz: (p) => set((s) => ({ condViz: { ...s.condViz, ...p }, projectDirty: true })),
+  condField: null,
+  condFieldBusy: false,
+  condFieldError: null,
+  setCondField: (condField, error = null) => set({ condField, condFieldError: error }),
+  setCondFieldBusy: (condFieldBusy) => set({ condFieldBusy }),
+  condAdvice: null,
+  condAdviceBusy: false,
+  setCondAdvice: (condAdvice) => set({ condAdvice }),
+  setCondAdviceBusy: (condAdviceBusy) => set({ condAdviceBusy }),
 
   dim3d: { ...DEFAULT_DIM3D, items: { ...DEFAULT_DIM3D.items } },
   setDim3d: (p) => set((s) => ({

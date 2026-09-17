@@ -10,6 +10,7 @@ import { SimBar } from "@/components/SimBar";
 import { ViewCube } from "@/components/ViewCube";
 import { FemLegend } from "@/components/FemLegend";
 import { AnsysLegend } from "@/components/AnsysLegend";
+import { ConductionController, ConductionLegend, ConductionToggle } from "@/components/ConductionHints";
 import { NumberField } from "@/components/ui/NumberField";
 import { useTranslation } from "react-i18next";
 // draggingMaterial is managed by MaterialCard pointer events — no import needed here
@@ -216,6 +217,7 @@ export function Viewport() {
   const axisRefs   = useRef<Array<HTMLElement | null>>(Array(6).fill(null));
   const lineRefs   = useRef<Array<SVGLineElement | null>>(Array(6).fill(null));
   const dimHostRef = useRef<HTMLDivElement | null>(null);
+  const condHostRef = useRef<HTMLDivElement | null>(null);
 
   // ── Local state: mesh build progress (two transitions per build, no RAF cost)
   const [buildMsg, setBuildMsg] = useState<string | null>(null);
@@ -308,6 +310,7 @@ export function Viewport() {
     scene.setCubeAxisEls(axisRefs.current);
     scene.setCubeLineEls(lineRefs.current);
     scene.setDimensionLabelHost(dimHostRef.current);
+    scene.setConductionLabelHost(condHostRef.current);
     localScene.current = scene;
     sceneRef.set(scene);
     return () => {
@@ -949,6 +952,16 @@ export function Viewport() {
         aria-hidden
       />
 
+      {/* ── Conduction hint callouts (same placement rules as the dimensions) ── */}
+      <div
+        ref={condHostRef}
+        className="cond-layer"
+        style={{ clipPath: `inset(0 0 0 ${PANEL_W}px)` }}
+        data-inset-left={PANEL_W}
+        aria-hidden
+      />
+      <ConductionController />
+
       {/* ── CAD ViewCube — camera-locked orientation widget (top-right) ──── */}
       {tab !== "figures" && (
         <ViewCube
@@ -962,6 +975,7 @@ export function Viewport() {
       {/* ── FEM colour-bar legend (right side, FEM tab only) ──────────────── */}
       <FemLegend />
       <AnsysLegend />
+      <ConductionLegend />
 
       {/* ── Simulation playback bar ───────────────────────────────────────── */}
       {tab !== "figures" && (
@@ -1008,6 +1022,11 @@ export function Viewport() {
                 toggleItem={toggleDim}
                 electrodesOn={scaffold.electrodes_enabled}
               />
+
+              <div className="w-[1px] h-5 bg-border/60" />
+
+              {/* Conduction hints — current flow, necks, electrodes */}
+              <ConductionToggle />
 
               <div className="w-[1px] h-5 bg-border/60" />
 

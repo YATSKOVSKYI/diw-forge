@@ -37,6 +37,7 @@ import {
 } from "./types";
 
 import { DimensionLayer } from "./dimensionLayer";
+import type { ConductionOverlay } from "./conductionViz";
 import {
   buildDimensions,
   buildSideMarkers,
@@ -163,6 +164,9 @@ export class ThreeScene {
   private simProgressUniform = { value: 999999.0 };
   private preSimModelMatrix: THREE.Matrix4 | null = null;
   private meshListeners: (() => void)[] = [];
+  // ── Conduction hints (owned by lib/conductionViz.ts) ─────────────────────
+  private condOverlay: ConductionOverlay | null = null;
+  private condLabelHost: HTMLElement | null = null;
 
   addMeshListener(cb: () => void) {
     this.meshListeners.push(cb);
@@ -426,9 +430,16 @@ export class ThreeScene {
       this.advanceSnapAnim();
       this.controls?.update();
       this.updateClipPlanes();
+      if (this.condOverlay) {
+        // Wrapped so the shader's float time never loses precision.
+        this.condOverlay.tick((now * 0.001) % 3600, this.pixelsPerMm());
+      }
       this.renderer.render(this.scene, this.camera);
       if (this.dimLayer.visible && this.canvas) {
         this.dimLayer.project(this.camera, this.canvas.clientWidth, this.canvas.clientHeight);
+      }
+      if (this.condOverlay && this.canvas) {
+        this.condOverlay.project(this.camera, this.canvas.clientWidth, this.canvas.clientHeight);
       }
       this.updateGizmoAxesDom();
       this.updateViewCube();
@@ -618,7 +629,7 @@ export class ThreeScene {
     this.mesh = new THREE.Mesh(geom, this.material);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
-    this.mesh.visible = (this.currentFemMode === 'scaffold');
+    this.mesh.visible = (this.currentFemMode === 'scaffold') && !this.condHidesModel();
 
     // Custom depth & distance materials for shadow reveal
     const customDepthMat = new THREE.MeshDepthMaterial({
@@ -820,6 +831,62 @@ export class ThreeScene {
     this.modelGroup.remove(this.femGroup);
     this.femGroup = null;
     this.femFlow = null;
+  }
+
+  // ── Conduction hints host ──────────────────────────────────────────────────
+  //
+  // The overlay authors everything in the part frame and parents itself to
+  // the model group; the scene only hosts it, animates it and hands it the
+  // label layer.  While its tinted clone stands in for the scaffold the plain
+  // model is hidden so the two do not fight in the depth buffer.
+
+  /** Install (or remove, with `null`) the conduction hint overlay. */
+  setConductionOverlay(overlay: ConductionOverlay | null) {
+    if (this.condOverlay === overlay) {
+      this.syncConductionModel();
+      return;
+    }
+    if (this.condOverlay) {
+      this.modelGroup.remove(this.condOverlay.group);
+      this.condOverlay.dispose();
+    }
+    this.condOverlay = overlay;
+    if (overlay) {
+      this.modelGroup.add(overlay.group);
+      overlay.setLabelHost(this.condLabelHost);
+    }
+    this.syncConductionModel();
+  }
+
+  /** A part-frame point in world coordinates (the model group's placement). */
+  modelToWorld(p: [number, number, number]): [number, number, number] {
+    this.modelGroup.updateMatrixWorld(true);
+    const v = new THREE.Vector3(p[0], p[1], p[2]).applyMatrix4(this.modelGroup.matrixWorld);
+    return [v.x, v.y, v.z];
+  }
+
+  /** DOM element the conduction callouts live in (`null` on unmount). */
+  setConductionLabelHost(el: HTMLElement | null) {
+    this.condLabelHost = el;
+    this.condOverlay?.setLabelHost(el);
+  }
+
+  /** Re-apply the model visibility after the overlay changed what it draws. */
+  syncConductionModel() {
+    if (this.mesh) {
+      this.mesh.visible = this.currentFemMode === "scaffold" && !this.condHidesModel();
+    }
+  }
+
+  private condHidesModel(): boolean {
+    return !!this.condOverlay?.hidesModel;
+  }
+
+  /** Drawing-buffer pixels per model millimetre — the orthographic camera's
+   *  scale times the pixel ratio, which is what `gl_PointSize` is measured in. */
+  private pixelsPerMm(): number {
+    const h = this.canvas?.clientHeight || 1;
+    return (h * this.camera.zoom * this.renderer.getPixelRatio()) / (2 * this.orthoHalfH);
   }
 
   // ── ANSYS imported-field visualization host ─────────────────────────────────
@@ -1985,6 +2052,11 @@ export class ThreeScene {
         /** Half-height of the orthographic frustum, mm. Width follows w/h. */
         halfH?: number;
       };
+      /**
+       * Extra part-frame content to render with the model for this capture only
+       * (the conduction field), and whether it stands in for the model mesh.
+       */
+      overlay?: { object: THREE.Object3D; hideModel: boolean };
     },
   ): {
     png: string;
@@ -2023,6 +2095,13 @@ export class ThreeScene {
     this.tempHatchStripeColor = options?.hatchStripeColor;
     this.tempHatchSpacing = options?.hatchSpacing;
     this.tempHatchThickness = options?.hatchThickness;
+
+    const overlay = options?.overlay;
+    const meshWasVisible = this.mesh ? this.mesh.visible : false;
+    if (overlay) {
+      this.modelGroup.add(overlay.object);
+      if (this.mesh) this.mesh.visible = !overlay.hideModel;
+    }
 
     try {
       if (options?.cutPlane) {
@@ -2446,6 +2525,10 @@ export class ThreeScene {
       this.tempHatchStripeColor = undefined;
       this.tempHatchSpacing = undefined;
       this.tempHatchThickness = undefined;
+      if (overlay) {
+        this.modelGroup.remove(overlay.object);
+        if (this.mesh) this.mesh.visible = meshWasVisible;
+      }
 
       // Clean up temporary exploded border meshes
       for (const obj of tempObjects) {
@@ -2890,7 +2973,7 @@ export class ThreeScene {
   setFemMode(mode: 'scaffold' | 'brep') {
     this.currentFemMode = mode;
     if (this.mesh) {
-      this.mesh.visible = (mode === 'scaffold');
+      this.mesh.visible = (mode === 'scaffold') && !this.condHidesModel();
     }
     if (this.edgeLines) {
       this.edgeLines.visible = (mode === 'scaffold');
@@ -2968,6 +3051,8 @@ export class ThreeScene {
     this.cubeLineEls = [];
     this.clearSim();
     this.dimLayer.dispose();
+    this.setConductionOverlay(null);
+    this.condLabelHost = null;
     this.normalMap?.dispose();
     this.substrateNormalMap?.dispose();
     this.customNormalMap?.dispose();
