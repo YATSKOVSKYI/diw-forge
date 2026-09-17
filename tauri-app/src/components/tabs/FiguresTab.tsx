@@ -1,8 +1,9 @@
 import { useEffect, useState, useRef } from "react";
 import {
   Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
-  Layers, Scissors, Waves, Presentation,
+  Layers, Scissors, Waves, Presentation, Zap,
 } from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Button } from "@/components/ui/Button";
@@ -20,6 +21,19 @@ import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionCon
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import { FemFigureControls } from "@/components/figures/FemFigureControls";
+import { ConductionFigureControls } from "@/components/figures/ConductionFigureControls";
+import {
+  analyzeConductionField,
+  effectiveLevels,
+  fieldScale,
+  fmtSig,
+  idealDensityFactor,
+  markedContacts,
+  type ConductionReport,
+  type CondScale,
+} from "@/lib/conduction";
+import { ConductionOverlay } from "@/lib/conductionViz";
+import { buildConductionFigureSvg, resultLine } from "@/lib/conductionFigure";
 import {
   buildFemFigureSvg, fetchRows, scaleFromRows, matchFemFigureToView, type RowData,
 } from "@/lib/femFigureBuild";
@@ -28,7 +42,7 @@ import { ansysBodyRef } from "@/lib/ansysBodyRef";
 import { surface as fetchSurface, loadStep as loadStepBody, clearBody } from "@/lib/ansysGrid";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
-type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly" | "fem";
+type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly" | "fem" | "conduction";
 
 const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
   { key: "top",            Icon: Grid2x2 },
@@ -38,6 +52,7 @@ const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
   { key: "layer_by_layer", Icon: Layers },
   { key: "assembly",       Icon: Scissors },
   { key: "fem",            Icon: Waves },
+  { key: "conduction",     Icon: Zap },
 ];
 
 /** Raster width of the scene capture behind the scaffold figures.
@@ -460,6 +475,17 @@ export function FiguresTab() {
   const [femBusy, setFemBusy] = useState(false);
   const [femError, setFemError] = useState<string | null>(null);
 
+  // Conduction-field figure: solved here for the geometry on screen — the
+  // viewport does not solve while this tab is open.
+  const condViz = useApp((s) => s.condViz);
+  const tubeDiameter = useApp((s) => s.tube.diameter);
+  const [condFig, setCondFig] = useState<ConductionReport | null>(null);
+  const [condBusy, setCondBusy] = useState(false);
+  const [condError, setCondError] = useState<string | null>(null);
+  const condPngRef = useRef<string | null>(null);
+  /** Width of the model panel in axis-offset units (520 = page height). */
+  const condAxisSpanRef = useRef(720);
+
   const viewCacheRef = useRef<Record<string, any>>({});
   const blobUrlsRef = useRef<string[]>([]);
   const blobToDataUrlMapRef = useRef<Record<string, string>>({});
@@ -515,6 +541,8 @@ export function FiguresTab() {
       ? activeCombinedPanel
       : type === "top" || type === "front" || type === "iso"
       ? type
+      : type === "conduction"
+      ? condViz.figView
       : "iso";
   const currentAxisConfig = axisConfigs[activeViewKey];
 
@@ -531,17 +559,22 @@ export function FiguresTab() {
   const handlePreset = (preset: "BL" | "TL" | "BR" | "TR") => {
     const isMulti3 = type === "layer_by_layer" || type === "assembly";
     const isCombined = type === "combined";
-    const panelW = isMulti3 ? 240 : isCombined ? 360 : 720;
+    // The conduction figure gives the right quarter to its colour bar: the
+    // right-hand presets stay inside the model panel.
+    const panelW = isMulti3 ? 240 : isCombined ? 360 : type === "conduction" ? condAxisSpanRef.current : 720;
+    // A triad reaches about 45 pt right of its origin; beside the colour bar
+    // that needs more room than a page edge does.
+    const rightInset = type === "conduction" ? 75 : 40;
     let x = 40;
     let y = 36;
     if (preset === "TL") {
       x = 40;
       y = 480;
     } else if (preset === "BR") {
-      x = panelW - 40;
+      x = panelW - rightInset;
       y = 36;
     } else if (preset === "TR") {
-      x = panelW - 40;
+      x = panelW - rightInset;
       y = 480;
     }
     updateAxisConfig({ offsetX: x, offsetY: y });
@@ -633,6 +666,30 @@ export function FiguresTab() {
   ]);
 
   useEffect(() => {
+    if (type !== "conduction" || !parsed || !isTauri()) return;
+    let cancelled = false;
+    setCondBusy(true);
+    setCondError(null);
+    analyzeConductionField(parsed, tubeDiameter, params.electrode_axis ?? "y", condViz.flip)
+      .then((r) => {
+        if (cancelled) return;
+        setCondFig(r);
+        setCondError(r.status.connected ? null : r.status.reason ?? "no_path");
+      })
+      .catch((e) => {
+        if (cancelled || String(e).includes("superseded")) return;
+        setCondFig(null);
+        setCondError(String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setCondBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [type, parsed, tubeDiameter, params.electrode_axis, condViz.flip]);
+
+  useEffect(() => {
     let animFrameId: number;
     const runBuild = () => {
       build();
@@ -648,6 +705,7 @@ export function FiguresTab() {
     params, material, parsed, transform,
     customDimensions, selectedDimIds,
     femSettings, femRows,
+    condFig, condViz,
   ]);
 
   function drawPointer(
@@ -858,6 +916,10 @@ export function FiguresTab() {
   function build() {
     if (type === "fem") {
       buildFem();
+      return;
+    }
+    if (type === "conduction") {
+      buildConduction();
       return;
     }
     const scene = sceneRef.get();
@@ -1210,14 +1272,175 @@ export function FiguresTab() {
     const activeSt = { ...st, axisFont: axisConfigs[type as "top" | "front" | "iso"].fontPt };
     const body = annotate(type as "top" | "front" | "iso", proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, activeSt, axisConfigs[type as "top" | "front" | "iso"].offsetX, axisConfigs[type as "top" | "front" | "iso"].offsetY);
 
-    const titles: Record<Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "fem">, string> = {
+    const titles: Record<Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "fem" | "conduction">, string> = {
       top: t("figures.top_view_title", { name }),
       front: t("figures.front_view_title", { name }),
       iso: t("figures.iso_view_title", { name }),
     };
-    const activeTitle = customTitle || titles[type as Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "fem">];
+    const activeTitle = customTitle || titles[type as Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "fem" | "conduction">];
     const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
     setFigure({ svg, width: r.w, height: r.h, modelPng: fig.png });
+  }
+
+  /**
+   * The conduction field as a figure: the scaffold rendered with the field
+   * (always on the light palette — the page is white), and a vector colour
+   * bar, annotations, axis triad and result line around it.
+   */
+  function buildConduction() {
+    const scene = sceneRef.get();
+    const report = condFig;
+    if (!scene || !parsed || !report?.field || !report.status.connected) {
+      setFigure(null);
+      return;
+    }
+    const viz = useApp.getState().condViz;
+    const view = viz.figView;
+    const mode = viz.mode;
+
+    // The panel keeps the framing of the plain views; the colour bar gets a
+    // fixed fifth of the page beside it.
+    let panelAspect = 1.385;
+    const fb = scene.getFigureBounds();
+    if (fb && view !== "iso") {
+      const sx = fb.max[0] - fb.min[0];
+      const sy = fb.max[1] - fb.min[1];
+      const sz = fb.max[2] - fb.min[2];
+      const padded = (vw: number, vh: number) => (vw + vw * 0.26 + 6) / (vh + vh * 0.26 + 6);
+      panelAspect = view === "top" ? padded(sx, sy) : padded(sx, sz);
+    }
+    const scaled = mode === "bottlenecks" || viz.tint || (mode === "current" && viz.arrows);
+    const withBar = viz.legend && scaled;
+    const docW = FIGURE_WIDTH_PT;
+    const panelW = withBar ? docW * 0.76 : docW;
+    const docH = Math.round(panelW / panelAspect);
+    const base = RES[resIdx];
+    const rasterW = Math.round((base.w * panelW) / docW);
+    const rasterH = Math.round(rasterW / panelAspect);
+
+    // Text in true points whatever the view: a set of these figures in one
+    // chapter should not change type size with the part's proportions.
+    const st: FigStyle = {
+      k: 1,
+      line: lineW,
+      axisLine: axisW,
+      font: fontPt,
+      arrowSize,
+      axisArrowSize,
+      axisFont: axisConfigs[view].fontPt,
+    };
+
+    const kAxis = docH / 520;
+    condAxisSpanRef.current = panelW / kAxis;
+
+    const scales = {
+      densityFactor: idealDensityFactor(report),
+      current: fieldScale(report, "current"),
+      contacts: fieldScale(report, "bottlenecks"),
+    };
+    const overlay = new ConductionOverlay();
+    let fig: ReturnType<typeof scene.buildFigureView> = null;
+    let annotations: { anchor: [number, number, number]; text: string; kind: string }[] = [];
+    try {
+      overlay.build(
+        report.field,
+        scene.getModelGeometry(),
+        { ...viz, flow: false },
+        {
+          source: t("cond.hint_source"),
+          sink: t("cond.hint_sink"),
+          current: t("cond.hint_current"),
+          neck: (loss, eq) => t("cond.hint_neck", { loss, eq }),
+          cropped: t("cond.hint_cropped"),
+        },
+        report.status.cropped ? { min: report.status.crop_min, max: report.status.crop_max } : null,
+        scales,
+        "light",
+      );
+      if (viz.labels) {
+        // Per-contact callouts are for exploring on screen; on the page the
+        // colour bar carries those numbers.
+        annotations = overlay
+          .annotations()
+          .filter((a) => a.kind !== "neck")
+          .map((a) => ({ ...a, anchor: scene.modelToWorld(a.anchor) }));
+      }
+      // The plain isometric view leaves room for dimension lines this figure
+      // does not draw; frame on the part itself instead.
+      const frame = view === "iso" && fb
+        ? { halfH: 0.52 * Math.hypot(fb.max[0] - fb.min[0], fb.max[1] - fb.min[1], fb.max[2] - fb.min[2]) }
+        : undefined;
+      fig = scene.buildFigureView(view, rasterW, rasterH, {
+        overlay: { object: overlay.group, hideModel: overlay.hidesModel },
+        frame,
+      });
+    } finally {
+      overlay.dispose();
+    }
+    if (!fig) {
+      setFigure(null);
+      return;
+    }
+
+    // One live blob for this figure; the previous one is released.
+    let png = fig.png;
+    try {
+      const url = URL.createObjectURL(dataURLtoBlob(fig.png));
+      if (condPngRef.current) {
+        URL.revokeObjectURL(condPngRef.current);
+        delete blobToDataUrlMapRef.current[condPngRef.current];
+      }
+      condPngRef.current = url;
+      blobUrlsRef.current.push(url);
+      blobToDataUrlMapRef.current[url] = fig.png;
+      png = url;
+    } catch (e) {
+      console.error("Failed to convert PNG to Blob URL:", e);
+    }
+
+    const unit: CondScale = { min: 0, max: 1, log: false, peak: 1 };
+    const scale = mode === "current" || mode === "bottlenecks" ? fieldScale(report, mode) : unit;
+    const caption: string[] = [];
+    if (viz.figCaption) {
+      caption.push(resultLine(report.factors.sigma_ratio));
+      caption.push(`I ∥ ${report.axis.toUpperCase()}`);
+      if (mode === "current" && scale.peak > scale.max) caption.push(t("cond.legend_peak", { value: fmtSig(scale.peak) }));
+      if (report.status.cropped) caption.push(t("cond.legend_rve"));
+    }
+
+    const svg = buildConductionFigureSvg({
+      w: docW,
+      h: docH,
+      png,
+      panel: { x: 0, y: 0, w: panelW, h: docH },
+      project: scaleProject(fig.project, panelW / rasterW, docH / rasterH),
+      axes: scaleAxes(fig.axes),
+      st,
+      // Offsets use the same page-height units as the other figures, so the
+      // corner presets mean the same thing here.
+      axisAnchor: { x: axisConfigs[view].offsetX * kAxis, y: docH - axisConfigs[view].offsetY * kAxis },
+      // A dissertation sets the caption under the figure; a title is opt-in.
+      title: customTitle,
+      titlePt,
+      annotations,
+      legend: withBar
+        ? {
+            scale,
+            levels: effectiveLevels(mode, viz.levels),
+            colormap: viz.colormap,
+            title: t(`cond.legend_${mode}`),
+            note: t(`cond.legend_${mode}_note`),
+            vectors: viz.arrows && mode !== "bottlenecks" ? t("cond.fig_vectors") : null,
+            contacts:
+              viz.necks && mode !== "bottlenecks" &&
+              markedContacts(report.field, false, scales.contacts.min).length > 0
+                ? t("cond.legend_contacts_short")
+                : null,
+          }
+        : null,
+      caption,
+    });
+    setFigure({ svg, width: base.w, height: Math.round((base.w * docH) / docW), modelPng: png });
   }
 
   /** Assemble the section figure from whatever data and viewport are available. */
@@ -1638,6 +1861,10 @@ export function FiguresTab() {
             onPrepareView={prepareViewForSection}
           />
         </>
+      )}
+
+      {type === "conduction" && (
+        <ConductionFigureControls busy={condBusy} error={condError} report={condFig} />
       )}
 
       {type !== "fem" && getDimensionIdsForType(type).length > 0 && (
@@ -2451,13 +2678,13 @@ export function FiguresTab() {
             <input
               type="text"
               value={customTitle}
-              placeholder={type === "combined" || type === "layer_by_layer" || type === "assembly" ? t("figures.title_placeholder_combined") : t("figures.title_placeholder_single")}
+              placeholder={type === "combined" || type === "layer_by_layer" || type === "assembly" || type === "conduction" ? t("figures.title_placeholder_combined") : t("figures.title_placeholder_single")}
               onChange={(e) => setCustomTitle(e.target.value)}
               className="w-full h-8 px-2.5 rounded-md border border-border/80 bg-background text-[12px] focus:outline-none focus:border-primary placeholder:text-muted-foreground/50 text-foreground"
             />
           </div>
 
-          {(customTitle || (type !== "combined" && type !== "layer_by_layer" && type !== "assembly")) && (
+          {(customTitle || (type !== "combined" && type !== "layer_by_layer" && type !== "assembly" && type !== "conduction")) && (
             <Slider
               label={t("figures.title_text_size")}
               value={titlePt} min={8} max={20} step={0.5} digits={1}
@@ -2492,7 +2719,7 @@ export function FiguresTab() {
         <button
           type="button"
           onClick={dlSvg}
-          disabled={type === "fem" ? !figure : !parsed}
+          disabled={type === "fem" || type === "conduction" ? !figure : !parsed}
           className={cn(
             "w-full h-9 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-primary bg-primary/10 text-foreground hover:bg-primary/20 disabled:opacity-40",
@@ -2504,7 +2731,7 @@ export function FiguresTab() {
         <button
           type="button"
           onClick={dlPng}
-          disabled={type === "fem" ? !figure : !parsed}
+          disabled={type === "fem" || type === "conduction" ? !figure : !parsed}
           className={cn(
             "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",
@@ -2516,7 +2743,7 @@ export function FiguresTab() {
         <button
           type="button"
           onClick={dlPptx}
-          disabled={type === "fem" ? !figure : !parsed}
+          disabled={type === "fem" || type === "conduction" ? !figure : !parsed}
           className={cn(
             "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",

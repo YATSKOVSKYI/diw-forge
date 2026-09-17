@@ -17,6 +17,7 @@ mod ansys_trace;
 #[cfg(test)]
 mod ansys_tests;
 mod commands;
+mod conduction_cmd;
 mod fem;
 mod fem_prep;
 
@@ -65,6 +66,8 @@ pub fn run() {
             commands::generate_scaffold,
             commands::compute_scaffold_layout,
             commands::snap_scaffold_pitch,
+            conduction_cmd::conduction_advise,
+            conduction_cmd::conduction_field,
             commands::build_mesh,
             commands::build_brep_preview,
             commands::export_stl,

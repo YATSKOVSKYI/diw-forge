@@ -10,6 +10,7 @@ import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
 import { NumberField } from "@/components/ui/NumberField";
 import { useApp } from "@/store";
+import { rememberGenerated } from "@/lib/generatedParams";
 import { type ParseResult, type PShapeScaffoldParams } from "@/lib/types";
 import {
   openProjectFromDisk, saveProjectAsToDisk, saveProjectToPath, pathStem,
@@ -56,6 +57,7 @@ export function FileTab() {
         params: active.scaffold,
       });
       if (useApp.getState().activeId !== active.id) return;
+      rememberGenerated(result, active.scaffold);
       setTube({ diameter: active.scaffold.filament_diameter });
       setLoaded(tagFor(active.scaffold), result);
     } catch (e) {
@@ -361,11 +363,12 @@ export function FileTab() {
                       type="button"
                       onClick={() => setDensityType(type)}
                       className={cn(
-                        "py-1 text-[10px] font-medium rounded-md transition-colors border",
+                        "min-w-0 truncate px-1 py-1 text-[10px] font-medium rounded-md transition-colors border",
                         densityType === type
                           ? "bg-secondary text-secondary-foreground border-border/80"
                           : "bg-transparent border-border/30 text-muted-foreground hover:bg-secondary/40 hover:text-foreground",
                       )}
+                      title={labels[type]}
                     >
                       {labels[type]}
                     </button>

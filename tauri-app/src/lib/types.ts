@@ -4,6 +4,7 @@
 import type { DimVarId } from "@/lib/dimensionVars";
 import { DIM_DEFAULT_ITEMS } from "@/lib/dimensions3d";
 import type { FemFigureSettings } from "@/lib/femFigureBuild";
+import type { CondVizState } from "@/lib/conduction";
 
 export type SectionType =
   | "perimeter" | "inner_perimeter" | "infill" | "solid_infill"
@@ -786,6 +787,8 @@ export interface ProjectSettingsV1 {
   customDimensions?: Record<string, DimensionConfig>;
   selectedDimIds?: string[];
   dim3d?: Dim3dState;
+  /** Conduction advisor viewport hints. */
+  condViz?: Partial<CondVizState>;
   autosaveEnabled?: boolean;
   autosaveMinutes?: number;
   femMode?: 'scaffold' | 'brep';

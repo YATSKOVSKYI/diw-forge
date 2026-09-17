@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
+import { rememberGenerated } from "@/lib/generatedParams";
 import { type ParseResult, type PShapeScaffoldParams } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -27,6 +28,7 @@ async function generateActive() {
     });
     // The user may have switched away while we were generating.
     if (useApp.getState().activeId !== active.id) return;
+    rememberGenerated(result, active.scaffold);
     st.setTube({ diameter: active.scaffold.filament_diameter });
     st.setLoaded(tagFor(active.scaffold), result);
   } catch (e) {

@@ -14,6 +14,7 @@
 //! Add new scaffold variants by introducing additional `generate_*` functions
 //! that share the same `ParseResult` output contract.
 
+pub mod conduction;
 pub mod gcode;
 pub mod machine;
 pub mod params;
