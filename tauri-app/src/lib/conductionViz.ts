@@ -2,13 +2,13 @@
  * Current field of the conduction model, drawn on the scaffold.
  *
  * Layers, each switchable:
- *   * surface   — the scaffold itself coloured with the selected scalar
- *                 (j/J₀, |cos θ| or V/U) on a banded colour scale; a clone of
- *                 the model mesh that shares its buffers;
- *   * arrows    — current arrows drawn into a camera-facing ribbon along
- *                 every loaded filament (and up the interlayer columns for a
- *                 vertical drive), laid out in path length so they bend with
- *                 the print path; optionally flowing along it;
+ *   * surface   — the scaffold itself, coloured with the selected scalar
+ *                 (j/J₀, |cos θ| or V/U) on a banded colour scale or plain,
+ *                 and as translucent as asked, so the arrows inside show; a
+ *                 clone of the model mesh that shares its buffers;
+ *   * arrows    — solid current arrows inside the filaments, bent along the
+ *                 flow lines and optionally moving along them
+ *                 (lib/conductionFlow.ts);
  *   * contacts  — markers on the interlayer contacts with the largest share
  *                 of the dissipated power;
  *   * electrodes— the two equipotential planes and the terminal current;
@@ -33,6 +33,7 @@ import {
   type CondScale,
   type CondVizState,
 } from "@/lib/conduction";
+import { buildFlowArrows } from "@/lib/conductionFlow";
 import { appendMath } from "@/lib/mathText";
 
 export interface CondOverlayText {
@@ -73,10 +74,11 @@ const NO_DATA: Rgb = [0.42, 0.44, 0.48];
 
 export type OverlayTheme = "light" | "dark";
 
-/** Colours of everything drawn outside the colour scale, per background. */
-const PALETTE: Record<OverlayTheme, { neutral: string; terminal: string; box: string }> = {
-  dark: { neutral: "#d4d7dd", terminal: "#c9cdd4", box: "#b8bcc6" },
-  light: { neutral: "#262b33", terminal: "#3b4250", box: "#6b7280" },
+/** Colours of everything drawn outside the colour scale, per background;
+ *  `part` is the plain (unscaled) scaffold. */
+const PALETTE: Record<OverlayTheme, { neutral: string; terminal: string; box: string; part: string }> = {
+  dark: { neutral: "#d4d7dd", terminal: "#c9cdd4", box: "#b8bcc6", part: "#b9c0ca" },
+  light: { neutral: "#262b33", terminal: "#3b4250", box: "#6b7280", part: "#7c8693" },
 };
 
 function srgb(hex: string): Rgb {
@@ -95,29 +97,11 @@ export interface OverlayAnnotation {
 }
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
-/** Most filament segments that carry arrows. */
-const PATH_ARROW_BUDGET = 250_000;
 /** Smallest single-contact loss share that earns an annotation there. */
 const CONTACT_LABEL_MIN = 0.002;
 /** Arrows skip material carrying less than this share of the top of the
  *  j/J₀ bar: its direction is not information. */
 const VECTOR_FLOOR = 0.03;
-
-/** One straight stretch of a path the arrows run along, entry → exit. */
-interface PathSeg {
-  a: Rgb;
-  b: Rgb;
-  /** Entry and exit nodes and the print path, for joining neighbours; −1 for
-   *  an interlayer column. */
-  na: number;
-  nb: number;
-  path: number;
-  /** Path length at the entry point, increasing along the current. */
-  u0: number;
-  len: number;
-  /** j/J₀. */
-  value: number;
-}
 
 /** Edges of the field as typed arrays, with the per-edge values every layer uses. */
 class Edges {
@@ -293,11 +277,14 @@ const SURFACE_VERT = /* glsl */ `
   varying float vScalar;
   varying float vValid;
   varying vec3 vNormalV;
+  varying vec3 vViewPos;
   void main() {
     vScalar = max(aScalar, 0.0);
     vValid = aScalar < 0.0 ? 0.0 : 1.0;
     vNormalV = normalize(normalMatrix * normal);
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vViewPos = mv.xyz;
+    gl_Position = projectionMatrix * mv;
   }
 `;
 
@@ -305,85 +292,44 @@ const SURFACE_FRAG = /* glsl */ `
   uniform sampler2D uLut;
   uniform float uLevels;
   uniform vec3 uNoData;
+  uniform float uPlain;
+  uniform vec3 uPartColor;
   uniform float uOpacity;
   varying float vScalar;
   varying float vValid;
   varying vec3 vNormalV;
+  varying vec3 vViewPos;
   void main() {
-    float t = clamp(vScalar, 0.0, 1.0);
     vec3 base;
-    if (uLevels >= 2.0) {
-      // Band k covers [k/n, (k+1)/n); one texel per band.
-      float k = min(uLevels - 1.0, floor(t * uLevels));
-      base = texture2D(uLut, vec2((k + 0.5) / uLevels, 0.5)).rgb;
+    if (uPlain > 0.5) {
+      base = uPartColor;
     } else {
-      base = texture2D(uLut, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb;
+      float t = clamp(vScalar, 0.0, 1.0);
+      if (uLevels >= 2.0) {
+        // Band k covers [k/n, (k+1)/n); one texel per band.
+        float k = min(uLevels - 1.0, floor(t * uLevels));
+        base = texture2D(uLut, vec2((k + 0.5) / uLevels, 0.5)).rgb;
+      } else {
+        base = texture2D(uLut, vec2(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb;
+      }
+      if (vValid < 0.5) base = uNoData;
     }
-    if (vValid < 0.5) base = uNoData;
     // Headlight shading: enough relief to read the filaments, never a hue
     // shift, and never brighter than the colour the legend shows.  No tone
     // mapping for the same reason.
     vec3 n = normalize(vNormalV);
     if (!gl_FrontFacing) n = -n;
     float lambert = max(dot(n, normalize(vec3(-0.25, 0.35, 1.0))), 0.0);
-    gl_FragColor = vec4(base * (0.58 + 0.42 * lambert), uOpacity);
-    #include <colorspace_fragment>
-  }
-`;
-
-const PATH_ARROW_VERT = /* glsl */ `
-  uniform float uHalfWidth;
-  attribute vec3 aTangent;
-  attribute float aSide;
-  attribute float aU;
-  attribute vec3 aColor;
-  varying float vU;
-  varying float vSide;
-  varying vec3 vColor;
-  void main() {
-    vU = aU;
-    vSide = aSide;
-    vColor = aColor;
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    vec3 t = normalize((modelViewMatrix * vec4(aTangent, 0.0)).xyz);
-    // Turn the ribbon about its own axis to face the eye.
-    bool ortho = projectionMatrix[3][3] == 1.0;
-    vec3 toEye = ortho ? vec3(0.0, 0.0, 1.0) : normalize(-mv.xyz);
-    vec3 across = cross(t, toEye);
-    float len = length(across);
-    across = len > 1e-4 ? across / len : vec3(1.0, 0.0, 0.0);
-    mv.xyz += across * aSide * uHalfWidth;
-    gl_Position = projectionMatrix * mv;
-  }
-`;
-
-const PATH_ARROW_FRAG = /* glsl */ `
-  uniform float uTime;
-  uniform float uSpeed;
-  uniform float uAnimate;
-  uniform float uPeriod;
-  uniform float uShaft;
-  uniform float uHead;
-  varying float vU;
-  varying float vSide;
-  varying vec3 vColor;
-  void main() {
-    // Where this fragment sits inside one arrow period, measured along the
-    // path, so the arrow bends wherever the path does.
-    float x = mod(vU - uTime * uSpeed * uAnimate * 0.8 * uPeriod, uPeriod);
-    float v = abs(vSide);
-    float au = max(fwidth(vU), 1e-5);
-    float av = max(fwidth(vSide), 1e-5);
-    float shaft = smoothstep(0.0, au, x) * (1.0 - smoothstep(uShaft - au, uShaft, x))
-      * (1.0 - smoothstep(0.26 - av, 0.26 + av, v));
-    // The head: full ribbon width at its base, a point at the tip.
-    float t = (x - uShaft + 0.1 * uHead) / uHead;
-    float hw = clamp(1.0 - t, 0.0, 1.0);
-    float head = step(0.0, t) * (1.0 - smoothstep(1.0 - au / uHead, 1.0, t))
-      * (1.0 - smoothstep(hw - av, hw + av, v));
-    float a = max(shaft, head);
-    if (a < 0.02) discard;
-    gl_FragColor = vec4(vColor, a);
+    // Translucent, the part behaves like glass: thin where the eye looks
+    // straight through a filament, denser along its outline, so both the
+    // arrows inside and the shape of the part stay readable.
+    float alpha = 1.0;
+    if (uOpacity < 0.999) {
+      vec3 v = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(-vViewPos);
+      float rim = 1.0 - abs(dot(n, v));
+      alpha = clamp(uOpacity * (0.45 + 1.1 * rim * rim), 0.0, 1.0);
+    }
+    gl_FragColor = vec4(base * (0.58 + 0.42 * lambert), alpha);
     #include <colorspace_fragment>
   }
 `;
@@ -396,11 +342,6 @@ export class ConductionOverlay {
   private readonly uniforms = {
     uTime: { value: 0 },
     uSpeed: { value: 1 },
-    uAnimate: { value: 0 },
-    uHalfWidth: { value: 0.2 },
-    uPeriod: { value: 1.6 },
-    uShaft: { value: 0.7 },
-    uHead: { value: 0.45 },
   };
   private labelHost: HTMLElement | null = null;
   /** Canvas width hidden under the inspector (`data-inset-left` on the host). */
@@ -447,22 +388,44 @@ export class ConductionOverlay {
     const d = field.diameter || 0.4;
     const lo = field.bbox_min as Rgb;
     const hi = field.bbox_max as Rgb;
-    const cmap = getColormap(opts.colormap);
-    // Glyphs carry the scale only when nothing else does: over a coloured
-    // surface they would vanish into it, and in the other views the bar
-    // describes a different quantity.  Otherwise they show direction alone.
-    const glyphsOnScale = opts.mode === "current" && !opts.tint;
-    const glyphColor = (value: number): Rgb =>
-      glyphsOnScale ? bandColor(cmap, scalePosition(scales.current, value), opts.levels) : neutral;
+    const lut = scaleTexture(opts.colormap, opts.levels);
+    this.textures.push(lut);
     const floor = VECTOR_FLOOR * scales.current.max;
 
     this.uniforms.uSpeed.value = opts.speed;
 
-    if (opts.tint && model) this.buildSurface(edges, model, opts, scales, d, lo, hi);
+    // The part is always redrawn by the overlay — coloured, or plain — so its
+    // opacity can be set whatever it shows.  The contact-loss view shows it
+    // plain, as the backdrop of the contacts.
+    if (model) {
+      const plain = !opts.tint || opts.mode === "bottlenecks";
+      this.buildSurface(edges, model, opts, scales, d, lo, hi, lut, plain);
+    }
     // Animation moves the arrows, so asking for it shows them.  The
     // contact-loss view is about the contacts: no arrows over its backdrop.
     if ((opts.arrows || opts.flow) && opts.mode !== "bottlenecks") {
-      this.buildPathArrows(edges, field, opts, d, floor, glyphColor);
+      // Arrows carry the scale only when nothing else does: inside a coloured
+      // part two colourings would compete, and in the other views the bar
+      // describes a different quantity.  Otherwise they show direction alone.
+      const onScale = opts.mode === "current" && !opts.tint;
+      const flow = buildFlowArrows(
+        { field, edgeValue: edges.value, nodeValue: edges.nodeValue, floor, d },
+        {
+          time: this.uniforms.uTime,
+          speed: this.uniforms.uSpeed,
+          animate: opts.flow,
+          lut: onScale ? lut : null,
+          levels: opts.levels,
+          scaleMin: scales.current.min,
+          scaleMax: scales.current.max,
+          color: new THREE.Color().setRGB(neutral[0], neutral[1], neutral[2], THREE.SRGBColorSpace),
+          xray: opts.xray,
+        },
+      );
+      if (flow) {
+        this.group.add(flow.mesh);
+        this.textures.push(...flow.textures);
+      }
     }
     if (opts.necks || opts.mode === "bottlenecks") this.buildContacts(field, opts, scales, d, text);
     if (opts.electrodes) this.buildElectrodes(field, axis, d, text);
@@ -476,13 +439,13 @@ export class ConductionOverlay {
     this.rebuildLabels(opts.labels);
   }
 
-  /** Opacity of the coloured surface and arrow speed — no rebuild needed. */
+  /** Opacity of the part and arrow speed — no rebuild needed. */
   setLook(opacity: number, speed: number) {
     this.uniforms.uSpeed.value = speed;
     const surface = this.group.getObjectByName("condSurface") as THREE.Mesh | undefined;
     const mat = surface?.material as THREE.ShaderMaterial | undefined;
     if (!mat) return;
-    const o = Math.max(0.05, Math.min(1, opacity * (mat.userData.opacityScale ?? 1)));
+    const o = Math.max(0.05, Math.min(1, opacity));
     const transparent = o < 0.999;
     if (mat.transparent !== transparent) mat.needsUpdate = true;
     mat.transparent = transparent;
@@ -561,10 +524,11 @@ export class ConductionOverlay {
     d: number,
     lo: Rgb,
     hi: Rgb,
+    lut: THREE.Texture,
+    plain: boolean,
   ) {
     const position = model.getAttribute("position") as THREE.BufferAttribute | undefined;
     if (!position || edges.count === 0) return;
-    const grid = new EdgeGrid(edges, Math.max(d, 0.05), lo, hi);
     const n = position.count;
     // Scale position per vertex; −1 marks a vertex with no value (floating
     // material, or no filament near it).
@@ -572,15 +536,10 @@ export class ConductionOverlay {
     const r = 0.5 * d;
     const accept = (1.35 * r) * (1.35 * r);
     const probe = { d2: 0, t: 0 };
-    // The contact-loss view shows the part as a neutral backdrop.
-    const neutral = opts.mode === "bottlenecks";
+    const grid = plain ? null : new EdgeGrid(edges, Math.max(d, 0.05), lo, hi);
     let last = -1;
     const arr = position.array as ArrayLike<number>;
-    for (let i = 0; i < n; i++) {
-      if (neutral) {
-        scalar[i] = -1;
-        continue;
-      }
+    for (let i = 0; i < n && grid; i++) {
       const x = arr[3 * i], y = arr[3 * i + 1], z = arr[3 * i + 2];
       let e = -1;
       if (last >= 0) {
@@ -618,16 +577,15 @@ export class ConductionOverlay {
     geom.setAttribute("aScalar", new THREE.BufferAttribute(scalar, 1));
     geom.userData.sharesModel = true;
 
-    const lut = scaleTexture(opts.colormap, opts.levels);
-    this.textures.push(lut);
     if (!geom.getAttribute("normal")) geom.computeVertexNormals();
-    const opacityScale = neutral ? 0.35 : 1;
-    const opacity = Math.max(0.05, Math.min(1, opts.opacity * opacityScale));
+    const opacity = Math.max(0.05, Math.min(1, opts.opacity));
     const mat = new THREE.ShaderMaterial({
       uniforms: {
         uLut: { value: lut },
         uLevels: { value: opts.levels >= 2 ? Math.round(opts.levels) : 0 },
         uNoData: { value: new THREE.Color().setRGB(NO_DATA[0], NO_DATA[1], NO_DATA[2], THREE.SRGBColorSpace) },
+        uPlain: { value: plain ? 1 : 0 },
+        uPartColor: { value: new THREE.Color(this.palette.part) },
         uOpacity: { value: opacity },
       },
       vertexShader: SURFACE_VERT,
@@ -639,197 +597,11 @@ export class ConductionOverlay {
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
     });
-    mat.userData.opacityScale = opacityScale;
     const mesh = new THREE.Mesh(geom, mat);
     mesh.name = "condSurface";
     mesh.renderOrder = 1;
     this.group.add(mesh);
     this.hidesModel = true;
-  }
-
-  /**
-   * Current arrows that follow the print path: a thin ribbon along every
-   * loaded filament, turned to face the camera, with the arrows drawn into it
-   * by path length — so an arrow in a U-turn bends with the filament.  With
-   * `flow` they travel along the path at a steady pace.
-   */
-  private buildPathArrows(
-    edges: Edges,
-    field: CondField,
-    opts: CondVizState,
-    d: number,
-    floor: number,
-    glyphColor: (value: number) => Rgb,
-  ) {
-    // On an opaque part the ribbon rides on the filament's crown.
-    const lift = opts.xray ? 0 : 0.62 * d;
-    const segs: PathSeg[] = [];
-    for (let e = 0; e < edges.count && segs.length < PATH_ARROW_BUDGET; e++) {
-      const value = edges.value[e];
-      const l = edges.len[e];
-      if (value < floor || l < 1e-5 || edges.current[e] === 0) continue;
-      const forward = edges.current[e] > 0;
-      const i = 3 * e;
-      const from = forward ? edges.a : edges.b;
-      const to = forward ? edges.b : edges.a;
-      const n0 = field.edge_nodes[2 * e];
-      const n1 = field.edge_nodes[2 * e + 1];
-      segs.push({
-        a: [from[i], from[i + 1], from[i + 2] + lift],
-        b: [to[i], to[i + 1], to[i + 2] + lift],
-        na: forward ? n0 : n1,
-        nb: forward ? n1 : n0,
-        path: field.edge_path[e],
-        // Print order forwards, or the mirrored arc length when the current
-        // runs against it: either way it grows along the current and runs on
-        // from one segment into the next.
-        u0: forward ? edges.phase[e] : -(edges.phase[e] + l),
-        len: l,
-        value,
-      });
-    }
-    // A vertical drive runs through the interlayer columns.
-    if (field.axis === "z") {
-      const P = field.node_pos;
-      for (let j = 0; j < field.junction_current.length && segs.length < PATH_ARROW_BUDGET; j++) {
-        const na = field.junction_nodes[2 * j];
-        const nb = field.junction_nodes[2 * j + 1];
-        const dz = P[3 * nb + 2] - P[3 * na + 2];
-        const share = field.junction_current[j];
-        const value = Math.max(edges.nodeValue[na], edges.nodeValue[nb]);
-        if (Math.abs(dz) < 1e-4 || share === 0 || value < floor) continue;
-        // Entry is the node the current leaves: a when it runs a → b.
-        const from = share > 0 ? na : nb;
-        const to = from === na ? nb : na;
-        const rising = P[3 * to + 2] > P[3 * from + 2];
-        segs.push({
-          a: [P[3 * from], P[3 * from + 1], P[3 * from + 2]],
-          b: [P[3 * to], P[3 * to + 1], P[3 * to + 2]],
-          na: -1,
-          nb: -1,
-          path: -1,
-          // Height is a path length that runs on from one floor to the next.
-          u0: rising ? P[3 * from + 2] : -P[3 * from + 2],
-          len: Math.abs(dz),
-          value,
-        });
-      }
-    }
-    if (segs.length === 0) return;
-
-    const n = segs.length;
-    // Segment directions, then one shared direction at every joint where a
-    // path runs on through a node: the two quads meet edge to edge instead of
-    // overlapping on the outside of a bend and gapping on the inside, which
-    // is what turns an arrow in a U-turn into a saw.
-    const dir = new Float32Array(3 * n);
-    const startsAt = new Map<number, number[]>();
-    const endsAt = new Map<number, number[]>();
-    segs.forEach((sg, k) => {
-      const tx = sg.b[0] - sg.a[0];
-      const ty = sg.b[1] - sg.a[1];
-      const tz = sg.b[2] - sg.a[2];
-      const tl = Math.hypot(tx, ty, tz) || 1;
-      dir[3 * k] = tx / tl;
-      dir[3 * k + 1] = ty / tl;
-      dir[3 * k + 2] = tz / tl;
-      if (sg.path < 0) return;
-      const push = (m: Map<number, number[]>, key: number) => {
-        const list = m.get(key);
-        if (list) list.push(k);
-        else m.set(key, [k]);
-      };
-      push(startsAt, sg.na);
-      push(endsAt, sg.nb);
-    });
-    /** The one segment of the same path that continues through `node`. */
-    const neighbour = (m: Map<number, number[]>, node: number, k: number): number => {
-      const list = m.get(node);
-      if (!list) return -1;
-      let found = -1;
-      for (const j of list) {
-        if (j === k || segs[j].path !== segs[k].path) continue;
-        if (found >= 0) return -1;
-        found = j;
-      }
-      return found;
-    };
-    const joint = (k: number, j: number, out: Float32Array, at: number) => {
-      let x = dir[3 * k];
-      let y = dir[3 * k + 1];
-      let z = dir[3 * k + 2];
-      if (j >= 0) {
-        x += dir[3 * j];
-        y += dir[3 * j + 1];
-        z += dir[3 * j + 2];
-        const l = Math.hypot(x, y, z);
-        // Opposite directions (a reversal) have no bisector: keep our own.
-        if (l < 1e-3) {
-          x = dir[3 * k];
-          y = dir[3 * k + 1];
-          z = dir[3 * k + 2];
-        } else {
-          x /= l;
-          y /= l;
-          z /= l;
-        }
-      }
-      out[at] = x;
-      out[at + 1] = y;
-      out[at + 2] = z;
-    };
-    const pos = new Float32Array(12 * n);
-    const tan = new Float32Array(12 * n);
-    const side = new Float32Array(4 * n);
-    const u = new Float32Array(4 * n);
-    const col = new Float32Array(12 * n);
-    const index = new Uint32Array(6 * n);
-    const c = new THREE.Color();
-    segs.forEach((sg, k) => {
-      const before = sg.path < 0 ? -1 : neighbour(endsAt, sg.na, k);
-      const after = sg.path < 0 ? -1 : neighbour(startsAt, sg.nb, k);
-      const rgb = glyphColor(sg.value);
-      c.setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace);
-      for (let v = 0; v < 4; v++) {
-        const end = v >= 2 ? sg.b : sg.a;
-        const o = 4 * k + v;
-        pos.set(end, 3 * o);
-        joint(k, v >= 2 ? after : before, tan, 3 * o);
-        side[o] = v % 2 === 0 ? -1 : 1;
-        u[o] = v >= 2 ? sg.u0 + sg.len : sg.u0;
-        col[3 * o] = c.r;
-        col[3 * o + 1] = c.g;
-        col[3 * o + 2] = c.b;
-      }
-      const b = 4 * k;
-      index.set([b, b + 1, b + 2, b + 1, b + 3, b + 2], 6 * k);
-    });
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    geom.setAttribute("aTangent", new THREE.BufferAttribute(tan, 3));
-    geom.setAttribute("aSide", new THREE.BufferAttribute(side, 1));
-    geom.setAttribute("aU", new THREE.BufferAttribute(u, 1));
-    geom.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
-    geom.setIndex(new THREE.BufferAttribute(index, 1));
-
-    this.uniforms.uAnimate.value = opts.flow ? 1 : 0;
-    this.uniforms.uHalfWidth.value = 0.42 * d;
-    this.uniforms.uPeriod.value = 4 * d;
-    this.uniforms.uShaft.value = 1.7 * d;
-    this.uniforms.uHead.value = 1.1 * d;
-    const mat = new THREE.ShaderMaterial({
-      uniforms: this.uniforms,
-      vertexShader: PATH_ARROW_VERT,
-      fragmentShader: PATH_ARROW_FRAG,
-      transparent: true,
-      depthWrite: false,
-      depthTest: !opts.xray,
-      side: THREE.DoubleSide,
-    });
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.name = "condArrows";
-    mesh.renderOrder = 11;
-    this.group.add(mesh);
   }
 
   private buildContacts(field: CondField, opts: CondVizState, scales: CondOverlayScales, d: number, text: CondOverlayText) {

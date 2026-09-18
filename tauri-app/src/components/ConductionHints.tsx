@@ -310,7 +310,7 @@ export function CondVizOptions({ forFigure = false }: { forFigure?: boolean }) {
       <RangeRow
         label={t("cond.opacity")}
         value={viz.opacity}
-        min={0.15}
+        min={0.05}
         max={1}
         step={0.05}
         onChange={(v) => setViz({ opacity: v })}
@@ -345,7 +345,7 @@ function RangeRow({
 }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="w-[92px] shrink-0 text-[10px] text-muted-foreground">{label}</span>
+      <span className="w-[104px] shrink-0 text-[10px] text-muted-foreground">{label}</span>
       <input
         type="range"
         min={min}

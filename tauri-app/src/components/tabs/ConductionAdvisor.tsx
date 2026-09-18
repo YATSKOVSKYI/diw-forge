@@ -14,6 +14,7 @@ import { ChevronDown, Loader2, RefreshCw } from "lucide-react";
 
 import { CondVizOptions } from "@/components/ConductionHints";
 import { Section } from "@/components/ui/Section";
+import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
 import { useApp } from "@/store";
 import {
@@ -653,6 +654,15 @@ function FieldBlock({ onRegenerate }: { onRegenerate: () => void }) {
               </button>
             )}
           </div>
+          <Slider
+            label={t("cond.opacity")}
+            value={viz.opacity}
+            min={0.05}
+            max={1}
+            step={0.05}
+            digits={2}
+            onChange={(v) => setViz({ opacity: v })}
+          />
           <button
             type="button"
             onClick={() => setShowOptions((v) => !v)}
