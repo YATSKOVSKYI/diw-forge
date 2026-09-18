@@ -1309,7 +1309,7 @@ export function FiguresTab() {
       const padded = (vw: number, vh: number) => (vw + vw * 0.26 + 6) / (vh + vh * 0.26 + 6);
       panelAspect = view === "top" ? padded(sx, sy) : padded(sx, sz);
     }
-    const scaled = mode === "bottlenecks" || viz.tint || (mode === "current" && viz.arrows);
+    const scaled = mode === "bottlenecks" || viz.tint || (mode === "current" && (viz.arrows || viz.flow));
     const withBar = viz.legend && scaled;
     const docW = FIGURE_WIDTH_PT;
     const panelW = withBar ? docW * 0.76 : docW;
@@ -1345,7 +1345,8 @@ export function FiguresTab() {
       overlay.build(
         report.field,
         scene.getModelGeometry(),
-        { ...viz, flow: false },
+        // A still shows the arrows wherever the view shows them moving.
+        { ...viz, arrows: viz.arrows || viz.flow, flow: false },
         {
           source: t("cond.hint_source"),
           sink: t("cond.hint_sink"),
@@ -1430,7 +1431,10 @@ export function FiguresTab() {
             colormap: viz.colormap,
             title: t(`cond.legend_${mode}`),
             note: t(`cond.legend_${mode}_note`),
-            vectors: viz.arrows && mode !== "bottlenecks" ? t("cond.fig_vectors") : null,
+            vectors:
+              (viz.arrows || viz.flow) && mode !== "bottlenecks"
+                ? t(mode === "current" && !viz.tint ? "cond.fig_vectors_scaled" : "cond.fig_vectors")
+                : null,
             contacts:
               viz.necks && mode !== "bottlenecks" &&
               markedContacts(report.field, false, scales.contacts.min).length > 0

@@ -187,7 +187,7 @@ export type CondVizMode = "current" | "straightness" | "bottlenecks" | "potentia
 
 /** Bumped when a default changes meaning; older saved settings drop the
  *  fields listed in `mergeCondViz`. */
-export const COND_VIZ_VERSION = 2;
+export const COND_VIZ_VERSION = 3;
 
 export interface CondVizState {
   version: number;
@@ -196,9 +196,9 @@ export interface CondVizState {
   /** Master switch for the field display. */
   enabled: boolean;
   mode: CondVizMode;
-  /** Animated tracers moving with the current (off by default). */
+  /** Arrows move along the flow lines. */
   flow: boolean;
-  /** Current-density vectors. */
+  /** Current arrows inside the filaments. */
   arrows: boolean;
   /** Electrode planes and the terminal-current arrow. */
   electrodes: boolean;
@@ -206,14 +206,14 @@ export interface CondVizState {
   necks: boolean;
   /** Annotations in the viewport. */
   labels: boolean;
-  /** Draw vectors and markers through the part instead of on its surface. */
+  /** Draw the arrows over the part instead of inside it. */
   xray: boolean;
-  /** Colour the scaffold surface with the chosen scalar. */
+  /** Colour the part with the chosen scalar (plain otherwise). */
   tint: boolean;
   colormap: ColormapPreset;
   /** Colour bands across the scale; 0 = continuous. */
   levels: number;
-  /** Opacity of the coloured surface. */
+  /** Opacity of the part; below 1 the arrows inside show through. */
   opacity: number;
   /** Tracer speed multiplier. */
   speed: number;
@@ -232,16 +232,16 @@ export const DEFAULT_COND_VIZ: CondVizState = {
   advisor: true,
   enabled: false,
   mode: "current",
-  flow: false,
+  flow: true,
   arrows: true,
   electrodes: true,
   necks: true,
   labels: true,
   xray: false,
-  tint: true,
+  tint: false,
   colormap: "rainbow",
   levels: 10,
-  opacity: 1,
+  opacity: 0.3,
   speed: 1,
   flip: false,
   legend: true,
@@ -249,13 +249,19 @@ export const DEFAULT_COND_VIZ: CondVizState = {
   figCaption: true,
 };
 
-/** Saved settings over the defaults; settings from before version 2 keep only
- *  the choices whose meaning did not change. */
+/** Saved settings over the defaults; older settings keep only the choices
+ *  whose meaning did not change since they were saved (version 3 put the
+ *  arrows inside a translucent part, so the look is reset). */
 export function mergeCondViz(saved: Partial<CondVizState> | undefined): CondVizState {
   if (!saved) return { ...DEFAULT_COND_VIZ };
-  if ((saved.version ?? 1) < COND_VIZ_VERSION) {
-    const { enabled, mode, electrodes, labels, xray, tint, opacity, flip } = saved;
-    return { ...DEFAULT_COND_VIZ, ...stripUndefined({ enabled, mode, electrodes, labels, xray, tint, opacity, flip }) };
+  const version = saved.version ?? 1;
+  if (version < 2) {
+    const { enabled, mode, electrodes, labels, flip } = saved;
+    return { ...DEFAULT_COND_VIZ, ...stripUndefined({ enabled, mode, electrodes, labels, flip }) };
+  }
+  if (version < COND_VIZ_VERSION) {
+    const { flow: _f, arrows: _a, tint: _t, opacity: _o, speed: _s, xray: _x, ...kept } = saved;
+    return { ...DEFAULT_COND_VIZ, ...stripUndefined(kept), version: COND_VIZ_VERSION };
   }
   return { ...DEFAULT_COND_VIZ, ...saved, version: COND_VIZ_VERSION };
 }
