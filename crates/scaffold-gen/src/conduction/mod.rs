@@ -75,7 +75,7 @@
 //!   for hℓ = 0.50…0.35 mm).  0.21 is the least-squares value over the nine
 //!   cross-ply solutions (spacing series as rebuilt, layer-height series,
 //!   orthogonal grid): they come out within −2.2…+5.0 % on the lattice
-//!   conductance, rms 2.0 %.
+//!   conductance, rms 2.1 %.
 //! * `neck_gain = 1.0` — Holm's constriction resistance unscaled.
 //!
 //! The two solutions not used in the fit, the ±45° diamond grid and the zigzag

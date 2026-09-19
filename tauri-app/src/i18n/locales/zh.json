@@ -124,7 +124,7 @@
   "cond.model_method_h": "方法。",
   "cond.model_rve": "在 RVE 上求解",
   "cond.model_stats": "网络：节点 {{nodes}}，支路 {{edges}}；PCG 迭代 {{iterations}} 次，残差 {{residual}}；含各方案的总计算时间 {{ms}} ms",
-  "cond.model_validation": "与论文中十一个 ANSYS Maxwell 解相比（d = 0.55 mm；两极板端面之间点阵的电导）：正交铺层点阵 −2.2…+5.0 %（均方根 2.0 %，融合增益即据此拟合），±45° 菱形 −1.8 %，之字形蜂窝 −4.1 %（未参与拟合）；三种拓扑的排序一致。与内置体素有限元相比（10 mm 点阵，hℓ = 0.40 mm，体素 0.07 mm）：−9.4…+3.2 %，面内各情形的排序一致。",
+  "cond.model_validation": "与论文中十一个 ANSYS Maxwell 解相比（d = 0.55 mm；两极板端面之间点阵的电导）：正交铺层点阵 −2.2…+5.0 %（均方根 2.1 %，融合增益即据此拟合），±45° 菱形 −1.8 %，之字形蜂窝 −4.1 %（未参与拟合）；三种拓扑的排序一致。与内置体素有限元相比（10 mm 点阵，hℓ = 0.40 mm，体素 0.07 mm）：−9.4…+3.2 %，面内各情形的排序一致。",
   "cond.model_validation_h": "验证。",
   "cond.needs_desktop": "计算仅在桌面应用中运行。",
   "cond.no_changes": "所计算的方案均未使 σ_eff 提高超过 1.5 %。",

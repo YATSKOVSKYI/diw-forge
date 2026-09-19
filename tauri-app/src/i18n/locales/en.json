@@ -124,7 +124,7 @@
   "cond.model_method_h": "Method.",
   "cond.model_rve": "solved on an RVE",
   "cond.model_stats": "Network: {{nodes}} nodes, {{edges}} branches; PCG iterations: {{iterations}}, residual {{residual}}; total time including the variants: {{ms}} ms",
-  "cond.model_validation": "Against the eleven ANSYS Maxwell solutions of the dissertation (d = 0.55 mm; conductance of the lattice between the plate faces): cross-ply lattices −2.2…+5.0 % (rms 2.0 %; the set the fusion gain was fitted to), ±45° diamond grid −1.8 % and zigzag honeycomb −4.1 % (not used in the fit); the order of the three topologies agrees. Against the built-in voxel FEM (10 mm lattices, hℓ = 0.40 mm, 0.07 mm voxels): −9.4…+3.2 %, with the same order of the in-plane cases.",
+  "cond.model_validation": "Against the eleven ANSYS Maxwell solutions of the dissertation (d = 0.55 mm; conductance of the lattice between the plate faces): cross-ply lattices −2.2…+5.0 % (rms 2.1 %; the set the fusion gain was fitted to), ±45° diamond grid −1.8 % and zigzag honeycomb −4.1 % (not used in the fit); the order of the three topologies agrees. Against the built-in voxel FEM (10 mm lattices, hℓ = 0.40 mm, 0.07 mm voxels): −9.4…+3.2 %, with the same order of the in-plane cases.",
   "cond.model_validation_h": "Validation.",
   "cond.needs_desktop": "The calculation runs in the desktop application.",
   "cond.no_changes": "None of the evaluated variants increases σ_eff by more than 1.5 %.",
