@@ -28,13 +28,15 @@ impl CurrentAxis {
 
 /// The two calibrated constants of the network model.
 ///
-/// Both were fitted to the published FEM of papers 1 and 2 — see the module
-/// documentation for the numbers — and are exposed so a user with a different
-/// ink or printer can re-fit them.
+/// Both were fitted to the Maxwell solutions of the dissertation — see the
+/// module documentation for the numbers — and are exposed so a user with a
+/// different ink or printer can re-fit them.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ModelConstants {
     /// `c_f` in the fusion gain `k_f = 1 + c_f·√(1 − (s/d)²)`: how much
-    /// conducting section a bead gains from the beads it is fused to.
+    /// conducting section a bead gains from the beads that cross it (`s` the
+    /// axis distance to the closest one).  A bead laid along another one gains
+    /// nothing; the two share their lens.
     #[serde(default = "default_fusion_gain")]
     pub fusion_gain: f64,
     /// Multiplier on the inter-layer junction resistance.
@@ -42,7 +44,7 @@ pub struct ModelConstants {
     pub neck_gain: f64,
 }
 
-pub const DEFAULT_FUSION_GAIN: f64 = 0.18;
+pub const DEFAULT_FUSION_GAIN: f64 = 0.21;
 pub const DEFAULT_NECK_GAIN: f64 = 1.0;
 
 fn default_fusion_gain() -> f64 {
@@ -190,6 +192,14 @@ pub struct Robustness {
     pub hot_fraction: f64,
     /// Largest share of the total current through any single junction.
     pub peak_junction_share: f64,
+    /// χ — share of σ_eff that remains when no current may cross between
+    /// layers: the conductance of the continuous in-layer paths that join the
+    /// electrodes, over the whole (`None` unless requested with
+    /// `junction_sensitivity`).  A lattice with a low χ has to pass its
+    /// current through its interlayer contacts and keeps only what their
+    /// quality allows.
+    #[serde(default)]
+    pub junction_free: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

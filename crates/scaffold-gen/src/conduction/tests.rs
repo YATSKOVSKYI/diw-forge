@@ -112,7 +112,7 @@ fn grid_along_its_legs_uses_half_the_material() {
     assert!(r.factors.tortuosity < 1.1, "τ = {}", r.factors.tortuosity);
     assert!(r.factors.utilization > 0.35 && r.factors.utilization < 0.6, "U = {}", r.factors.utilization);
     assert!(r.robustness.dead_fraction > 0.3, "dead = {}", r.robustness.dead_fraction);
-    // Fusion bonus at hℓ/d = 0.91: k_f = 1 + 0.18·√(1 − 0.826).
+    // Fusion bonus at hℓ/d = 0.91: k_f = 1 + 0.21·√(1 − 0.826) near every crossing.
     assert!(r.factors.fusion > 1.04, "K_f = {}", r.factors.fusion);
 }
 
@@ -223,6 +223,128 @@ fn crop_keeps_the_answer_intensive() {
     // side-wall U-turns add rails along the current.
     assert!((small.factors.sigma_ratio / full.factors.sigma_ratio - 1.0).abs() < 0.12,
         "crop {} vs full {}", small.factors.sigma_ratio, full.factors.sigma_ratio);
+}
+
+/// A wall of fused beads stacked along the current conducts through its union
+/// section — the Wiener bound σ_eff = φ·σ_s, η = 1 — and not through the sum
+/// of its beads: stacked beads share their lens instead of gaining section.
+#[test]
+fn stacked_wall_conducts_through_its_union_section() {
+    let (d, s, len) = (0.55f64, 0.45f64, 10.0f64);
+    let paths = (0..3).map(|k| vec![[0.0, 0.0, k as f64 * s], [len, 0.0, k as f64 * s]]).collect();
+    let r = analyze(&Lattice { paths, diameter: d }, &opts(CurrentAxis::X));
+    assert!(r.status.connected);
+    let (rr, half) = (0.5 * d, 0.5 * s);
+    let lens = 2.0 * rr * rr * (half / rr).acos() - half * (4.0 * rr * rr - s * s).sqrt();
+    let a0 = PI * d * d / 4.0;
+    let expect = (3.0 * a0 - 2.0 * lens) / len;
+    assert!((r.conductance / expect - 1.0).abs() < 1e-6, "G {} vs union {expect}", r.conductance);
+    assert!((r.factors.efficiency - 1.0).abs() < 1e-6, "η = {}", r.factors.efficiency);
+    assert_exact(&r);
+}
+
+/// No lay-up conducts better than straight filaments along the current at the
+/// same solid fraction — also not a unidirectional one, whose legs are crossed
+/// only at their turns.
+#[test]
+fn every_lay_up_respects_the_wiener_bound() {
+    for hl in [0.35f32, 0.45, 0.52] {
+        let mut p = grid(false);
+        p.layer_spacing = hl;
+        p.layer_count = 8;
+        let r = analyze(&lattice_from_params(&p), &opts(CurrentAxis::Y));
+        assert!(r.status.connected);
+        assert!(r.factors.efficiency <= 1.0 + 1e-9, "hℓ {hl}: η = {}", r.factors.efficiency);
+        assert!(r.factors.efficiency > 0.85, "hℓ {hl}: η = {}", r.factors.efficiency);
+    }
+    // Two families at ±β to the current both carry it; neither lends the other
+    // idle section, so a small β approaches the bound from below.
+    for beta in [5.0f32, 10.0, 15.0, 20.0] {
+        let mut p = grid(true);
+        p.pattern = ScaffoldPattern::Diamond;
+        p.structure_length = 10.0;
+        p.structure_width = 10.0;
+        p.filament_spacing = 1.2;
+        p.u_shape_width = 1.2;
+        p.layer_spacing = 0.40;
+        p.diamond_angle_1 = 90.0 - beta;
+        p.diamond_angle_2 = 90.0 + beta;
+        let r = analyze(&lattice_from_params(&p), &opts(CurrentAxis::Y));
+        assert!(r.status.connected);
+        assert!(r.factors.efficiency <= 1.0 + 1e-9, "±{beta}°: η = {}", r.factors.efficiency);
+    }
+}
+
+/// A cross-ply whose serpentine ends are carried to the faces conducts, untrimmed,
+/// like the same lattice trimmed through its turns: the plate lies against the
+/// turns and the caps together, not against the two caps of each layer alone.
+#[test]
+fn extended_end_caps_do_not_narrow_the_electrodes() {
+    let mut p = grid(true);
+    p.structure_length = 10.0;
+    p.structure_width = 10.0;
+    p.filament_spacing = 1.2;
+    p.u_shape_width = 1.2;
+    p.layer_spacing = 0.42;
+    p.line_path_radius = 0.29;
+    p.extend_leg_ends = true;
+    let untrimmed = analyze(&lattice_from_params(&p), &opts(CurrentAxis::Y));
+    p.trim_enabled = true;
+    p.trim_applied = true;
+    p.trim_offset = 0.275;
+    p.trim_side = crate::params::TrimSide::Both;
+    let trimmed = analyze(&lattice_from_params(&p), &opts(CurrentAxis::Y));
+    let ratio = untrimmed.factors.sigma_ratio / trimmed.factors.sigma_ratio;
+    assert!((ratio - 1.0).abs() < 0.06, "untrimmed {} vs trimmed {}", untrimmed.factors.sigma_ratio, trimmed.factors.sigma_ratio);
+}
+
+/// The face the conductance is reported over is the envelope the solid fills,
+/// W × ((N − 1)hℓ + d), also when the free ends of the serpentines are carried
+/// to the faces and when the ends are trimmed.
+#[test]
+fn face_is_the_solid_envelope() {
+    for (extend, trim) in [(false, false), (true, false), (true, true), (false, true)] {
+        let mut p = grid(true);
+        p.structure_length = 9.0;
+        p.structure_width = 8.4;
+        p.layer_spacing = 0.42;
+        p.extend_leg_ends = extend;
+        p.line_path_radius = 0.29;
+        p.trim_enabled = trim;
+        p.trim_applied = trim;
+        p.trim_offset = 0.275;
+        p.trim_side = crate::params::TrimSide::BothX;
+        let r = analyze(&lattice_from_params(&p), &opts(CurrentAxis::X));
+        assert!(r.status.connected);
+        let h = (p.layer_count - 1) as f64 * p.layer_spacing as f64 + p.filament_diameter as f64;
+        let face = p.structure_width as f64 * h;
+        assert!(
+            (r.geometry.face_area / face - 1.0).abs() < 1e-4,
+            "extend {extend} trim {trim}: face {} vs W·H {face}",
+            r.geometry.face_area
+        );
+        assert_exact(&r);
+    }
+}
+
+/// With the interlayer contacts removed only the continuous in-layer paths
+/// conduct: nearly everything in a cross-ply measured along a family, little
+/// in a ±45° diamond, whose layers meander between the side faces.
+#[test]
+fn junction_free_share_separates_aligned_from_junction_dependent_lattices() {
+    let o = AnalysisOptions { junction_sensitivity: true, ..opts(CurrentAxis::Y) };
+    let g = analyze(&lattice_from_params(&grid(true)), &o);
+    let mut dp = grid(true);
+    dp.pattern = ScaffoldPattern::Diamond;
+    let dmd = analyze(&lattice_from_params(&dp), &o);
+    let (cg, cd) = (g.robustness.junction_free.unwrap(), dmd.robustness.junction_free.unwrap());
+    assert!(cg > 0.85 && cg <= 1.0, "grid χ = {cg}");
+    assert!(cd < 0.5, "diamond χ = {cd}");
+    // Across the legs of a unidirectional lay-up nothing is left at all.
+    let across = analyze(&lattice_from_params(&grid(false)), &AnalysisOptions { junction_sensitivity: true, ..opts(CurrentAxis::Z) });
+    assert_eq!(across.robustness.junction_free, Some(0.0));
+    // Not requested, not reported.
+    assert!(analyze(&lattice_from_params(&grid(true)), &opts(CurrentAxis::Y)).robustness.junction_free.is_none());
 }
 
 #[test]

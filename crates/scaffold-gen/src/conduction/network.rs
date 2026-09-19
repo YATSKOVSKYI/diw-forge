@@ -9,7 +9,9 @@
 //!   run into each other are fused into a single node.
 //!
 //! The electrodes are the two planes normal to the current that bound the
-//! centre lines; every node on them is held at 1 V or 0 V.
+//! centre lines; every node on them is held at 1 V or 0 V.  Free path ends
+//! carried up to half a bead beyond the turns beside them ("extend end-caps")
+//! press into the same plate as those turns.
 
 use std::f64::consts::PI;
 use std::time::Instant;
@@ -53,6 +55,48 @@ impl Lattice {
 #[inline]
 pub(crate) fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
+}
+
+/// Bounding box of the solid the paths sweep, or `None` when empty.
+///
+/// Every stretch of bead is a cylinder of diameter `d` closed by plane faces:
+/// across its own axis it reaches `d/2·√(1 − t_k²)` beyond its centre line in
+/// direction `k`, along it no further than its end points.  Interior vertices
+/// are joints and reach `d/2` in every direction; the two free ends of a path
+/// are plane caps and reach nowhere beyond their end points.  This is the
+/// envelope the swept solid really has — the centre-line box grown by one
+/// diameter overstates it by `d/2` wherever a free end is carried to the face
+/// ("extend end-caps"), and a trimmed end is a plane face as well.
+pub fn solid_envelope(lat: &Lattice) -> Option<([f64; 3], [f64; 3])> {
+    let r = 0.5 * lat.diameter.max(0.0);
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for path in &lat.paths {
+        if path.len() < 2 {
+            continue;
+        }
+        for (i, w) in path.windows(2).enumerate() {
+            let (a, b) = (w[0], w[1]);
+            let len = dist(a, b);
+            if len <= 1e-12 {
+                continue;
+            }
+            for k in 0..3 {
+                let t = (b[k] - a[k]) / len;
+                let ext = r * (1.0 - t * t).max(0.0).sqrt();
+                lo[k] = lo[k].min(a[k].min(b[k]) - ext);
+                hi[k] = hi[k].max(a[k].max(b[k]) + ext);
+            }
+            // The vertex that joins this stretch to the next one.
+            if i + 2 < path.len() {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(b[k] - r);
+                    hi[k] = hi[k].max(b[k] + r);
+                }
+            }
+        }
+    }
+    lo[0].is_finite().then_some((lo, hi))
 }
 
 // ── Path preparation ────────────────────────────────────────────────────────
@@ -181,8 +225,9 @@ struct Seg {
     free_a: bool,
     free_b: bool,
     planar: bool,
-    /// Closest axis distance to a bead of another level (∞ = none).
-    fused_dist: f64,
+    /// Largest fusion gain a crossing bead of another level gives this one
+    /// (0 = none), before `FUSION_REACH` limits where it applies.
+    fusion: f64,
 }
 
 impl Seg {
@@ -217,6 +262,8 @@ struct Contact {
     footprint: f64,
     neck: f64,
     lens: f64,
+    /// |sin| of the crossing angle (crossings only).
+    sin_t: f64,
 }
 
 struct Dsu(Vec<u32>);
@@ -266,6 +313,8 @@ struct JunctionEdge {
 
 pub(crate) struct Network {
     nodes: Vec<[f64; 3]>,
+    /// The node is the first or last point of a print path (a free end).
+    ends: Vec<bool>,
     beads: Vec<BeadEdge>,
     junctions: Vec<JunctionEdge>,
     d: f64,
@@ -306,6 +355,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
 
     // ── Vertices and segments ───────────────────────────────────────────────
     let mut nodes: Vec<[f64; 3]> = Vec::new();
+    let mut ends: Vec<bool> = Vec::new();
     let mut segs: Vec<Seg> = Vec::new();
     let mut path_length = 0.0;
     for (pi, raw) in lat.paths.iter().enumerate() {
@@ -315,6 +365,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
         }
         let base = nodes.len() as u32;
         nodes.extend_from_slice(&p);
+        ends.extend((0..p.len()).map(|k| k == 0 || k + 1 == p.len()));
         let mut s = 0.0;
         let last = p.len() - 2;
         for k in 0..=last {
@@ -336,7 +387,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                 free_a: k == 0,
                 free_b: k == last,
                 planar: planar && plan > 1e-12,
-                fused_dist: f64::INFINITY,
+                fusion: 0.0,
             });
             s += len;
         }
@@ -357,6 +408,10 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
         }
     }
     let mut contacts: Vec<Contact> = Vec::new();
+    // Per segment: stretches `(u_lo, u_hi, section)` along which it shares a
+    // lens with a bead laid along it; each of the two keeps half of the lens,
+    // so a stacked wall conducts through its union section, not twice it.
+    let mut shared: Vec<Vec<(f64, f64, f64)>> = vec![Vec::new(); segs.len()];
     if !segs.is_empty() {
         let nx = (((xmax - xmin) / cell).floor() as usize + 3).max(1);
         let ny = (((ymax - ymin) / cell).floor() as usize + 3).max(1);
@@ -449,10 +504,20 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                 if level {
                     contacts.push(Contact {
                         seg_p: pi, u_p: u, seg_q: qi, u_q: v, kind: Kind::Merge,
-                        gap: 0.0, r_holm: 0.0, r_body: 0.0, footprint: 0.0, neck: 0.0, lens: 0.0,
+                        gap: 0.0, r_holm: 0.0, r_body: 0.0, footprint: 0.0, neck: 0.0, lens: 0.0, sin_t: 0.0,
                     });
                 } else {
                     let shape = crossing_shape(d, s, sin_t);
+                    // Two beads that cross at θ share their lens.  Currents at
+                    // right angles superpose in it without cost; the component
+                    // along each other's direction, cos²θ of it, is material
+                    // counted twice — each bead keeps half of that part.
+                    let cos2 = (1.0 - sin_t.min(1.0).powi(2)).max(0.0);
+                    if cos2 > 1e-9 && shape.reach > 1e-9 {
+                        let section = 0.5 * shape.lens_volume * cos2 / (2.0 * shape.reach);
+                        shared[pi as usize].push((u - shape.reach, u + shape.reach, section));
+                        shared[qi as usize].push((v - shape.reach, v + shape.reach, section));
+                    }
                     contacts.push(Contact {
                         seg_p: pi,
                         u_p: u,
@@ -465,6 +530,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                         footprint: shape.footprint,
                         neck: shape.neck,
                         lens: shape.lens_volume,
+                        sin_t,
                     });
                 }
             } else {
@@ -486,6 +552,15 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                 }
                 let shape = parallel_shape(d, gap);
                 let span = hi - lo;
+                if !(level && gap < 0.05 * d) {
+                    let on_q = |u: f64| {
+                        let pt = sp.at(u);
+                        ((pt[0] - sq.a[0]) * sq.t[0] + (pt[1] - sq.a[1]) * sq.t[1]).clamp(0.0, sq.len)
+                    };
+                    let (va, vb) = (on_q(lo), on_q(hi));
+                    shared[pi as usize].push((lo, hi, 0.5 * shape.lens_area));
+                    shared[qi as usize].push((va.min(vb), va.max(vb), 0.5 * shape.lens_area));
+                }
                 // A ladder with rungs at both ends of the overlap (trapezoid
                 // weights): stacked walls meet the rest of the lattice at their
                 // end vertices, and a rung only in the middle would leave those
@@ -500,7 +575,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                     if level && gap < 0.05 * d {
                         contacts.push(Contact {
                             seg_p: pi, u_p: u, seg_q: qi, u_q: v, kind: Kind::Merge,
-                            gap, r_holm: 0.0, r_body: 0.0, footprint: 0.0, neck: 0.0, lens: 0.0,
+                            gap, r_holm: 0.0, r_body: 0.0, footprint: 0.0, neck: 0.0, lens: 0.0, sin_t: 0.0,
                         });
                         continue;
                     }
@@ -517,22 +592,36 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                         footprint: shape.chord * piece,
                         neck,
                         lens: shape.lens_area * piece,
+                        sin_t: 0.0,
                     });
                 }
             }
         }
     }
 
-    // Fusion gain comes from the closest bead of another level.
+    // Fusion gain comes from the closest bead of another level that crosses
+    // this one: the crossing bead's material next to the junction widens the
+    // path.  A bead laid *along* another one gains nothing — the two share
+    // their lens, which is counted once below.  The widening reaches
+    // `FUSION_REACH` along the bead either side of a crossing; the cross-ply
+    // lattices the gain was calibrated on (pitch ≤ 2·FUSION_REACH) are covered
+    // end to end, a bead crossed only at its ends is not.
+    let mut crossed: Vec<Vec<f64>> = vec![Vec::new(); segs.len()];
     for c in &contacts {
-        if c.kind == Kind::Merge {
+        if c.kind != Kind::Crossing {
             continue;
         }
-        for si in [c.seg_p, c.seg_q] {
+        // Only the part of the crossing bead that is idle with respect to the
+        // current along this one widens it: all of it at 90°, none of it when
+        // the two run together and carry their own current.
+        let gain = model.fusion_gain * (1.0 - (c.gap / d).powi(2)).max(0.0).sqrt() * c.sin_t * c.sin_t;
+        for (si, u) in [(c.seg_p, c.u_p), (c.seg_q, c.u_q)] {
             let s = &mut segs[si as usize];
-            s.fused_dist = s.fused_dist.min(c.gap);
+            s.fusion = s.fusion.max(gain);
+            crossed[si as usize].push(u);
         }
     }
+    let reach = FUSION_REACH * d;
 
     // ── Split beads at contacts ─────────────────────────────────────────────
     // (u, request) per segment; request k·2 is contact k's P side, k·2+1 its Q side.
@@ -559,6 +648,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                 chain.last().unwrap().1
             } else {
                 nodes.push(seg.at(u));
+                ends.push(false);
                 let id = nodes.len() as u32 - 1;
                 chain.push((u, id));
                 id
@@ -568,21 +658,35 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
         if chain.last().map_or(true, |&(_, n)| n != seg.node_b) {
             chain.push((seg.len, seg.node_b));
         }
-        let kf = if seg.fused_dist < d {
-            1.0 + model.fusion_gain * (1.0 - (seg.fused_dist / d).powi(2)).max(0.0).sqrt()
-        } else {
-            1.0
-        };
+        let kf = 1.0 + seg.fusion;
+        // Stretches of this segment within `reach` of a crossing, merged.
+        let mut near: Vec<(f64, f64)> = Vec::new();
+        let mut us = crossed[si].clone();
+        us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for u in us {
+            let (lo, hi) = ((u - reach).max(0.0), (u + reach).min(seg.len));
+            match near.last_mut() {
+                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                _ => near.push((lo, hi)),
+            }
+        }
         for w in chain.windows(2) {
             let len = w[1].0 - w[0].0;
             if len <= 1e-9 || w[0].1 == w[1].1 {
                 continue;
             }
+            let covered: f64 = near.iter().map(|&(lo, hi)| (w[1].0.min(hi) - w[0].0.max(lo)).max(0.0)).sum();
+            let kf = 1.0 + (kf - 1.0) * (covered / len).min(1.0);
+            // Half of every lens shared with a bead laid along this stretch.
+            let lost: f64 = shared[si]
+                .iter()
+                .map(|&(lo, hi, section)| (w[1].0.min(hi) - w[0].0.max(lo)).max(0.0) * section)
+                .sum();
             beads.push(BeadEdge {
                 a: w[0].1,
                 b: w[1].1,
                 len,
-                kf,
+                kf: (kf - lost / (a0 * len)).max(0.25),
                 path: seg.path,
                 phase: seg.s0 + w[0].0,
             });
@@ -637,6 +741,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
 
     Network {
         nodes,
+        ends,
         beads,
         junctions,
         d,
@@ -679,13 +784,15 @@ struct Solution {
 }
 
 /// Potential with the given junction scale; `None` when the electrodes are not
-/// joined.
+/// joined.  An infinite scale removes the junctions altogether: what is left
+/// conducts only along continuous in-layer paths.
 fn solve_network(
     net: &Network,
     axis: usize,
     source_at_max: bool,
     junction_scale: f64,
 ) -> Result<Solution, &'static str> {
+    let with_junctions = junction_scale.is_finite();
     let n = net.nodes.len();
     let mut used = vec![false; n];
     for b in &net.beads {
@@ -697,16 +804,30 @@ fn solve_network(
         used[j.b as usize] = true;
     }
     let (mut cmin, mut cmax) = (f64::INFINITY, f64::NEG_INFINITY);
+    // The same over the nodes that are not free ends of a path.
+    let (mut imin, mut imax) = (f64::INFINITY, f64::NEG_INFINITY);
     for (i, q) in net.nodes.iter().enumerate() {
         if used[i] {
             cmin = cmin.min(q[axis]);
             cmax = cmax.max(q[axis]);
+            if !net.ends[i] {
+                imin = imin.min(q[axis]);
+                imax = imax.max(q[axis]);
+            }
         }
     }
     if !cmin.is_finite() || cmax - cmin < 1e-6 {
         return Err("empty");
     }
     let tol = (0.05 * net.d).max(1e-4);
+    // A free end carried up to half a bead beyond the turns beside it
+    // ("extend end-caps") is a cap pressed into the same plate as those turns:
+    // the plate lies against the turns, not against the few caps alone.
+    let cap = 0.5 * net.d + tol;
+    let (lo_plane, hi_plane) = (
+        if imin.is_finite() && imin - cmin > tol && imin - cmin <= cap { imin } else { cmin },
+        if imax.is_finite() && cmax - imax > tol && cmax - imax <= cap { imax } else { cmax },
+    );
     // 1 = source, 0 = sink, −1 = free.
     let mut fixed = vec![-1i8; n];
     let (lo_val, hi_val) = if source_at_max { (0i8, 1i8) } else { (1i8, 0i8) };
@@ -715,10 +836,10 @@ fn solve_network(
         if !used[i] {
             continue;
         }
-        if q[axis] <= cmin + tol {
+        if q[axis] <= lo_plane + tol {
             fixed[i] = lo_val;
             n_lo += 1;
-        } else if q[axis] >= cmax - tol {
+        } else if q[axis] >= hi_plane - tol {
             fixed[i] = hi_val;
             n_hi += 1;
         }
@@ -732,8 +853,10 @@ fn solve_network(
     for b in &net.beads {
         dsu.union(b.a, b.b);
     }
-    for j in &net.junctions {
-        dsu.union(j.a, j.b);
+    if with_junctions {
+        for j in &net.junctions {
+            dsu.union(j.a, j.b);
+        }
     }
     let mut has_src = vec![false; n];
     let mut has_snk = vec![false; n];
@@ -804,8 +927,10 @@ fn solve_network(
     for b in &net.beads {
         stamp(b.a, b.b, b.kf * a0 / b.len, &mut trip);
     }
-    for j in &net.junctions {
-        stamp(j.a, j.b, 1.0 / (junction_scale * (j.r_holm + j.r_body)), &mut trip);
+    if with_junctions {
+        for j in &net.junctions {
+            stamp(j.a, j.b, 1.0 / (junction_scale * (j.r_holm + j.r_body)), &mut trip);
+        }
     }
     let a = Csr::from_triplets(free.len(), trip);
 
@@ -858,8 +983,10 @@ fn solve_network(
     for b in &net.beads {
         edge_flux(b.a, b.b, b.kf * a0 / b.len);
     }
-    for j in &net.junctions {
-        edge_flux(j.a, j.b, 1.0 / (junction_scale * (j.r_holm + j.r_body)));
+    if with_junctions {
+        for j in &net.junctions {
+            edge_flux(j.a, j.b, 1.0 / (junction_scale * (j.r_holm + j.r_body)));
+        }
     }
     let current = 0.5 * (inj + col);
     let balance_error = if current.abs() > 1e-300 { (inj - col).abs() / current.abs() } else { 0.0 };
@@ -1002,6 +1129,10 @@ fn gap_near(lat: &Lattice, k: usize, target: f64, reach: f64, lo: f64, hi: f64) 
 /// How much worse a printed junction is taken to be for the sensitivity
 /// check: a poorly fused joint, not a perfect CAD union.
 pub const DEFECT_JUNCTION_SCALE: f64 = 10.0;
+
+/// How far along a bead, in diameters and on either side of a crossing, the
+/// section a crossing adds to it carries current.
+pub const FUSION_REACH: f64 = 2.0;
 
 /// A junction counts as a conduction column for its beads' working density
 /// only when its offset along the drive is at least this share of its length
@@ -1183,18 +1314,21 @@ pub fn analyze(lattice: &Lattice, opts: &AnalysisOptions) -> ConductionReport {
     let p_total = sum_vj2 + p_loss;
 
     // ── Geometry normalisation ──────────────────────────────────────────────
-    // The solid envelope is the centre-line box grown by one bead — except
-    // across a crop, where the cut runs through material and the crop box
-    // itself is the envelope.
+    // The solid envelope is the box the swept beads fill (see
+    // [`solid_envelope`]) — except across a crop, where the cut runs through
+    // material and the crop box itself is the envelope.
     let narrowed = |k: usize| match (&cropped, lattice.bbox()) {
         (Some((_, clo, chi)), Some((olo, ohi))) => clo[k] > olo[k] + 1e-9 || chi[k] < ohi[k] - 1e-9,
         _ => false,
     };
+    let envelope = solid_envelope(lat);
     let face_area = (0..3)
         .filter(|&k| k != axis)
         .map(|k| {
             if narrowed(k) {
                 status.crop_max[k] - status.crop_min[k]
+            } else if let Some((elo, ehi)) = envelope {
+                (ehi[k] - elo[k]).max(0.0)
             } else {
                 (hi[k] - lo[k]).max(0.0) + d
             }
@@ -1275,13 +1409,21 @@ pub fn analyze(lattice: &Lattice, opts: &AnalysisOptions) -> ConductionReport {
         dead_fraction: if vol_all > 0.0 { dead / vol_all } else { 0.0 },
         hot_fraction: if vol_all > 0.0 { hot / vol_all } else { 0.0 },
         peak_junction_share: junction_i.iter().fold(0.0f64, |m, x| m.max(x.abs())) / current,
+        junction_free: None,
     };
     if opts.junction_sensitivity && !net.junctions.is_empty() {
         if let Ok(worse) = solve_network(&net, axis, opts.source_at_max, DEFECT_JUNCTION_SCALE) {
             report.robustness.junction_sensitivity = Some((1.0 - worse.current / current).max(0.0));
         }
+        // No junctions at all: only continuous in-layer paths remain.  By
+        // Rayleigh's monotonicity law this cannot conduct more than the whole.
+        report.robustness.junction_free = Some(match solve_network(&net, axis, opts.source_at_max, f64::INFINITY) {
+            Ok(alone) => (alone.current / current).clamp(0.0, 1.0),
+            Err(_) => 0.0,
+        });
     } else if opts.junction_sensitivity {
         report.robustness.junction_sensitivity = Some(0.0);
+        report.robustness.junction_free = Some(1.0);
     }
 
     // ── Field for drawing ───────────────────────────────────────────────────

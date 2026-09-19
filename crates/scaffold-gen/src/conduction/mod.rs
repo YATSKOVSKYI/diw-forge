@@ -33,24 +33,63 @@
 //! (τ), and power burnt squeezing between layers (β); fusion (K_f) wins some of
 //! it back.
 //!
+//! φ and σ_eff are taken over the envelope the swept solid fills
+//! ([`network::solid_envelope`]), the `W × H` by which the dissertation reduces
+//! every measured and simulated resistance.
+//!
+//! # Junction dependence
+//!
+//! The model joins the layers with ideal (fully bonded) necks.  How much a
+//! printed lattice depends on them is `χ`, the share of σ_eff left when every
+//! interlayer contact is removed — the conductance of the continuous in-layer
+//! paths that join the electrodes (reported with the junction sensitivity).
+//! A cross-ply measured along one family keeps χ ≈ 0.96, the paper 2
+//! honeycomb along its rows 0.75, the ±45° diamond grid 0.14: the one printed
+//! lattice that kept only about half of its ideal conductance is the one that
+//! cannot bypass its junctions.
+//!
+//! # Fusion
+//!
+//! A bead crossed by a bead of the next level conducts as if thicker near the
+//! crossing — the crossing bead's material widens the path over about one
+//! diameter, and the current needs a few more to spread into it.  The gain
+//! `k_f = 1 + c_f·√(1 − (s/d)²)·sin²θ` (`s` the axis distance, `θ` the crossing
+//! angle) is applied within [`network::FUSION_REACH`] = 2 d of every crossing,
+//! so the legs of every cross-ply up to a pitch of 4 d carry it end to end, and
+//! a leg crossed only at its turns does not.  Only the part of the crossing
+//! bead that is idle with respect to the current in this one can widen it —
+//! all of it at 90°, where the gain was calibrated, none of it at 0°.  The rest
+//! of the lens, cos²θ of it, is material the two beads share: each keeps half
+//! of it, and beads laid *along* each other (stacked walls, a turn under the
+//! outer leg of the next layer) share their whole lens.  A wall therefore
+//! conducts through its union section, and no lay-up passes the Wiener bound
+//! η = 1.
+//!
 //! # Calibration
 //!
-//! Two constants, both from the published FEM (ANSYS Maxwell, d = 0.55 mm):
+//! Two constants, both from the Maxwell solutions of the dissertation
+//! (d = 0.55 mm):
 //!
-//! * `fusion_gain = 0.18` — paper 1 found the aligned filaments of a cross-ply
-//!   conduct as a constant section `a_f = 0.279 mm²` (1.17 × π d²/4) at
-//!   hℓ/d ≈ 0.79, and the dissertation series hℓ = 0.35…0.50 follows
-//!   `a_f/a₀ = 1 + c·√(1 − (hℓ/d)²)`.  `c = 0.18` puts the nine published
-//!   cross-ply FEM points within −1…+5 % and the project's voxel FEM within
-//!   a few per cent.
+//! * `fusion_gain = 0.21` — the aligned filaments of a cross-ply conduct as a
+//!   section `a_f` that grows with the overlap of the layers (1.065…1.164 π d²/4
+//!   for hℓ = 0.50…0.35 mm).  0.21 is the least-squares value over the nine
+//!   cross-ply solutions (spacing series as rebuilt, layer-height series,
+//!   orthogonal grid): they come out within −2.2…+5.0 % on the lattice
+//!   conductance, rms 2.0 %.
 //! * `neck_gain = 1.0` — Holm's constriction resistance unscaled.
 //!
-//! `examples/conduction_paper2.rs` prints the comparison with the published
-//! FEM, `examples/conduction_vs_fem.rs` with the voxel solver of `fem-solver`.
-//! One finding worth keeping: the paper 2 honeycomb that Maxwell solved
-//! (`Honey-cumb-test.stp`) carries its current **along the zigzag rows** — the
-//! plates sit on the ends of the rows — not along the bonds its Table 1
-//! suggests.
+//! The two solutions not used in the fit, the ±45° diamond grid and the zigzag
+//! honeycomb, come out at −1.8 % and −4.1 %.  `examples/conduction_paper2.rs`
+//! prints the comparison; `examples/conduction_vs_fem.rs` the one with the
+//! voxel solver of `fem-solver` (10 mm lattices, hℓ = 0.40 mm, 0.07 mm voxels:
+//! −9.4…+3.2 %, the same order of the in-plane cases; the least accurate is
+//! the honeycomb with its bonds along the current, the most junction-bound of them).  Two findings worth keeping: the paper 2
+//! honeycomb that Maxwell solved (`Honey-cumb-test.stp`) carries its current
+//! **along the zigzag rows** — the plates sit on the ends of the rows — not
+//! along the bonds its Table 1 suggests; and the second manuscript interchanges
+//! the currents of its diamond grid and honeycomb (0.325 and 0.350 A; the
+//! solver records give 0.3534 and 0.3248 A), which had made the network look
+//! 7 % off on both.
 
 mod contact;
 pub mod network;
@@ -61,7 +100,7 @@ pub mod advisor;
 #[cfg(test)]
 mod tests;
 
-pub use network::{analyze, Lattice};
+pub use network::{analyze, solid_envelope, Lattice};
 pub use report::*;
 
 use gcode_parser::{ParseResult, SectionType};

@@ -429,6 +429,16 @@ function ContactsBlock({ advice }: { advice: AdvisorReport }) {
       tone: sens > 0.35 ? "bad" : sens > 0.15 ? "warn" : undefined,
     });
   }
+  const chi = b.robustness.junction_free;
+  if (chi !== null && chi !== undefined) {
+    rows.push({
+      sym: "χ",
+      name: t("cond.d_free"),
+      value: fmtPct(chi, 0),
+      def: t("cond.d_free_def"),
+      tone: chi < 0.5 ? "bad" : chi < 0.8 ? "warn" : undefined,
+    });
+  }
   return (
     <div className="space-y-2">
       <Heading>{t("cond.sec_contacts")}</Heading>

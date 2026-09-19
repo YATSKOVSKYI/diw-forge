@@ -61,6 +61,8 @@ export interface CondRobustness {
   dead_fraction: number;
   hot_fraction: number;
   peak_junction_share: number;
+  /** χ — share of σ_eff left with every interlayer contact removed. */
+  junction_free?: number | null;
 }
 
 export interface CondStatus {

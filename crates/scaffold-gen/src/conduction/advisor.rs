@@ -314,30 +314,25 @@ fn evaluate(p: &PShapeScaffoldParams, axis: CurrentAxis, opts: &AdviseOptions, s
 }
 
 /// Swept solid fraction straight from the toolpaths — cheap enough to drive a
-/// bisection.
+/// bisection.  The box is the envelope the swept solid fills, the one the
+/// analysis reports φ over.
 fn quick_density(p: &PShapeScaffoldParams) -> f64 {
     let mut q = *p;
     q.line_path_radius = 0.0;
-    let paths = build_p_shape_toolpaths(&q);
     let d = p.filament_diameter as f64;
-    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    let mut len = 0.0;
-    for tp in &paths {
-        for w in tp.points.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            len += (((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)) as f64).sqrt();
-        }
-        for v in &tp.points {
-            for k in 0..3 {
-                lo[k] = lo[k].min(v[k] as f64);
-                hi[k] = hi[k].max(v[k] as f64);
-            }
-        }
-    }
+    let lattice = network::Lattice {
+        paths: build_p_shape_toolpaths(&q)
+            .into_iter()
+            .map(|tp| tp.points.iter().map(|v| [v[0] as f64, v[1] as f64, v[2] as f64]).collect())
+            .collect(),
+        diameter: d,
+    };
+    let len = lattice.path_length();
+    let Some((lo, hi)) = network::solid_envelope(&lattice) else { return 0.0 };
     if len <= 0.0 {
         return 0.0;
     }
-    let volume: f64 = (0..3).map(|k| hi[k] - lo[k] + d).product();
+    let volume: f64 = (0..3).map(|k| (hi[k] - lo[k]).max(1e-12)).product();
     0.25 * std::f64::consts::PI * d * d * len / volume
 }
 
