@@ -16,6 +16,13 @@ export interface FigStyle {
   axisFont?: number;
   arrowSize?: number;
   axisArrowSize?: number;
+  /**
+   * Multiplies the whole axis triad, geometry and text. Figures of one paper
+   * are printed at different scales (a three-panel strip is scaled down more
+   * than a two-panel figure); this is how their triads are made the same size
+   * on paper.
+   */
+  axisScale?: number;
 }
 
 export interface AxisDir extends Pt {
@@ -44,12 +51,34 @@ export function drawHandle(pt: Pt, k: number): string {
 
 const stripTags = (s: string) => s.replace(/<[^>]*>/g, "").replace(/&[^;]+;/g, "x");
 
+let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined;
+
+/** Width of a label (SVG markup, lines split at "\n") set in the figure face at
+ *  `fs`, as the browser that draws the figure measures it. */
+export function measureLabel(labelSvg: string, fs: number): number {
+  if (measureCtx === undefined) {
+    try {
+      measureCtx =
+        typeof OffscreenCanvas !== "undefined"
+          ? new OffscreenCanvas(8, 8).getContext("2d")
+          : document.createElement("canvas").getContext("2d");
+    } catch {
+      measureCtx = null;
+    }
+  }
+  const lines = labelSvg.split("\n").map((l) => stripTags(l).trim());
+  if (!measureCtx) return Math.max(...lines.map((l) => labelWidth(l, fs)));
+  measureCtx.font = '100px "Times New Roman"';
+  return Math.max(...lines.map((l) => (measureCtx!.measureText(l).width / 100) * fs));
+}
+
 export function labelWidth(labelSvg: string, fs: number): number {
   const plain = stripTags(labelSvg).trim();
   return Math.max(fs * 0.9, plain.length * fs * 0.58);
 }
 
-/** Italic symbol + optional subscript, e.g. h, "p" -> h_p.
+/** Italic symbol + optional subscript, e.g. h, "p" -> h_p. The subscript is a
+ *  label, not a quantity, so it stays upright (ISO 80000-2), as in the text.
  *
  *  The subscript is dropped with `dy` rather than `baseline-shift`. Browsers
  *  honour either; PowerPoint and Illustrator ignore `baseline-shift` and set the
@@ -60,7 +89,7 @@ export function labelWidth(labelSvg: string, fs: number): number {
 export function symTspan(base: string, sub?: string): string {
   const b = `<tspan font-style="italic">${esc(base)}</tspan>`;
   const s = sub
-    ? `<tspan font-style="italic" font-size="0.66em" dy="0.26em">${esc(sub)}</tspan>`
+    ? `<tspan font-size="0.66em" dy="0.26em">${esc(sub)}</tspan>`
     : "";
   return b + s;
 }
@@ -300,7 +329,7 @@ export function axisTriad(
   dirs: { x: AxisDir; y: AxisDir; z: AxisDir },
   st: FigStyle,
 ): string {
-  const k = st.k;
+  const k = st.k * (st.axisScale ?? 1);
   const axisMul = st.axisLine ?? st.line;
   const lw = 0.9 * axisMul * k;
   const fs = (st.axisFont ?? Math.max(8, st.font * 0.85)) * k;
@@ -309,12 +338,15 @@ export function axisTriad(
 
   const hasNormalAxis = Object.values(dirs).some((d) => {
     const screenLen = Math.hypot(d.x, d.y);
-    return screenLen < 0.18 || Math.abs(d.depth) > 0.86;
+    return screenLen < 0.18 || Math.abs(d.depth) > 0.95;
   });
 
   const axis = (d: AxisDir, label: string) => {
     const screenLen = Math.hypot(d.x, d.y);
-    if (screenLen < 0.18 || Math.abs(d.depth) > 0.86) {
+    // An axis within ~18 degrees of the view is drawn as a point or a cross;
+    // one that recedes at an angle keeps its (short) arrow, so an oblique view
+    // does not claim to look straight along it.
+    if (screenLen < 0.18 || Math.abs(d.depth) > 0.95) {
       const r = 5.1 * k * arrowMul;
       const circle = `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${r.toFixed(1)}" fill="none" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
       const mark = d.depth >= 0
@@ -354,21 +386,145 @@ export function axisTriad(
     );
   };
 
-  const origin = hasNormalAxis
-    ? ""
-    : `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${1.8 * k}" fill="${COLOR}"/>`;
-  return `<g>${axis(dirs.z, "z")}${axis(dirs.y, "y")}${axis(dirs.x, "x")}${origin}</g>`;
+  if (hasNormalAxis) {
+    return `<g>${axis(dirs.z, "z")}${axis(dirs.y, "y")}${axis(dirs.x, "x")}</g>`;
+  }
+
+  // Oblique and isometric views. Drawn with equal arrows, a triad of such a
+  // view is a flat star: in a view from the front and a little from above the
+  // receding axis sticks out as far as the other two, and nothing says it goes
+  // into the page. So each arrow is as long as its axis looks in the
+  // projection (sqrt(1 - depth^2) of the longest), the way a cabinet
+  // projection draws its receding axis short - but never under 60 % of the
+  // longest, so it keeps a shaft behind its head. The shafts meet in a clean
+  // joint instead of a dot, are drawn back to front, and every letter keeps
+  // the same clearance from its arrow's tip whichever way the arrow points.
+  // The strokes, heads and letters are those of the plan-view triads.
+  const names = ["x", "y", "z"] as const;
+  const seen = (d: AxisDir) => Math.sqrt(Math.max(0, 1 - Math.min(1, d.depth * d.depth)));
+  const L = { x: seen(dirs.x), y: seen(dirs.y), z: seen(dirs.z) };
+  const maxL = Math.max(L.x, L.y, L.z, 1e-6);
+  const order = [...names].sort((p, q) => dirs[p].depth - dirs[q].depth);
+  const ah = 5.4 * Math.sqrt(axisMul) * k * arrowMul;
+  const aw = 2.2 * Math.sqrt(axisMul) * k * arrowMul;
+  // Letter box and clearance: a horizontal letter sits where the plan views
+  // put it (its centre 9 units past the tip).
+  const gw = 0.5 * fs;
+  const gh = 0.52 * fs;
+  const clear = Math.max(2 * k, 9 * k - gw / 2);
+  let out = "";
+  for (const n of order) {
+    const d = dirs[n];
+    const sl = Math.hypot(d.x, d.y) || 1;
+    const ux = d.x / sl;
+    const uy = d.y / sl;
+    const len = size * (0.6 + 0.4 * (L[n] / maxL));
+    const ex = anchor.x + ux * len;
+    const ey = anchor.y + uy * len;
+    const px = -uy;
+    const py = ux;
+    const lx = ex - ux * ah * 0.5;
+    const ly = ey - uy * ah * 0.5;
+    const ext = (Math.abs(ux) * gw + Math.abs(uy) * gh) / 2;
+    const tx = ex + ux * (clear + ext);
+    const ty = ey + uy * (clear + ext) + 0.3 * fs;
+    out +=
+      `<line x1="${f(anchor.x)}" y1="${f(anchor.y)}" x2="${f(lx)}" y2="${f(ly)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>` +
+      `<polygon points="${f(ex)},${f(ey)} ${f(ex - ux * ah + px * aw)},${f(ey - uy * ah + py * aw)} ${f(ex - ux * ah - px * aw)},${f(ey - uy * ah - py * aw)}" fill="${COLOR}"/>` +
+      `<text x="${f(tx)}" y="${f(ty)}" fill="${COLOR}" font-size="${pt(fs)}" font-style="italic" font-family="${SERIF}" text-anchor="middle">${n}</text>`;
+  }
+  // Round the joint where the three shafts meet (no visible dot).
+  out += `<circle cx="${f(anchor.x)}" cy="${f(anchor.y)}" r="${(lw / 2).toFixed(2)}" fill="${COLOR}"/>`;
+  return `<g>${out}</g>`;
 }
 
 /** A bold panel label like "(a)" placed at the panel's top-left. */
 export function panelLabel(x: number, y: number, text: string, st: FigStyle, customFs?: number): string {
   const fs = (customFs ?? Math.max(st.font, st.font * 1.15)) * st.k;
+  // Never above the sheet: the parentheses rise about 0.7 em over the baseline.
+  y = Math.max(y, 0.78 * fs);
   return `<text x="${f(x)}" y="${f(y)}" font-family="${SERIF}" font-size="${pt(fs)}" font-weight="700" fill="${COLOR}">${esc(text)}</text>`;
 }
 
 /** One embedded raster image panel. */
 export function imagePanel(href: string, x: number, y: number, w: number, h: number): string {
   return `<image href="${href}" xlink:href="${href}" x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" preserveAspectRatio="xMidYMid meet"/>`;
+}
+
+/** Signs the text face (Times New Roman) does not have, and a face that has
+ *  them. Left to itself every reader substitutes its own font for the missing
+ *  glyph, so the diameter sign would look different in the PNG, in Word and in
+ *  PowerPoint. */
+export const SYMBOL_CHARS = /[\u2205\u2295-\u22a1\u2300-\u23ff\u25a0-\u25ff]/;
+export const SYMBOL_FONT = "Cambria";
+
+/**
+ * The figure as it leaves the program, without what only the preview needs.
+ *
+ * The preview draws a selected dimension or callout in blue with a halo and
+ * drag handles, and lays invisible wide strokes over every annotation for the
+ * mouse to catch. None of that belongs in a file: exported with a callout
+ * selected, the figure would carry a blue label. The selection is dropped (its
+ * colour back to ink), the hit strokes and drag attributes removed, and signs
+ * the text face lacks are set in a face that has them.
+ */
+export function exportSvg(svg: string): string {
+  const SELECT = "#2563eb";
+  const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+  if (doc.getElementsByTagName("parsererror").length) return svg;
+  const root = doc.documentElement;
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    if (!el.isConnected) continue;
+    const stroke = el.getAttribute("stroke");
+    const fill = el.getAttribute("fill");
+    // Selection: the halo and the handles.
+    if (stroke === SELECT && (el.getAttribute("stroke-opacity") === "0.18" || el.tagName === "rect")) {
+      el.remove();
+      continue;
+    }
+    // What the mouse catches: wide strokes nobody sees.
+    if (stroke === "transparent" && (fill === null || fill === "none" || fill === "transparent")) {
+      el.remove();
+      continue;
+    }
+    for (const a of ["data-drag", "data-idx", "data-ptr", "data-k", "pointer-events", "cursor"]) el.removeAttribute(a);
+    if ((el.getAttribute("style") ?? "").trim() === "cursor:move") el.removeAttribute("style");
+    if (el.getAttribute("class") === "interactive-dim group") el.removeAttribute("class");
+    if (stroke === SELECT) el.setAttribute("stroke", COLOR);
+    if (fill === SELECT) el.setAttribute("fill", COLOR);
+  }
+  // Handle groups left empty.
+  for (const g of Array.from(root.querySelectorAll("g"))) {
+    if (g.isConnected && !g.children.length && !(g.textContent ?? "").trim()) g.remove();
+  }
+  // Missing signs in a face that has them.
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+  const texts: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) texts.push(n as Text);
+  for (const t of texts) {
+    const s = t.data;
+    const parent = t.parentElement;
+    if (!parent || !SYMBOL_CHARS.test(s)) continue;
+    if (parent.tagName === "tspan" && parent.getAttribute("font-family")?.startsWith(SYMBOL_FONT)) continue;
+    const frag = doc.createDocumentFragment();
+    let buf = "";
+    const flush = () => {
+      if (buf) frag.appendChild(doc.createTextNode(buf));
+      buf = "";
+    };
+    for (const ch of Array.from(s)) {
+      if (SYMBOL_CHARS.test(ch)) {
+        flush();
+        const sp = doc.createElementNS("http://www.w3.org/2000/svg", "tspan");
+        sp.setAttribute("font-family", `${SYMBOL_FONT}, Cambria Math, Segoe UI Symbol, serif`);
+        sp.textContent = ch;
+        frag.appendChild(sp);
+      } else buf += ch;
+    }
+    flush();
+    parent.replaceChild(frag, t);
+  }
+  return new XMLSerializer().serializeToString(doc);
 }
 
 /** Assemble the final SVG document. Width/height are expressed as inches. */
@@ -379,15 +535,22 @@ export function assembleFigureSvg(o: {
   body: string;
   title?: string;
   titlePt?: number;
+  /** Page colour under the panels; none = transparent. */
+  background?: string;
 }): string {
   const tPt = o.titlePt ?? 12;
+  // A subscript at the depth Word and PowerPoint give it (a quarter of its own
+  // size below the baseline), so h_p in a figure matches h_p in the text and
+  // in the figure's PowerPoint copy. The browser's `sub` sits much lower.
+  const body = o.body.replace(/baseline-shift="sub"/g, 'baseline-shift="-0.25em"');
   const title = o.title
     ? `<text x="${f(o.w / 2)}" y="${f(tPt * 1.8)}" text-anchor="middle" font-family="${SERIF}" font-size="${pt(tPt)}" font-weight="600" fill="${COLOR}">${esc(o.title)}</text>`
     : "";
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
     `width="${(o.w / 72).toFixed(3)}in" height="${(o.h / 72).toFixed(3)}in" viewBox="0 0 ${o.w} ${o.h}">` +
-    o.images + title + o.body +
+    (o.background ? `<rect x="0" y="0" width="${o.w}" height="${o.h}" fill="${o.background}"/>` : "") +
+    o.images + title + body +
     `</svg>`
   );
 }

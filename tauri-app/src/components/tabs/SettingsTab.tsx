@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ImagePlus, Sun, Moon, Globe, RotateCcw, Printer } from "lucide-react";
+import { PrintStartSettings } from "@/components/PrintPreparation";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
@@ -170,8 +171,7 @@ export function SettingsTab() {
         <p className="text-[10px] leading-relaxed text-muted-foreground">
           {t("settings.bed_axis_hint", "A moving-bed axis is reversed automatically because bed motion is opposite to nozzle-relative toolpath motion. Additional inversion corrects controller or wiring orientation.")}
         </p>
-        <Switch label={t("settings.home_before_print", "Home before print (G28)")} checked={printerProfile.home_before_print}
-          onChange={(home_before_print) => setPrinterProfile({ home_before_print })} />
+        <PrintStartSettings profile={printerProfile} onChange={setPrinterProfile} />
         <Switch label={t("settings.disable_motors", "Disable motors after print (M84)")} checked={printerProfile.disable_motors_after_print}
           onChange={(disable_motors_after_print) => setPrinterProfile({ disable_motors_after_print })} />
         <Button variant="outline" size="sm" full icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={resetPrinterProfile}>

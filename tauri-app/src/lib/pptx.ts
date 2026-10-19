@@ -17,6 +17,8 @@
 // are a few kilobytes and the images are already compressed, so deflating would
 // buy almost nothing and cost a dependency.
 
+import { SYMBOL_CHARS, SYMBOL_FONT } from "./figureSvg";
+
 /** English Metric Units — the unit PowerPoint measures everything in. */
 const EMU_PER_IN = 914400;
 const EMU_PER_PT = EMU_PER_IN / 72;
@@ -97,6 +99,624 @@ export function buildPptx(o: PptxFigure): Uint8Array {
   return zipStore(files);
 }
 
+// ─────────────────────────── the editable deck ──────────────────────────────
+//
+// The picture-with-SVG deck above keeps the figure vector, but in PowerPoint it
+// is still one picture. Ungroup it and Office converts the SVG by itself, and
+// that conversion is not reliable: text comes apart letter by letter, the
+// subscripts drop onto the baseline, fonts are substituted. A figure a
+// co-author is meant to edit has to arrive as PowerPoint's own objects, so this
+// walks the figure's SVG and writes each element as the DrawingML object that
+// means the same thing:
+//   image                    -> picture (the rendered model, PNG);
+//   line                     -> straight connector;
+//   polygon, polyline, path  -> freeform (custom geometry), filled or stroked;
+//   circle, ellipse, rect    -> ellipse, rectangle;
+//   text                     -> one text box per line, with runs for italic,
+//                               bold, sub- and superscripts, placed so that the
+//                               baseline falls where the SVG puts it;
+//   g                        -> group, so a callout or a dimension moves as one.
+// The whole figure is one group; ungrouped, every part is an ordinary shape
+// with ordinary text, and nothing moves.
+//
+// PowerPoint does not scale text or line widths with a group, so the figure is
+// written at the size it will have: `widthPt` is its width on the slide, and at
+// the width it is printed at, the font sizes PowerPoint shows are the printed
+// ones.
+
+export interface EditablePptxInput {
+  /** Standalone figure SVG (images as data: URLs), as `exportSvg` gives it. */
+  svg: string;
+  /** Width of the figure on the slide, points. */
+  widthPt: number;
+  title: string;
+  /** `figure` (default): the slide is the figure. Otherwise a standard slide
+   *  with the figure centred on it, made smaller only if it does not fit. */
+  slide?: SlideSize;
+  /** Shown as the file's author. */
+  author?: string;
+}
+
+interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+interface Rgba {
+  hex: string;
+  alpha: number;
+}
+
+interface Run {
+  text: string;
+  italic: boolean;
+  bold: boolean;
+  /** -1 subscript, +1 superscript, 0 on the baseline. */
+  shift: number;
+  color: Rgba;
+  font: string;
+}
+
+/** Ascent and descent of the faces the figures use, in em (the Windows
+ *  metrics PowerPoint lays a line out with). The line box runs from the
+ *  largest ascent above the baseline to the largest descent below it, and a
+ *  box anchored at its middle centres that. */
+const FONT_V: Record<string, [number, number]> = {
+  "Times New Roman": [0.891, 0.216],
+  Arial: [0.905, 0.212],
+  Cambria: [0.95, 0.222],
+};
+
+const NAMED: Record<string, string> = { white: "ffffff", black: "000000", red: "ff0000", blue: "0000ff", none: "" };
+
+function parseColour(v: string | null | undefined): Rgba | null {
+  if (!v) return null;
+  v = v.trim().toLowerCase();
+  if (v === "none" || v === "transparent") return null;
+  if (NAMED[v]) return { hex: NAMED[v], alpha: 1 };
+  let m = /^#([0-9a-f]{6})$/.exec(v);
+  if (m) return { hex: m[1], alpha: 1 };
+  m = /^#([0-9a-f]{3})$/.exec(v);
+  if (m) return { hex: m[1].split("").map((c) => c + c).join(""), alpha: 1 };
+  m = /^rgba?\(([^)]+)\)$/.exec(v);
+  if (m) {
+    const p = m[1].split(",").map((t) => parseFloat(t));
+    const hex = p
+      .slice(0, 3)
+      .map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, "0"))
+      .join("");
+    return { hex, alpha: p.length > 3 ? p[3] : 1 };
+  }
+  return null;
+}
+
+/** The first face of a font-family list, as Office names it. */
+function faceOf(family: string | null): string {
+  const first = (family ?? "Times New Roman").split(",")[0].trim().replace(/^['"]|['"]$/g, "");
+  if (/^times|^serif$/i.test(first)) return "Times New Roman";
+  if (/^(arial|helvetica|sans-serif)$/i.test(first)) return "Arial";
+  return first;
+}
+
+/** Text width in em for a face, measured by the browser the SVG was drawn in. */
+const measureEm = (() => {
+  let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+  try {
+    ctx =
+      typeof OffscreenCanvas !== "undefined"
+        ? new OffscreenCanvas(8, 8).getContext("2d")
+        : typeof document !== "undefined"
+        ? document.createElement("canvas").getContext("2d")
+        : null;
+  } catch {
+    ctx = null;
+  }
+  return (text: string, face: string, italic: boolean, bold: boolean): number => {
+    if (!ctx) return text.length * 0.5;
+    ctx.font = `${italic ? "italic " : ""}${bold ? "bold " : ""}100px "${face}"`;
+    return ctx.measureText(text).width / 100;
+  };
+})();
+
+export function buildEditablePptx(o: EditablePptxInput): Uint8Array {
+  const doc = new DOMParser().parseFromString(o.svg, "image/svg+xml");
+  const root = doc.documentElement;
+  const vb = (root.getAttribute("viewBox") ?? "").split(/[\s,]+/).map(Number);
+  const hasVb = vb.length === 4 && vb[2] > 0 && vb[3] > 0;
+  const vbX = hasVb ? vb[0] : 0;
+  const vbY = hasVb ? vb[1] : 0;
+  const vbW = hasVb ? vb[2] : parseFloat(root.getAttribute("width") ?? "720");
+  const vbH = hasVb ? vb[3] : parseFloat(root.getAttribute("height") ?? "540");
+
+  // Slide and placement.
+  const kind = o.slide ?? "figure";
+  let s = o.widthPt / vbW; // points per SVG unit
+  let slideW = o.widthPt;
+  let slideH = vbH * s;
+  let offX = 0;
+  let offY = 0;
+  if (kind !== "figure") {
+    const sl = SLIDE_SIZES[kind];
+    const fit = Math.min(1, (sl.w * 0.96) / slideW, (sl.h * 0.96) / slideH);
+    s *= fit;
+    offX = (sl.w - vbW * s) / 2;
+    offY = (sl.h - vbH * s) / 2;
+    slideW = sl.w;
+    slideH = sl.h;
+  }
+  const EMU = (pt: number) => Math.round(pt * EMU_PER_PT);
+  const X = (u: number) => EMU(offX + (u - vbX) * s);
+  const Y = (u: number) => EMU(offY + (u - vbY) * s);
+  const L = (u: number) => Math.max(0, EMU(u * s)); // a length
+
+  const media: Uint8Array[] = [];
+  let nextId = 2;
+  const nid = () => nextId++;
+
+  // ── styles ──
+  const inherited = (el: Element, name: string): string | null => {
+    for (let e: Element | null = el; e; e = e.parentElement) {
+      const v = e.getAttribute(name);
+      if (v !== null && v !== "inherit") return v;
+      if (e === root) break;
+    }
+    return null;
+  };
+  const opacity = (el: Element, kind: "fill" | "stroke") => {
+    let op = parseFloat(inherited(el, `${kind}-opacity`) ?? "1");
+    for (let e: Element | null = el; e; e = e.parentElement) {
+      op *= parseFloat(e.getAttribute("opacity") ?? "1");
+      if (e === root) break;
+    }
+    return op;
+  };
+  const solid = (c: Rgba, op = 1) => {
+    const a = Math.round(Math.max(0, Math.min(1, c.alpha * op)) * 100000);
+    return `<a:solidFill><a:srgbClr val="${c.hex.toUpperCase()}">${a < 100000 ? `<a:alpha val="${a}"/>` : ""}</a:srgbClr></a:solidFill>`;
+  };
+  const strokeOf = (el: Element) => {
+    const c = parseColour(inherited(el, "stroke"));
+    const w = parseFloat(inherited(el, "stroke-width") ?? "1");
+    return c && w > 0 ? { c, w } : null;
+  };
+  const fillOf = (el: Element) => parseColour(inherited(el, "fill") ?? "#000000");
+  const lnXml = (el: Element) => {
+    const st = strokeOf(el);
+    if (!st) return "<a:ln><a:noFill/></a:ln>";
+    const cap = inherited(el, "stroke-linecap");
+    const join = inherited(el, "stroke-linejoin");
+    const dash = inherited(el, "stroke-dasharray");
+    let dashXml = '<a:prstDash val="solid"/>';
+    if (dash && dash !== "none") {
+      const d = dash.split(/[\s,]+/).map(Number).filter((x) => x > 0);
+      if (d.length >= 2) {
+        // Dash and gap in thousandths of a percent of the line width.
+        const pc = (x: number) => Math.max(1000, Math.round((x / st.w) * 100000));
+        dashXml = `<a:custDash><a:ds d="${pc(d[0])}" sp="${pc(d[1])}"/></a:custDash>`;
+      }
+    }
+    return (
+      `<a:ln w="${L(st.w)}" cap="${cap === "round" ? "rnd" : cap === "square" ? "sq" : "flat"}">` +
+      solid(st.c, opacity(el, "stroke")) +
+      dashXml +
+      (join === "round" ? "<a:round/>" : join === "bevel" ? "<a:bevel/>" : '<a:miter lim="800000"/>') +
+      "</a:ln>"
+    );
+  };
+  const fillXml = (el: Element) => {
+    const c = fillOf(el);
+    return c ? solid(c, opacity(el, "fill")) : "<a:noFill/>";
+  };
+  const num = (el: Element, n: string) => parseFloat(el.getAttribute(n) ?? "0") || 0;
+
+  // ── geometry ──
+  const xfrm = (b: Box, flip = "") =>
+    `<a:xfrm${flip}><a:off x="${X(b.x0)}" y="${Y(b.y0)}"/><a:ext cx="${L(b.x1 - b.x0)}" cy="${L(b.y1 - b.y0)}"/></a:xfrm>`;
+  const spXml = (name: string, b: Box, geom: string, fill: string, ln: string) => {
+    const id = nid();
+    return (
+      `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xesc(name)} ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>` +
+      `<p:spPr>${xfrm(b)}${geom}${fill}${ln}</p:spPr></p:sp>`
+    );
+  };
+  type Seg = ["M" | "L", number, number] | ["C", number, number, number, number, number, number] | ["Z"];
+  const custGeom = (segs: Seg[], b: Box) => {
+    const w = Math.max(1, L(b.x1 - b.x0));
+    const h = Math.max(1, L(b.y1 - b.y0));
+    const px = (x: number) => Math.min(w, Math.max(0, L(x - b.x0)));
+    const py = (y: number) => Math.min(h, Math.max(0, L(y - b.y0)));
+    const p = (x: number, y: number) => `<a:pt x="${px(x)}" y="${py(y)}"/>`;
+    let path = "";
+    for (const sg of segs) {
+      if (sg[0] === "M") path += `<a:moveTo>${p(sg[1], sg[2])}</a:moveTo>`;
+      else if (sg[0] === "L") path += `<a:lnTo>${p(sg[1], sg[2])}</a:lnTo>`;
+      else if (sg[0] === "C") path += `<a:cubicBezTo>${p(sg[1], sg[2])}${p(sg[3], sg[4])}${p(sg[5], sg[6])}</a:cubicBezTo>`;
+      else path += "<a:close/>";
+    }
+    return (
+      '<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/>' +
+      `<a:pathLst><a:path w="${w}" h="${h}">${path}</a:path></a:pathLst></a:custGeom>`
+    );
+  };
+  const boxOfSegs = (segs: Seg[]): Box | null => {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const sg of segs) {
+      for (let i = 1; i + 1 < sg.length; i += 2) {
+        xs.push(sg[i] as number);
+        ys.push(sg[i + 1] as number);
+      }
+    }
+    if (!xs.length) return null;
+    return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  };
+  /** SVG path data -> moves, lines, cubics, closes (absolute). Arcs are drawn
+   *  as their chord; the figure code does not write any. */
+  const parsePath = (d: string): Seg[] => {
+    const out: Seg[] = [];
+    const re = /([MLHVCSQTAZmlhvcsqtaz])([^MLHVCSQTAZmlhvcsqtaz]*)/g;
+    let cx = 0, cy = 0, sx = 0, sy = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(d))) {
+      const c = m[1];
+      const rel = c === c.toLowerCase();
+      const n = (m[2].match(/-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) ?? []).map(Number);
+      const C = c.toUpperCase();
+      if (C === "Z") {
+        out.push(["Z"]);
+        cx = sx;
+        cy = sy;
+        continue;
+      }
+      const step = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7 }[C] ?? 2;
+      for (let i = 0; i + step <= n.length; i += step) {
+        const a = n.slice(i, i + step);
+        const ox = rel ? cx : 0;
+        const oy = rel ? cy : 0;
+        if (C === "M" || C === "L" || C === "T") {
+          const x = a[0] + ox, y = a[1] + oy;
+          out.push([C === "M" && i === 0 ? "M" : "L", x, y]);
+          if (C === "M" && i === 0) {
+            sx = x;
+            sy = y;
+          }
+          cx = x;
+          cy = y;
+        } else if (C === "H") {
+          cx = a[0] + (rel ? cx : 0);
+          out.push(["L", cx, cy]);
+        } else if (C === "V") {
+          cy = a[0] + (rel ? cy : 0);
+          out.push(["L", cx, cy]);
+        } else if (C === "C") {
+          out.push(["C", a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy, a[4] + ox, a[5] + oy]);
+          cx = a[4] + ox;
+          cy = a[5] + oy;
+        } else if (C === "Q") {
+          const qx = a[0] + ox, qy = a[1] + oy, x = a[2] + ox, y = a[3] + oy;
+          out.push(["C", cx + (2 / 3) * (qx - cx), cy + (2 / 3) * (qy - cy), x + (2 / 3) * (qx - x), y + (2 / 3) * (qy - y), x, y]);
+          cx = x;
+          cy = y;
+        } else if (C === "S") {
+          out.push(["C", cx, cy, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy]);
+          cx = a[2] + ox;
+          cy = a[3] + oy;
+        } else if (C === "A") {
+          cx = a[5] + ox;
+          cy = a[6] + oy;
+          out.push(["L", cx, cy]);
+        }
+      }
+    }
+    return out;
+  };
+  const union = (a: Box | null, b: Box | null): Box | null =>
+    !a ? b : !b ? a : { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
+
+  // ── text ──
+  const runsOf = (
+    el: Element,
+    base: { italic: boolean; bold: boolean; shift: number; font: string; color: Rgba },
+    out: Run[],
+  ) => {
+    for (const n of Array.from(el.childNodes)) {
+      if (n.nodeType === 3) {
+        const t = n.textContent ?? "";
+        if (t) out.push({ text: t, ...base });
+      } else if (n.nodeType === 1) {
+        const c = n as Element;
+        const fs = c.getAttribute("font-style");
+        const fw = c.getAttribute("font-weight");
+        const bs = c.getAttribute("baseline-shift");
+        const dy = c.hasAttribute("x") ? 0 : parseFloat(c.getAttribute("dy") ?? "0") || 0;
+        const shift =
+          bs === "sub" || (bs !== null && parseFloat(bs) < 0) || dy > 0
+            ? -1
+            : bs === "super" || (bs !== null && parseFloat(bs) > 0) || dy < 0
+            ? 1
+            : base.shift;
+        runsOf(
+          c,
+          {
+            italic: fs ? fs === "italic" : base.italic,
+            bold: fw ? fw === "bold" || parseInt(fw, 10) >= 600 : base.bold,
+            shift,
+            font: c.getAttribute("font-family") ? faceOf(c.getAttribute("font-family")) : base.font,
+            color: parseColour(c.getAttribute("fill")) ?? base.color,
+          },
+          out,
+        );
+      }
+    }
+  };
+  const textShape = (runs: Run[], x: number, y: number, fs: number, anchor: string, name: string) => {
+    const wEm = runs.reduce((t, r) => t + measureEm(r.text, r.font, r.italic, r.bold) * (r.shift ? 0.66 : 1), 0);
+    const pad = 0.15 * fs;
+    const w = wEm * fs + 2 * pad;
+    const h = 1.3 * fs;
+    const asc = Math.max(...runs.map((r) => (FONT_V[r.font] ?? FONT_V["Times New Roman"])[0]));
+    const desc = Math.max(...runs.map((r) => (FONT_V[r.font] ?? FONT_V["Times New Roman"])[1]));
+    const cy = y - ((asc - desc) / 2) * fs;
+    const x0 = anchor === "middle" ? x - w / 2 : anchor === "end" ? x - w + pad : x - pad;
+    const b: Box = { x0, y0: cy - h / 2, x1: x0 + w, y1: cy + h / 2 };
+    const algn = anchor === "middle" ? "ctr" : anchor === "end" ? "r" : "l";
+    // hundredths of a point, rounded to 0.1 pt: 9.99 and 10.01 are the same size on paper
+    const sz = Math.max(100, Math.round(fs * s * 10) * 10);
+    const ins = L(pad);
+    const rXml = runs
+      .map((r) => {
+        const f = xesc(r.font);
+        return (
+          `<a:r><a:rPr lang="en-US" sz="${sz}" b="${r.bold ? 1 : 0}" i="${r.italic ? 1 : 0}"` +
+          (r.shift < 0 ? ' baseline="-25000"' : r.shift > 0 ? ' baseline="30000"' : "") +
+          ' dirty="0">' +
+          solid(r.color) +
+          `<a:latin typeface="${f}"/><a:ea typeface="${f}"/><a:cs typeface="${f}"/><a:sym typeface="${f}"/>` +
+          `</a:rPr><a:t>${xesc(r.text)}</a:t></a:r>`
+        );
+      })
+      .join("");
+    const id = nid();
+    const xml =
+      `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xesc(name)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>` +
+      `<p:spPr>${xfrm(b)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>` +
+      `<p:txBody><a:bodyPr wrap="none" lIns="${ins}" tIns="0" rIns="${ins}" bIns="0" anchor="ctr" anchorCtr="0" rtlCol="0"><a:noAutofit/></a:bodyPr>` +
+      `<a:lstStyle/><a:p><a:pPr algn="${algn}"><a:lnSpc><a:spcPct val="100000"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef><a:spcAft><a:spcPts val="0"/></a:spcAft></a:pPr>` +
+      `${rXml}<a:endParaRPr lang="en-US" sz="${sz}" dirty="0"/></a:p></p:txBody></p:sp>`;
+    return { xml, box: b };
+  };
+  const textXml = (c: Element): { xml: string; box: Box | null } => {
+    const fs = parseFloat(inherited(c, "font-size") ?? "12");
+    const face = faceOf(inherited(c, "font-family"));
+    const anchor = inherited(c, "text-anchor") ?? "start";
+    const base = {
+      italic: (inherited(c, "font-style") ?? "") === "italic",
+      bold: /bold|[6-9]00/.test(inherited(c, "font-weight") ?? ""),
+      shift: 0,
+      font: face,
+      color: fillOf(c) ?? { hex: "000000", alpha: 1 },
+    };
+    // Lines: a tspan with its own x starts one (moved down by its dy).
+    const x0 = num(c, "x");
+    let y = num(c, "y");
+    const lines: { x: number; y: number; runs: Run[] }[] = [{ x: x0, y, runs: [] }];
+    for (const n of Array.from(c.childNodes)) {
+      const el = n.nodeType === 1 ? (n as Element) : null;
+      if (el && el.tagName.toLowerCase() === "tspan" && el.hasAttribute("x")) {
+        y += parseFloat(el.getAttribute("dy") ?? "0") || 0;
+        const nx = parseFloat(el.getAttribute("x") ?? "0");
+        let line = lines[lines.length - 1];
+        if (line.runs.length) {
+          line = { x: nx, y, runs: [] };
+          lines.push(line);
+        }
+        line.x = nx;
+        line.y = y;
+        const wrap = doc.createElementNS("http://www.w3.org/2000/svg", "g");
+        const cl = el.cloneNode(true) as Element;
+        cl.removeAttribute("dy");
+        cl.removeAttribute("x");
+        wrap.appendChild(cl);
+        runsOf(wrap, base, line.runs);
+      } else {
+        const wrap = doc.createElementNS("http://www.w3.org/2000/svg", "g");
+        wrap.appendChild(n.cloneNode(true));
+        runsOf(wrap, base, lines[lines.length - 1].runs);
+      }
+    }
+    let xml = "";
+    let box: Box | null = null;
+    for (const ln of lines) {
+      // Signs the face lacks, in a face that has them (as `exportSvg` does).
+      const runs: Run[] = [];
+      for (const r of ln.runs) {
+        let buf = "";
+        for (const ch of Array.from(r.text)) {
+          if (SYMBOL_CHARS.test(ch) && r.font !== SYMBOL_FONT) {
+            if (buf) runs.push({ ...r, text: buf });
+            buf = "";
+            runs.push({ ...r, text: ch, font: SYMBOL_FONT });
+          } else buf += ch;
+        }
+        if (buf) runs.push({ ...r, text: buf });
+      }
+      if (!runs.some((r) => r.text.trim())) continue;
+      // Leading and trailing blanks would move the text in its box.
+      runs[0] = { ...runs[0], text: runs[0].text.replace(/^\s+/, "") };
+      runs[runs.length - 1] = { ...runs[runs.length - 1], text: runs[runs.length - 1].text.replace(/\s+$/, "") };
+      const label = runs.map((r) => r.text).join("").slice(0, 40);
+      const r = textShape(runs.filter((q) => q.text), ln.x, ln.y, fs, anchor, label);
+      xml += r.xml;
+      box = union(box, r.box);
+    }
+    return { xml, box };
+  };
+
+  // ── the walk ──
+  const countShapes = (xml: string) => (xml.match(/<p:(sp|cxnSp|pic|grpSp)>/g) ?? []).length;
+  const groupXml = (inner: string, b: Box, name: string) => {
+    const id = nid();
+    const ext = `<a:off x="${X(b.x0)}" y="${Y(b.y0)}"/><a:ext cx="${L(b.x1 - b.x0)}" cy="${L(b.y1 - b.y0)}"/>`;
+    const ch = `<a:chOff x="${X(b.x0)}" y="${Y(b.y0)}"/><a:chExt cx="${L(b.x1 - b.x0)}" cy="${L(b.y1 - b.y0)}"/>`;
+    return (
+      `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${id}" name="${xesc(name)}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
+      `<p:grpSpPr><a:xfrm>${ext}${ch}</a:xfrm></p:grpSpPr>${inner}</p:grpSp>`
+    );
+  };
+  const walk = (el: Element): { xml: string; box: Box | null } => {
+    let xml = "";
+    let box: Box | null = null;
+    const add = (r: { xml: string; box: Box | null }) => {
+      xml += r.xml;
+      box = union(box, r.box);
+    };
+    for (const c of Array.from(el.children)) {
+      const tag = c.tagName.toLowerCase();
+      if (tag === "g") {
+        const r = walk(c);
+        if (!r.xml) continue;
+        if (countShapes(r.xml) <= 1 || !r.box) {
+          add(r);
+          continue;
+        }
+        add({ xml: groupXml(r.xml, r.box, c.getAttribute("data-dim-id") ?? `Group ${nextId}`), box: r.box });
+      } else if (tag === "image") {
+        const href = c.getAttribute("href") ?? c.getAttribute("xlink:href") ?? "";
+        const m = /^data:image\/png;base64,(.*)$/.exec(href);
+        if (!m) continue;
+        const bytes = Uint8Array.from(atob(m[1]), (ch) => ch.charCodeAt(0));
+        // The raster is fitted into its box, aspect kept, centred ("meet").
+        const pw = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+        const ph = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+        const x = num(c, "x"), y = num(c, "y"), w = num(c, "width"), h = num(c, "height");
+        const par = c.getAttribute("preserveAspectRatio") ?? "xMidYMid meet";
+        const k = pw > 0 && ph > 0 && !/none/.test(par) ? Math.min(w / pw, h / ph) : 0;
+        const dw = k ? pw * k : w;
+        const dh = k ? ph * k : h;
+        const full: Box = { x0: x + (w - dw) / 2, y0: y + (h - dh) / 2, x1: x + (w + dw) / 2, y1: y + (h + dh) / 2 };
+        // The panels of a figure are laid out on a sheet that can be wider than
+        // what is exported (a cropped viewBox): a raster reaching past the edge
+        // is cropped to it, so no picture sticks out of the slide.
+        const b: Box = {
+          x0: Math.max(full.x0, vbX),
+          y0: Math.max(full.y0, vbY),
+          x1: Math.min(full.x1, vbX + vbW),
+          y1: Math.min(full.y1, vbY + vbH),
+        };
+        if (b.x1 <= b.x0 || b.y1 <= b.y0) continue;
+        const fw = full.x1 - full.x0;
+        const fh = full.y1 - full.y0;
+        const cut = [(b.x0 - full.x0) / fw, (b.y0 - full.y0) / fh, (full.x1 - b.x1) / fw, (full.y1 - b.y1) / fh].map((v) =>
+          Math.max(0, Math.round(v * 100000)),
+        );
+        const srcRect = cut.some((v) => v > 0) ? `<a:srcRect l="${cut[0]}" t="${cut[1]}" r="${cut[2]}" b="${cut[3]}"/>` : "";
+        media.push(bytes);
+        const rid = `rId${media.length + 1}`;
+        const id = nid();
+        add({
+          xml:
+            `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Render ${media.length}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
+            `<p:blipFill><a:blip r:embed="${rid}"/>${srcRect}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+            `<p:spPr>${xfrm(b)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`,
+          box: b,
+        });
+      } else if (tag === "line") {
+        if (!strokeOf(c)) continue;
+        const x1 = num(c, "x1"), y1 = num(c, "y1"), x2 = num(c, "x2"), y2 = num(c, "y2");
+        const b: Box = { x0: Math.min(x1, x2), y0: Math.min(y1, y2), x1: Math.max(x1, x2), y1: Math.max(y1, y2) };
+        const flip = (x2 < x1 ? ' flipH="1"' : "") + (y2 < y1 ? ' flipV="1"' : "");
+        const id = nid();
+        add({
+          xml:
+            `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="Line ${id}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+            `<p:spPr>${xfrm(b, flip)}<a:prstGeom prst="line"><a:avLst/></a:prstGeom>${lnXml(c)}</p:spPr></p:cxnSp>`,
+          box: b,
+        });
+      } else if (tag === "polygon" || tag === "polyline" || tag === "path") {
+        const closedShape = tag === "polygon";
+        let segs: Seg[];
+        if (tag === "path") segs = parsePath(c.getAttribute("d") ?? "");
+        else {
+          const v = (c.getAttribute("points") ?? "").trim().split(/[\s,]+/).map(Number);
+          segs = [];
+          for (let i = 0; i + 1 < v.length; i += 2) segs.push([i ? "L" : "M", v[i], v[i + 1]]);
+          if (closedShape) segs.push(["Z"]);
+        }
+        const b = boxOfSegs(segs);
+        if (!b || segs.length < 2) continue;
+        const filled = tag !== "polyline" && fillOf(c) !== null;
+        if (!filled && !strokeOf(c)) continue;
+        add({
+          xml: spXml(filled ? "Shape" : "Line", b, custGeom(segs, b), filled ? fillXml(c) : "<a:noFill/>", lnXml(c)),
+          box: b,
+        });
+      } else if (tag === "circle" || tag === "ellipse") {
+        if (!fillOf(c) && !strokeOf(c)) continue;
+        const cx = num(c, "cx"), cy = num(c, "cy");
+        const rx = tag === "circle" ? num(c, "r") : num(c, "rx");
+        const ry = tag === "circle" ? num(c, "r") : num(c, "ry");
+        const b: Box = { x0: cx - rx, y0: cy - ry, x1: cx + rx, y1: cy + ry };
+        add({ xml: spXml("Dot", b, '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>', fillXml(c), lnXml(c)), box: b });
+      } else if (tag === "rect") {
+        const wAttr = c.getAttribute("width") ?? "0";
+        const f = fillOf(c);
+        // The white sheet under the figure is the slide itself.
+        const sheet = wAttr.endsWith("%") || (f?.hex === "ffffff" && !strokeOf(c) && num(c, "width") >= vbW * 0.99);
+        if (sheet || (!f && !strokeOf(c))) continue;
+        const x = num(c, "x"), y = num(c, "y");
+        const b: Box = { x0: x, y0: y, x1: x + num(c, "width"), y1: y + num(c, "height") };
+        const rx = num(c, "rx");
+        const geom =
+          rx > 0
+            ? `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${Math.round((rx / Math.max(1e-6, Math.min(b.x1 - b.x0, b.y1 - b.y0))) * 100000)}"/></a:avLst></a:prstGeom>`
+            : '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>';
+        add({ xml: spXml("Box", b, geom, fillXml(c), lnXml(c)), box: b });
+      } else if (tag === "text") {
+        add(textXml(c));
+      }
+    }
+    return { xml, box };
+  };
+  const body = walk(root);
+  const tree = body.box && countShapes(body.xml) > 1 ? groupXml(body.xml, body.box, o.title) : body.xml;
+
+  const enc = new TextEncoder();
+  const files: ZipEntry[] = [];
+  const add = (name: string, text: string) => files.push({ name, data: enc.encode(text) });
+  add("[Content_Types].xml", CONTENT_TYPES);
+  add("_rels/.rels", ROOT_RELS);
+  add("docProps/core.xml", coreXml(o.title, o.author));
+  add("docProps/app.xml", APP_XML);
+  add("ppt/presentation.xml", presentationXml(EMU(slideW), EMU(slideH)));
+  add("ppt/_rels/presentation.xml.rels", PRESENTATION_RELS);
+  add("ppt/theme/theme1.xml", THEME);
+  add("ppt/slideMasters/slideMaster1.xml", SLIDE_MASTER);
+  add("ppt/slideMasters/_rels/slideMaster1.xml.rels", SLIDE_MASTER_RELS);
+  add("ppt/slideLayouts/slideLayout1.xml", SLIDE_LAYOUT);
+  add("ppt/slideLayouts/_rels/slideLayout1.xml.rels", SLIDE_LAYOUT_RELS);
+  add(
+    "ppt/slides/slide1.xml",
+    HEAD +
+      `<p:sld xmlns:a="${A_NS}" xmlns:r="${R_NS}" xmlns:p="${P_NS}"><p:cSld><p:spTree>` +
+      '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+      '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+      tree +
+      "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>",
+  );
+  add(
+    "ppt/slides/_rels/slide1.xml.rels",
+    HEAD +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      `<Relationship Id="rId1" Type="${R_NS}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>` +
+      media.map((_, i) => `<Relationship Id="rId${i + 2}" Type="${R_NS}/image" Target="../media/image${i + 1}.png"/>`).join("") +
+      "</Relationships>",
+  );
+  media.forEach((m, i) => files.push({ name: `ppt/media/image${i + 1}.png`, data: m }));
+  return zipStore(files);
+}
+
 const xesc = (s: string) =>
   s.replace(/[<>&"']/g, (c) =>
     ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[c]!,
@@ -131,7 +751,7 @@ const ROOT_RELS =
   `<Relationship Id="rId3" Type="${R_NS}/extended-properties" Target="docProps/app.xml"/>` +
   "</Relationships>";
 
-function coreXml(title: string): string {
+function coreXml(title: string, author = "DIW Forge"): string {
   // No timestamp: the same figure exported twice should give the same bytes,
   // which is what makes a figure reproducible from the files it describes.
   return (
@@ -139,8 +759,8 @@ function coreXml(title: string): string {
     '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ' +
     'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" ' +
     'xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
-    `<dc:title>${xesc(title)}</dc:title><dc:creator>DIW Forge</dc:creator>` +
-    "<cp:lastModifiedBy>DIW Forge</cp:lastModifiedBy></cp:coreProperties>"
+    `<dc:title>${xesc(title)}</dc:title><dc:creator>${xesc(author)}</dc:creator>` +
+    `<cp:lastModifiedBy>${xesc(author)}</cp:lastModifiedBy></cp:coreProperties>`
   );
 }
 

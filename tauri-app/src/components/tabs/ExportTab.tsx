@@ -14,12 +14,12 @@ import {
   sectionVisibilityMask,
   type BrepExportResult,
   type ExportResult,
-  type GcodeExportResult,
 } from "@/lib/types";
 import { electrodeBrepParams } from "@/lib/electrodes";
 import { overallHeight } from "@/lib/dimensionVars";
 import { placedElectrodeAxis, placedStructureSpans } from "@/lib/partFrame";
 import { rebuildAndSortParseResult } from "@/lib/transform";
+import { PrintPreparation } from "@/components/PrintPreparation";
 import { cn } from "@/lib/utils";
 
 type MeshFormat = "stl" | "obj" | "step";
@@ -37,6 +37,8 @@ export function ExportTab() {
   const layerMax    = useApp((s) => s.layerMax);
   const transform   = useApp((s) => s.transform);
   const printerProfile = useApp((s) => s.printerProfile);
+  const [preparingPrint, setPreparingPrint] = useState(false);
+  const fileName = useApp((s) => s.fileName);
   // "Imported part" mode now lives in the store and is configured on the G-code
   // tab; the export simply consumes it (seamless welding of continuous
   // closed-loop trajectories into capless tubes).  Kept fully separate from the
@@ -54,7 +56,7 @@ export function ExportTab() {
     H: overallHeight(scaffold),
   });
 
-  const [busy,   setBusy]   = useState<null | "mesh" | "brep" | "gcode">(null);
+  const [busy,   setBusy]   = useState<null | "mesh" | "brep">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   // Combine (analytic union) toggle for the B-Rep STEP export.
   const [fuseLayers, setFuseLayers] = useState(false);
@@ -195,37 +197,9 @@ export function ExportTab() {
     }
   }
 
-  // ── G-code export ─────────────────────────────────────────────────────────
-  async function exportGcode() {
-    if (!parsed) return;
-    const path = await save({
-      defaultPath: "scaffold.gcode",
-      filters: [{ name: "G-code", extensions: ["gcode", "gc", "g", "ngc"] }],
-    });
-    if (!path) return;
-
-    setBusy("gcode");
-    setStatus(null);
-    try {
-      const transformedParsed = rebuildAndSortParseResult(parsed, transform);
-      const res = await invoke<GcodeExportResult>("export_gcode", {
-        parsed: transformedParsed,
-        printerProfile,
-        path,
-      });
-      setStatus({
-        ok: true,
-        msg: `${res.extrude_moves.toLocaleString()} extrusion + ${res.travel_moves.toLocaleString()} travel → ${trimPath(res.path)}`,
-      });
-    } catch (e) {
-      setStatus({ ok: false, msg: String(e) });
-    } finally {
-      setBusy(null);
-    }
-  }
-
   return (
     <>
+      {preparingPrint && parsed && <PrintPreparation params={scaffold} parsed={rebuildAndSortParseResult(parsed, transform)} imported={!!fileName && !fileName.startsWith("Scaffold")} onClose={() => setPreparingPrint(false)} />}
       {/* ── Mesh export ─────────────────────────────────────────────────── */}
       <Section title={t("export.mesh_export")}>
         <div className="grid grid-cols-3 gap-1.5">
@@ -332,14 +306,10 @@ export function ExportTab() {
           variant="outline"
           full
           disabled={disabled}
-          icon={
-            busy === "gcode"
-              ? <Loader2 className="w-4 h-4 animate-spin" />
-              : <Code2 className="w-4 h-4" />
-          }
-          onClick={exportGcode}
+          icon={<Code2 className="w-4 h-4" />}
+          onClick={() => setPreparingPrint(true)}
         >
-          {busy === "gcode" ? t("export.writing_gcode") : t("export.export_gcode")}
+          {t("export.export_gcode")}
         </Button>
         <p className="text-[11px] text-muted-foreground">
           {t("export.gcode_hint")}

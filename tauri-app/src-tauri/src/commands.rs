@@ -771,6 +771,45 @@ pub fn export_brep_step(
     })
 }
 
+/// Tessellated B-rep solids for publication figures.
+///
+/// The viewport's tube mesh is an approximation - swept tubes that overlap at
+/// every crossing and stay open at their ends - and a figure that cuts it open
+/// shows that approximation instead of the model. This builds the same solids
+/// the STEP export writes (one closed body per filament path) and returns
+/// them tessellated at `chord_tol` (mm): closed bodies can be cut and capped
+/// cleanly, and in an opaque render they look exactly like their union.
+/// The STEP is written to memory and read back with the kernel's own importer,
+/// so the figure shows what the export would contain, face for face.
+#[tauri::command]
+pub fn figure_brep_faces(
+    parsed: ParseResult,
+    brep_params: BrepParams,
+    section_visible: Vec<bool>,
+    layer_min: u32,
+    layer_max: u32,
+    chord_tol: Option<f64>,
+) -> Result<Vec<brep::FaceMesh>, String> {
+    let toolpaths = brep::extract_toolpaths(
+        &parsed.segments,
+        layer_min,
+        layer_max,
+        brep_params.simplify_eps,
+        brep_params.max_segments,
+        Some(&section_visible),
+    );
+    let progress = AtomicUsize::new(0);
+    let mut buf: Vec<u8> = Vec::new();
+    write_brep_step(&mut buf, &toolpaths, &brep_params, &progress).map_err(|e| e.to_string())?;
+    let text = String::from_utf8(buf).map_err(|e| e.to_string())?;
+    let opts = brep::ImportOptions {
+        chord_tol: chord_tol.unwrap_or(0.003).max(1.0e-4),
+        ..brep::ImportOptions::default()
+    };
+    let (meshes, _report) = brep::import_step(&text, &opts).map_err(|e| format!("tessellation failed: {e}"))?;
+    Ok(meshes)
+}
+
 /// Compute diagnostics for trimming.
 #[tauri::command]
 pub fn get_trim_diagnostics(
@@ -801,127 +840,34 @@ pub struct GcodeExportResult {
     pub total_segments: u32,
 }
 
-/// Approximate extrusion amount (mm of filament) per mm of toolpath.
-///
-/// Formula: E/mm = (nozzle_w × layer_h) / (π × (filament_d/2)²)
-/// Defaults: nozzle=0.4 mm, layer=0.2 mm, filament=1.75 mm → ≈ 0.0333
-const DEFAULT_E_PER_MM: f32 = 0.0333;
+/// Prepare once for inspection. The frontend saves this exact string without regenerating.
+#[tauri::command]
+pub fn prepare_print_gcode(
+    params: PShapeScaffoldParams,
+    printer_profile: MachineProfile,
+    parsed: Option<ParseResult>,
+) -> Result<String, String> {
+    match parsed {
+        Some(path) => scaffold_gen::print_program::generate_print_program(&path, &params, &printer_profile),
+        None => generate_scaffold_gcode_for_machine(&params, &printer_profile).map_err(|e| e.to_string()),
+    }
+}
 
-/// Convert a `ParseResult` back to a printable G-code file.
-///
-/// The resulting G-code uses absolute XYZ + absolute E positioning.
-/// Extrusion amounts are *approximate* (based on 0.4 mm nozzle / 1.75 mm
-/// filament / 0.2 mm layer height); they work fine for re-printing scaffolds
-/// and are close enough for visualisation of imported files.
+/// Rebuild a placed path using explicit DIW process parameters, never FDM guesses.
 #[tauri::command]
 pub fn export_gcode(
     parsed: ParseResult,
     printer_profile: MachineProfile,
     path: String,
+    params: Option<PShapeScaffoldParams>,
 ) -> Result<GcodeExportResult, String> {
-    printer_profile.validate_bounds(parsed.bounds_min, parsed.bounds_max)?;
-    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
-    let mut w = BufWriter::new(file);
-
-    let (extrude_moves, travel_moves) =
-        write_gcode_impl(&mut w, &parsed, &printer_profile).map_err(|e| e.to_string())?;
-
-    Ok(GcodeExportResult {
-        path,
-        extrude_moves,
-        travel_moves,
-        total_segments: parsed.segments.len() as u32,
-    })
+    let params = params.ok_or("Print parameters are required. Open Prepare G-code before exporting.")?;
+    let text = prepare_print_gcode(params, printer_profile, Some(parsed))?;
+    let extrude_moves = text.lines().filter(|l| l.starts_with("G1 ") && l.contains(" E")).count() as u32;
+    let travel_moves = text.lines().filter(|l| l.starts_with("G1 ") && !l.contains(" E")).count() as u32;
+    fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(GcodeExportResult { path, extrude_moves, travel_moves, total_segments: extrude_moves + travel_moves })
 }
-
-fn write_gcode_impl(
-    w: &mut impl Write,
-    parsed: &ParseResult,
-    machine: &MachineProfile,
-) -> std::io::Result<(u32, u32)> {
-    writeln!(w, "; G-code exported by DIW Forge")?;
-    writeln!(w, "; Machine profile: {}", machine.name)?;
-    writeln!(
-        w,
-        "; Work envelope: {:.1} x {:.1} x {:.1} mm",
-        machine.bed_size[0], machine.bed_size[1], machine.bed_size[2]
-    )?;
-    for logical in 0..3 {
-        writeln!(w, "; Axis mapping: {}", machine.mapping_summary(logical))?;
-    }
-    writeln!(w, "; Layers  : {}", parsed.layer_count)?;
-    writeln!(w, "; Segments: {}", parsed.segments.len())?;
-    writeln!(w, ";")?;
-    writeln!(w, "G90        ; absolute XYZ")?;
-    writeln!(w, "G21        ; millimetres")?;
-    writeln!(w, "M82        ; absolute E")?;
-    writeln!(w, "G92 E0     ; reset extruder")?;
-    if machine.home_before_print {
-        writeln!(w, "G28        ; home all configured axes")?;
-    }
-    writeln!(w)?;
-
-    let mut current_layer: i64 = -1;
-    let mut e: f32 = 0.0;
-    let mut extrude_moves: u32 = 0;
-    let mut travel_moves: u32 = 0;
-
-    // Track the last emitted position to suppress redundant G0 moves.
-    let mut last_x = f32::NAN;
-    let mut last_y = f32::NAN;
-    let mut last_z = f32::NAN;
-
-    for seg in &parsed.segments {
-        let layer = seg.layer as i64;
-        if layer != current_layer {
-            current_layer = layer;
-            writeln!(w)?;
-            writeln!(w, "; ── Layer {layer} ──────────────────────────────")?;
-        }
-
-        // Move to segment start if we're not already there.
-        let [sx, sy, sz] = seg.start;
-        let needs_reposition =
-            (sx - last_x).abs() > 1e-4 || (sy - last_y).abs() > 1e-4 || (sz - last_z).abs() > 1e-4;
-        if needs_reposition {
-            let [mx, my, mz] = machine.map_point([sx, sy, sz]);
-            writeln!(w, "G0 X{mx:.3} Y{my:.3} Z{mz:.3} F6000")?;
-            travel_moves += 1;
-        }
-
-        let [ex, ey, ez] = seg.end;
-        let dx = ex - sx;
-        let dy = ey - sy;
-        let dz = ez - sz;
-        let len = (dx * dx + dy * dy + dz * dz).sqrt();
-        let [mx, my, mz] = machine.map_point([ex, ey, ez]);
-
-        if seg.is_extrusion {
-            e += len * DEFAULT_E_PER_MM;
-            writeln!(w, "G1 X{mx:.3} Y{my:.3} Z{mz:.3} E{e:.4} F3000")?;
-            extrude_moves += 1;
-        } else {
-            writeln!(w, "G0 X{mx:.3} Y{my:.3} Z{mz:.3} F6000")?;
-            travel_moves += 1;
-        }
-
-        last_x = ex;
-        last_y = ey;
-        last_z = ez;
-    }
-
-    writeln!(w)?;
-    writeln!(w, "; ── End of print ──────────────────────────────────")?;
-    let safe_lift = (parsed.bounds_max[2] + 10.0).min(machine.bed_size[2] - machine.work_offset[2]);
-    let (lift_axis, lift_value) = machine.axis_word(2, safe_lift);
-    writeln!(w, "G0 {lift_axis}{lift_value:.3} F3000  ; lift nozzle")?;
-    if machine.disable_motors_after_print {
-        writeln!(w, "M84               ; motors off")?;
-    }
-
-    Ok((extrude_moves, travel_moves))
-}
-
 // All trim / bounds helpers now live in `fem_prep`.
 
 #[cfg(test)]

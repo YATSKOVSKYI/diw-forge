@@ -62,6 +62,27 @@ pub struct MachineProfile {
     pub axes: [AxisConfig; 3],
     pub home_before_print: bool,
     pub disable_motors_after_print: bool,
+    /// None preserves legacy profiles' home_before_print setting.
+    #[serde(default)]
+    pub start_mode: Option<PrintStartMode>,
+    #[serde(default)]
+    pub manual_anchor: ManualAnchor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrintStartMode {
+    ManualGap,
+    ControllerPosition,
+    Home,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManualAnchor {
+    #[default]
+    Center,
+    FirstPoint,
 }
 
 impl Default for MachineProfile {
@@ -89,11 +110,20 @@ impl Default for MachineProfile {
             ],
             home_before_print: true,
             disable_motors_after_print: true,
+            start_mode: None,
+            manual_anchor: ManualAnchor::Center,
         }
     }
 }
 
 impl MachineProfile {
+    pub fn print_start_mode(&self) -> PrintStartMode {
+        self.start_mode.unwrap_or(if self.home_before_print {
+            PrintStartMode::Home
+        } else {
+            PrintStartMode::ControllerPosition
+        })
+    }
     pub fn validate(&self) -> Result<(), String> {
         for (i, size) in self.bed_size.iter().enumerate() {
             if !size.is_finite() || *size <= 0.0 {

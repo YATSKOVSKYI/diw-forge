@@ -1,23 +1,26 @@
 import { useEffect, useState, useRef } from "react";
 import {
   Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
-  Layers, Scissors, Waves, Presentation, Zap,
+  Layers, Scissors, Waves, Presentation, Zap, Cuboid, FlaskConical,
 } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Button } from "@/components/ui/Button";
+import { Segmented } from "@/components/ui/Segmented";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 import {
   type Pt, type FigStyle, type AxisDir, symTspan, dimension, axisTriad,
   assembleFigureSvg, imagePanel, panelLabel, leaderWithShelf, labelWidth,
-  drawHandle,
+  drawHandle, exportSvg, measureLabel,
 } from "@/lib/figureSvg";
-import { planElectrodePlates } from "@/lib/electrodes";
+import { FIGURE_PALETTES, type FigureLook, type PaletteName } from "@/lib/figureStyle";
 import { applyMat4 } from "@/lib/partFrame";
-import { saveSvgFile, savePngFile, savePptxFile, rasterizeSvg } from "@/lib/figureExport";
-import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs } from "@/lib/types";
+import { saveSvgFile, savePngFile, savePptxFile, saveEditablePptxFile, rasterizeSvg } from "@/lib/figureExport";
+import { type PShapeScaffoldParams, type DimensionConfig, getDefaultDimensionConfigs, sectionVisibilityMask } from "@/lib/types";
+import { loadModelSolids } from "@/lib/cadFigure";
+import { electrodeBrepParams } from "@/lib/electrodes";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import { FemFigureControls } from "@/components/figures/FemFigureControls";
@@ -41,8 +44,9 @@ import { renderBody, vectorBody, type BodyMesh } from "@/lib/femBody";
 import { ansysBodyRef } from "@/lib/ansysBodyRef";
 import { surface as fetchSurface, loadStep as loadStepBody, clearBody } from "@/lib/ansysGrid";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { buildSchemeSvg, SCHEMES } from "@/lib/schemeFigure";
 
-type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly" | "fem" | "conduction";
+type FigType = "top" | "front" | "iso" | "combined" | "layer_by_layer" | "assembly" | "domain" | "fem" | "conduction" | "scheme";
 
 const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
   { key: "top",            Icon: Grid2x2 },
@@ -51,8 +55,10 @@ const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
   { key: "combined",       Icon: Columns2 },
   { key: "layer_by_layer", Icon: Layers },
   { key: "assembly",       Icon: Scissors },
+  { key: "domain",         Icon: Cuboid },
   { key: "fem",            Icon: Waves },
   { key: "conduction",     Icon: Zap },
+  { key: "scheme",         Icon: FlaskConical },
 ];
 
 /** Raster width of the scene capture behind the scaffold figures.
@@ -241,11 +247,28 @@ function getDimensionIdsForType(type: FigType): string[] {
     case "combined":
       return ["dim_L", "dim_W", "dim_hp", "dim_H", "dim_hl", "dim_d"];
     case "assembly":
-      return ["ptr_core", "ptr_border", "ptr_trimmed", "ptr_electrode"];
+      return ["ptr_border", "ptr_electrode"];
+    case "domain":
+      return ["ptr_dom_scaffold", "ptr_dom_in", "ptr_dom_out", "ptr_dom_air", "ptr_dom_ins"];
     default:
       return [];
   }
 }
+
+/**
+ * Boundary-condition figure: the view (from the front, towards the inlet end,
+ * from above) and the room left round the two panels, in figure units at
+ * k = 1: panel (a) keeps the triad and its labels on the left and the terminal
+ * and air labels on the right; panel (b) needs almost none.
+ */
+const DOMAIN_VIEW = {
+  azimuthDeg: 20,
+  elevationDeg: 18,
+  marginA: [200, 250] as [number, number],
+  marginB: [14, 40] as [number, number],
+  marginTop: 70,
+  marginBottom: 95,
+};
 
 export function FiguresTab() {
   const { t } = useTranslation();
@@ -297,9 +320,39 @@ export function FiguresTab() {
   };
 
   const [type, setType] = useState<FigType>("combined");
+  // A process scheme (schemeFigure.ts): which one, its tinted panel, its text
+  // size. Its objects are rendered from parametric models, so it needs no
+  // scaffold loaded; a newer build supersedes one still rendering.
+  const [schemeId, setSchemeId] = useState<string>("paste");
+  const [schemePanel, setSchemePanel] = useState(true);
+  const [schemeFontPt, setSchemeFontPt] = useState(10);
+  // How drawn or how photographed the objects look: an ink contour round each
+  // one (printed mm) and their shadows on the page.
+  const [schemeContour, setSchemeContour] = useState(0.05);
+  const [schemeShadow, setSchemeShadow] = useState(true);
+  const schemeRun = useRef(0);
+  // How the model is rendered: the publication look (figureStyle.ts: one
+  // palette, lights and materials for every figure) or the viewport as set up.
+  const [figLook, setFigLook] = useState<FigureLook>("publication");
+  const [paletteName, setPaletteName] = useState<PaletteName>("steel");
+  // The B-rep bodies a publication figure draws (figure_brep_faces): the model
+  // as the STEP export builds it, closed, so cuts and caps are clean. Keyed by
+  // everything that changes that geometry; `solidsKey` joins the view cache
+  // key so a capture never mixes the preview with the bodies.
+  const tubeState = useApp((s) => s.tube);
+  const layerMinSel = useApp((s) => s.layerMin);
+  const layerMaxSel = useApp((s) => s.layerMax);
+  const secVisSel = useApp((s) => s.sectionVisible);
+  const [solidsKey, setSolidsKey] = useState<string | null>(null);
+  const [solidsBusy, setSolidsBusy] = useState(false);
   const [resIdx, setResIdx] = useState(1);
   const [dpiIdx, setDpiIdx] = useState(1);
   const [slideIdx, setSlideIdx] = useState(0);
+  // PowerPoint: the figure as editable objects (default) or as one picture,
+  // and its width on the slide - the printed width, so the font sizes
+  // PowerPoint shows are the printed ones.
+  const [pptxEditable, setPptxEditable] = useState(true);
+  const [pptxWidthMm, setPptxWidthMm] = useState(160);
   const [lineW, setLineW] = useState(1);
   const [axisW, setAxisW] = useState(1);
   const [fontPt, setFontPt] = useState(12);
@@ -328,6 +381,7 @@ export function FiguresTab() {
   const [diameterLayer, setDiameterLayer] = useState(2);
   const [arrowSize, setArrowSize] = useState(1.0);
   const [axisArrowSize, setAxisArrowSize] = useState(1.0);
+  const [axisScale, setAxisScale] = useState(1.0);
 
   // Hatching & cut face customization
   const [cutBaseColorMode, setCutBaseColorMode] = useState<"pink" | "material" | "gray" | "black" | "white">("pink");
@@ -338,6 +392,37 @@ export function FiguresTab() {
   // Pointer line and dot sizes
   const [pointerLineW, setPointerLineW] = useState(0.75); // multiplier on st.line
   const [pointerDotR, setPointerDotR] = useState(1.8);    // absolute radius in points (scaled by st.k)
+  // Callouts: how a leader ends at its anchor and the shoulder at a side label.
+  const [pointerEnd, setPointerEnd] = useState<"dot" | "arrow" | "none">("dot");
+  const [pointerShelf, setPointerShelf] = useState(8);
+  /** Anchors each pointer drew last time (for the per-anchor controls). */
+  const pointerAnchorsRef = useRef<Record<string, number>>({});
+  // Boundary-condition figure. The region defaults to the solver's (flush
+  // with the terminals along the current, half the assembly across it).
+  // Padding per part axis (x, y, z), % of the assembly size along it, on
+  // each side; the insulation zones span the region's cross-section and sit
+  // at its ends along the current, so they follow it.
+  const [domPad, setDomPad] = useState<[number, number, number]>([0, 50, 50]);
+  const [insThick, setInsThick] = useState(7);
+  // Edge lines of the region and zones: front edges solid, back edges dashed.
+  // Defaults print at about 0.12 mm (solid) and 0.1 mm (dashed) at 160 mm.
+  const [edgeW, setEdgeW] = useState(1.0);
+  const [hiddenW, setHiddenW] = useState(0.8);
+  // One triad for panels that share a view, in the panel chosen per figure.
+  const [triadPanels, setTriadPanels] = useState<Record<string, "all" | "a" | "b" | "c">>({
+    assembly: "c", domain: "a", layer_by_layer: "a",
+  });
+  const triadPanel = triadPanels[type] ?? "all";
+  const triadIn = (p: "a" | "b" | "c") => triadPanel === "all" || triadPanel === p;
+  /** Write one size into every pointer of the current pointer figure. */
+  const setAllPointers = (patch: Partial<DimensionConfig>) => {
+    const ids = type === "assembly"
+      ? ["ptr_border", "ptr_electrode"]
+      : type === "domain"
+      ? ["ptr_dom_scaffold", "ptr_dom_in", "ptr_dom_out", "ptr_dom_air", "ptr_dom_ins"]
+      : [];
+    if (ids.length) setCustomDimensions(Object.fromEntries(ids.map((id) => [id, patch])));
+  };
 
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
@@ -497,6 +582,9 @@ export function FiguresTab() {
       w,
       h,
       opts,
+      figLook,
+      paletteName,
+      solidsKey,
       params,
       material,
       transform,
@@ -514,6 +602,7 @@ export function FiguresTab() {
     if (!scene) return null;
     const key = getCacheKey(viewType, w, h, opts);
     if (viewCacheRef.current[key]) return viewCacheRef.current[key];
+    scene.setFigureLook(figLook, paletteName);
     const result = scene.buildFigureView(viewType, w, h, opts);
     if (result) {
       const cloned = { ...result };
@@ -690,6 +779,70 @@ export function FiguresTab() {
   }, [type, parsed, tubeDiameter, params.electrode_axis, condViz.flip]);
 
   useEffect(() => {
+    const scene = sceneRef.get();
+    if (!scene || !parsed || !isTauri() || figLook !== "publication") {
+      scene?.setFigureSolids(null);
+      setSolidsKey(null);
+      return;
+    }
+    const brepParams = {
+      radius: tubeState.diameter / 2,
+      simplify_eps: 0.005,
+      max_segments: 0,
+      fuse_mode: "per_path" as const,
+      fuzzy_tolerance: 0.002,
+      use_pipe_shell: false,
+      line_path_radius: Math.max(0, params.line_path_radius),
+      corner_fillet_radius: 0.0,
+      corner_mode: "auto" as const,
+      fillet_radius: 0.0,
+      solid_fillet_radius: 0.0,
+      structure_length: params.structure_length,
+      structure_width: params.structure_width,
+      trim_enabled: false,
+      trim_offset: params.applied_trim_offset ?? params.trim_offset,
+      trim_side: params.trim_side,
+      ...electrodeBrepParams(params),
+      // Plates, trims and the air region are the figure's own business.
+      electrodes_enabled: false,
+      electrode_axis: params.electrode_axis ?? "y",
+      fuse_layers: false,
+      layer_spacing: params.layer_spacing,
+      imported_mode: false,
+      imported_new_union: true,
+      imported_fuse_band_mm: 0,
+      imported_fuse_sections: [],
+      closed_loop_tolerance: 0.0,
+    };
+    const sectionVisible = sectionVisibilityMask(secVisSel);
+    const layerMin = layerMinSel;
+    const layerMax = Math.min(layerMaxSel, parsed.layer_count - 1);
+    const key = JSON.stringify({ id: activeId, n: parsed.segments?.length, b: parsed.bounds_min, B: parsed.bounds_max, brepParams, sectionVisible, layerMin, layerMax });
+    let cancelled = false;
+    setSolidsBusy(true);
+    loadModelSolids(key, { parsed, brepParams, sectionVisible, layerMin, layerMax, chordTol: 0.003 })
+      .then((g) => {
+        if (cancelled) return;
+        sceneRef.get()?.setFigureSolids(g);
+        setSolidsKey(key);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        // No bodies (a model the kernel cannot build): the preview stands in.
+        console.warn("figure_brep_faces failed:", e);
+        sceneRef.get()?.setFigureSolids(null);
+        setSolidsKey("preview");
+      })
+      .finally(() => {
+        if (!cancelled) setSolidsBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parsed, params, tubeState.diameter, layerMinSel, layerMaxSel, secVisSel, figLook, activeId]);
+
+  useEffect(() => {
     let animFrameId: number;
     const runBuild = () => {
       build();
@@ -698,62 +851,138 @@ export function FiguresTab() {
     return () => cancelAnimationFrame(animFrameId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    type, resIdx, lineW, axisW, fontPt, arrowSize, axisArrowSize,
+    type, resIdx, lineW, axisW, fontPt, arrowSize, axisArrowSize, axisScale,
     axisConfigs, customTitle, titlePt, labelPt, labelOffsetX, labelOffsetY,
     diameterLayer, cutBaseColorMode, cutStripeColorMode, hatchSpacing, hatchThickness,
-    pointerLineW, pointerDotR,
+    pointerLineW, pointerDotR, pointerEnd, pointerShelf, figLook, paletteName, solidsKey,
+    domPad, insThick, edgeW, hiddenW, triadPanels,
     params, material, parsed, transform,
     customDimensions, selectedDimIds,
     femSettings, femRows,
     condFig, condViz,
+    schemeId, schemePanel, schemeFontPt, schemeContour, schemeShadow,
   ]);
 
-  function drawPointer(
-    from: Pt,
-    to: Pt,
-    text: string,
-    anchor: "start" | "end" | "middle",
-    st: FigStyle,
-    id: string
-  ): string {
+  /**
+   * A callout: one label, one or more leaders.
+   *
+   * Drawn as a technical drawing draws one (ISO 128-22 practice): each leader
+   * runs straight from its anchor - a dot where it lands on a surface, an
+   * arrowhead on an edge - to the label. A label beside the leaders gets a
+   * short horizontal shoulder and sits centred on it; a label above or below
+   * sits centred on the leaders' end. One label may have several leaders
+   * ("sacrificial terminal units" names both units): two copies of a label
+   * would read as two different things.
+   *
+   * Everything is set per pointer, or for all pointers of the figure: the
+   * label's offset from `base` (ptrX/ptrY), its position (textPos), the
+   * shoulder (shelf), the leader end (end), each anchor's nudge (anc), line
+   * width, mark size and font. The label and every anchor can also be dragged
+   * in the preview (data-drag, see FiguresView).
+   */
+  function drawCallout(anchors0: Pt[], base: Pt, text: string, st: FigStyle, id: string): string {
     const k = st.k;
-    const cfg = customDimensions[id] || {};
+    const cfg = customDimensions[id] || ({} as Partial<DimensionConfig>);
+    const def = getDefaultDimensionConfigs()[id] || ({} as Partial<DimensionConfig>);
     const isSelected = selectedDimIds.includes(id);
-    const activeColor = isSelected ? "#2563eb" : "#1c2530";
+    const color = isSelected ? "#2563eb" : "#1c2530";
     const SERIF = "Times New Roman, Times, serif";
-    const f = (n: number) => n.toFixed(1);
-    const pt = (n: number) => `${n.toFixed(1)}`;
-
-    const lineWVal = cfg.lineW ?? pointerLineW;
-    const lw = lineWVal * st.line * k;
+    const f = (n: number) => n.toFixed(2);
+    const lw = (cfg.lineW ?? pointerLineW) * st.line * k;
     const fs = (cfg.fontPt ?? fontPt) * k;
-    
-    // Map arrowSize to dot radius, default to pointerDotR if no arrowSize override
-    const dotRVal = cfg.arrowSize !== undefined ? cfg.arrowSize * 1.8 : pointerDotR;
-    const dotR = dotRVal * k;
-    const activeText = cfg.labelText ?? text;
+    const markR = (cfg.arrowSize !== undefined ? cfg.arrowSize * 1.8 : pointerDotR) * k;
+    const endStyle = cfg.end ?? def.end ?? pointerEnd;
+    const shelf = Math.max(0, cfg.shelf ?? def.shelf ?? pointerShelf) * k;
+    const label = String(cfg.labelText ?? text);
+    const ptrX = cfg.ptrX ?? def.ptrX ?? 0;
+    const ptrY = cfg.ptrY ?? def.ptrY ?? 0;
+    const anc = cfg.anc ?? def.anc ?? [];
+    const anchors = anchors0.map((p, i) => ({ x: p.x + (anc[i]?.[0] ?? 0) * k, y: p.y + (anc[i]?.[1] ?? 0) * k }));
+    pointerAnchorsRef.current[id] = anchors.length;
+    // Where the leaders meet: the label's offset is measured from `base`, not
+    // from the nudged anchors, so moving an anchor leaves the label in place.
+    const S = { x: base.x + ptrX * k, y: base.y + ptrY * k };
+    let pos = cfg.textPos ?? def.textPos ?? "auto";
+    if (pos === "auto") {
+      if (Math.abs(ptrX) >= 1) pos = ptrX < 0 ? "left" : "right";
+      else pos = S.y < Math.min(...anchors.map((p) => p.y)) ? "above" : "below";
+    }
+    const side = pos === "left" || pos === "right";
+    const dir = pos === "left" ? -1 : 1;
+    const E = side ? { x: S.x + dir * shelf, y: S.y } : S;
 
-    const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${dotR.toFixed(1)}" fill="${activeColor}"/>`;
-    const line = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${activeColor}" stroke-width="${lw.toFixed(2)}"/>`;
-    const tx = anchor === "start" ? to.x + 3 * k : anchor === "end" ? to.x - 3 * k : to.x;
-    const textEl = `<text x="${f(tx)}" y="${f(to.y + fs * 0.34)}" fill="${activeColor}" font-size="${pt(fs)}" font-family="${SERIF}" text-anchor="${anchor}">${activeText}</text>`;
-    
-    const idAttr = ` data-dim-id="${id}"`;
-    const classAttr = ` class="interactive-dim group"`;
-    
+    // Label: a side label is centred on the shoulder, block and all; one above
+    // or below is centred on the leaders' end, clear of it.
+    const lines = label.split("\n");
+    const n = lines.length;
+    const lh = 1.15 * fs;
+    const gapT = Math.max(3 * k, 0.18 * fs);
+    const tx = side ? E.x + dir * gapT : S.x;
+    const anchorAttr = side ? (dir > 0 ? "start" : "end") : "middle";
+    const ty = side
+      ? S.y + 0.34 * fs - ((n - 1) * lh) / 2
+      : pos === "above"
+      ? S.y - 0.35 * fs - (n - 1) * lh
+      : S.y + 0.95 * fs;
+    const tbody = n === 1
+      ? label
+      : lines.map((l, i) => `<tspan x="${f(tx)}" ${i ? `dy="${lh.toFixed(2)}"` : ""}>${l}</tspan>`).join("");
+    const textEl = `<text data-drag="label" style="cursor:move" x="${f(tx)}" y="${f(ty)}" fill="${color}" font-size="${fs.toFixed(2)}" font-family="${SERIF}" text-anchor="${anchorAttr}">${tbody}</text>`;
+
+    // Where each leader meets the label. A side label: all at the shoulder. A
+    // label above or below with several leaders: each leader meets the label's
+    // edge straight across from its own anchor (clamped to the label), so the
+    // leaders stay short and apart and none runs back across the drawing; with
+    // one leader, at the label's middle.
+    const labelW = measureLabel(label, fs);
+    const spread = !side && anchors.length > 1;
+    const inset = Math.min(labelW * 0.2, 1.2 * fs);
+    const meet = (A: Pt): Pt =>
+      spread ? { x: Math.min(S.x + labelW / 2 - inset, Math.max(S.x - labelW / 2 + inset, A.x)), y: S.y } : S;
+
+    // Leaders, each as one polyline anchor -> meeting point (-> shoulder end).
+    let path = "";
+    let marks = "";
+    for (const A of anchors) {
+      const M = meet(A);
+      const dx = A.x - M.x;
+      const dy = A.y - M.y;
+      const L = Math.hypot(dx, dy) || 1;
+      const ux = dx / L;
+      const uy = dy / L;
+      let ax = A.x;
+      let ay = A.y;
+      if (endStyle === "dot") {
+        marks += `<circle cx="${f(A.x)}" cy="${f(A.y)}" r="${f(markR)}" fill="${color}"/>`;
+      } else if (endStyle === "arrow") {
+        const ah = 3.2 * markR;
+        const aw = 1.15 * markR;
+        const bx = A.x - ux * ah;
+        const by = A.y - uy * ah;
+        marks += `<polygon points="${f(A.x)},${f(A.y)} ${f(bx - uy * aw)},${f(by + ux * aw)} ${f(bx + uy * aw)},${f(by - ux * aw)}" fill="${color}"/>`;
+        ax = A.x - ux * ah * 0.6;
+        ay = A.y - uy * ah * 0.6;
+      }
+      path += `M${f(ax)} ${f(ay)}L${f(M.x)} ${f(M.y)}` + (side && shelf > 0 ? `L${f(E.x)} ${f(E.y)}` : "");
+    }
+    const leader = `<path d="${path}" fill="none" stroke="${color}" stroke-width="${lw.toFixed(2)}" stroke-linejoin="round"/>`;
     const halo = isSelected
-      ? `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="#2563eb" stroke-opacity="0.18" stroke-width="${(4.0 * k).toFixed(1)}" stroke-linecap="round"/>`
+      ? `<path d="${path}" fill="none" stroke="#2563eb" stroke-opacity="0.18" stroke-width="${(4 * k).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`
       : "";
-
+    const hit = `<path data-drag="label" d="${path}" fill="none" stroke="transparent" stroke-width="12" pointer-events="stroke" style="cursor:move"/>`;
     const handles = isSelected
-      ? drawHandle(from, k) + drawHandle(to, k)
+      ? anchors.map((p, i) => `<g data-drag="anchor" data-idx="${i}" style="cursor:move">${drawHandle(p, k)}</g>`).join("") +
+        `<g data-drag="label" style="cursor:move">${drawHandle(S, k)}</g>`
       : "";
-
-    const clickTarget = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="transparent" stroke-width="12" pointer-events="stroke" cursor="pointer"/>`;
-
-    return `<g${idAttr}${classAttr}>${halo}${line}${dot}${textEl}${clickTarget}${handles}</g>`;
+    return `<g data-dim-id="${id}" data-ptr="1" data-k="${k.toFixed(5)}" class="interactive-dim group">${halo}${leader}${marks}${textEl}${hit}${handles}</g>`;
   }
 
+  /**
+   * Edges of a box in the part frame as vector lines: edges of faces turned to
+   * the reader solid, the rest dashed, as in a technical drawing - the region
+   * is transparent, and its far edges tell the reader it is a box and not a
+   * frame.
+   */
   function annotate(
     view: "top" | "front" | "iso",
     proj: Proj,
@@ -913,7 +1142,31 @@ export function FiguresTab() {
     return s;
   }
 
+  /** A process scheme: rendered laboratory objects, vector arrows and labels,
+   *  at its printed width (so the PowerPoint copy shows the printed sizes). */
+  async function buildScheme() {
+    const run = ++schemeRun.current;
+    const spec = SCHEMES[schemeId] ?? SCHEMES.paste;
+    try {
+      const out = await buildSchemeSvg(spec, {
+        panel: schemePanel,
+        fontPt: schemeFontPt,
+        contourMm: schemeContour,
+        shadow: schemeShadow ? 1 : 0,
+      });
+      if (run !== schemeRun.current) return;
+      setFigure({ svg: out.svg, width: Math.round(out.wPt * 4), height: Math.round(out.hPt * 4), modelPng: "" });
+      setPptxWidthMm(spec.widthMm);
+    } catch (e) {
+      if (run === schemeRun.current) setStatus({ ok: false, msg: String(e) });
+    }
+  }
+
   function build() {
+    if (type === "scheme") {
+      void buildScheme();
+      return;
+    }
     if (type === "fem") {
       buildFem();
       return;
@@ -924,6 +1177,12 @@ export function FiguresTab() {
     }
     const scene = sceneRef.get();
     if (!scene || !parsed) {
+      setFigure(null);
+      return;
+    }
+    // A publication figure waits for its B-rep bodies rather than flashing the
+    // preview first (and caching it under the same key).
+    if (figLook === "publication" && isTauri() && solidsKey === null) {
       setFigure(null);
       return;
     }
@@ -952,6 +1211,8 @@ export function FiguresTab() {
         figAspect = 2 * panelAspect;
       } else if (type === "layer_by_layer" || type === "assembly") {
         figAspect = 3 * 1.385;
+      } else if (type === "domain") {
+        figAspect = 2 * 1.385;
       }
     }
 
@@ -974,6 +1235,7 @@ export function FiguresTab() {
       font: fontPt,
       arrowSize: arrowSize,
       axisArrowSize: axisArrowSize,
+      axisScale,
     };
 
     if (type === "combined") {
@@ -1005,7 +1267,7 @@ export function FiguresTab() {
       body += annotate("front", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stFront, axisConfigs.front.offsetX, axisConfigs.front.offsetY);
 
       const activeTitle = customTitle || "";
-      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
+      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt, background: figLook === "publication" ? "#ffffff" : undefined });
       setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
       return;
     }
@@ -1071,12 +1333,13 @@ export function FiguresTab() {
 
       const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt };
 
-      body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
-      body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
-      body += annotate("iso", projC, scaleAxes(c.axes), c.bounds, params, docPanelW * 2, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      // The panels share one view, so one triad (in (a)) serves them all.
+      if (triadIn("a")) body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      if (triadIn("b")) body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      if (triadIn("c")) body += annotate("iso", projC, scaleAxes(c.axes), c.bounds, params, docPanelW * 2, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
 
       const activeTitle = customTitle || "";
-      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
+      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt, background: figLook === "publication" ? "#ffffff" : undefined });
       setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
       return;
     }
@@ -1084,12 +1347,27 @@ export function FiguresTab() {
     if (type === "assembly") {
       const rasterPanelW = r.w / 3;
       const docPanelW = doc.w / 3;
+      const pf = sceneRef.get()?.getPartFrame();
+      const toWorld = (q: [number, number, number]): [number, number, number] => (pf ? applyMat4(pf.matrix, q) : q);
 
-      const a = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "exploded", ...hatchOpts });
-      const b = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "trimmed", ...hatchOpts });
-      const c = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "final", ...hatchOpts });
+      // The stand-off of exploded parts scales with the part, so the sequence
+      // reads the same for a 5 mm and a 50 mm specimen.
+      const along = ({ x: 0, y: 1, z: 2 } as const)[params.electrode_axis ?? "y"] ?? 1;
+      const extent = along === 0 ? params.structure_length : along === 1 ? params.structure_width : 5;
+      const gap = Math.max(1.5, 0.22 * extent);
+      const look = figLook === "publication" ? {} : hatchOpts;
+      // One frame for all three panels, taken from the widest one, so the model
+      // is drawn at the same scale in every step of the sequence.
+      const a = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "exploded", explodeGap: gap, fit: 1.32, ...look });
+      if (!a) {
+        setFigure(null);
+        return;
+      }
+      const frameAll = a.frameUsed ? { frame: a.frameUsed } : {};
+      const b = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "plates", explodeGap: gap, ...frameAll, ...look });
+      const c = getCachedFigureView("iso", rasterPanelW, r.h, { assemblyMode: "final", ...frameAll, ...look });
 
-      if (!a || !b || !c) {
+      if (!b || !c) {
         setFigure(null);
         return;
       }
@@ -1099,6 +1377,8 @@ export function FiguresTab() {
       const projA = scaleProject(a.project, sx, sy);
       const projB = scaleProject(b.project, sx, sy, docPanelW);
       const projC = scaleProject(c.project, sx, sy, docPanelW * 2);
+      const partA = (q: [number, number, number]) => projA(toWorld(q));
+      const partB = (q: [number, number, number]) => projB(toWorld(q));
 
       const images =
         imagePanel(a.png, 0, 0, docPanelW, doc.h) +
@@ -1112,150 +1392,316 @@ export function FiguresTab() {
 
       const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt };
 
-      body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
-      body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
-      body += annotate("iso", projC, scaleAxes(c.axes), c.bounds, params, docPanelW * 2, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      // The panels share one view, so one triad (in (a)) serves them all.
+      if (triadIn("a")) body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      if (triadIn("b")) body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, docPanelW, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      if (triadIn("c")) body += annotate("iso", projC, scaleAxes(c.axes), c.bounds, params, docPanelW * 2, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
 
-      // ── Project and Draw Pointers for Panel A (Exploded View) ──
-      const [x0, y0, z0] = a.bounds.min;
-      const [x1, y1, z1] = a.bounds.max;
-      const cx = (x0 + x1) / 2;
-      const cy = (y0 + y1) / 2;
-      const cz = (z0 + z1) / 2;
+      // Part-frame box of the lattice: the clean bounds are its physical faces.
+      const box = pf ? pf.box : a.bounds;
+      const [x0, y0, z0] = box.min;
+      const [x1, y1, z1] = box.max;
+      const cxm = (x0 + x1) / 2;
+      const cym = (y0 + y1) / 2;
+      const czm = (z0 + z1) / 2;
+      const off = params.trim_offset <= 1e-4 ? 2.0 : params.trim_offset;
+      const lo: [number, number, number] = [x0, y0, z0];
+      const hi: [number, number, number] = [x1, y1, z1];
+      // Anchors on the part of each unit or plate that stays in view: the far
+      // one is half hidden behind the lattice, so both are taken towards the
+      // lateral face the camera sees and above mid-height.
+      const lat = along === 0 ? 1 : 0;
+      const seenLat = (() => {
+        const p0: [number, number, number] = [cxm, cym, czm];
+        const p1: [number, number, number] = [cxm, cym, czm];
+        p0[lat] = lo[lat];
+        p1[lat] = hi[lat];
+        // the lateral face nearer the reader projects lower on the page
+        return partA(p0).y > partA(p1).y ? lo[lat] : hi[lat];
+      })();
+      // Anchors low on each unit or plate, on the column of the outermost
+      // filament on the lateral side the reader sees: that column is material
+      // in every layer (a stub or a transverse bar), and on the far object it
+      // is the strip that shows beside the lattice. The label goes below the
+      // drawing, and the leaders rise to the anchors without crossing it.
+      const seenIn = seenLat === lo[lat] ? 1 : -1;
+      const anchorAt = (alongPos: number, latOff: number, zf: number): [number, number, number] => {
+        const q: [number, number, number] = [cxm, cym, z0 + zf * (z1 - z0)];
+        q[along] = alongPos;
+        q[lat] = seenLat + seenIn * latOff;
+        return q;
+      };
+      const rFil = Math.min(0.5 * (params.filament_diameter || 0.5), 0.2 * (hi[lat] - lo[lat]));
+      // The drawing's lowest point on the page, over the boxes it shows.
+      const lowest = (proj: (q: [number, number, number]) => Pt, boxes: { min: number[]; max: number[] }[]) => {
+        let yMax = -Infinity;
+        for (const bx of boxes) {
+          for (let i = 0; i < 8; i++) {
+            const p = proj([i & 1 ? bx.max[0] : bx.min[0], i & 2 ? bx.max[1] : bx.min[1], i & 4 ? bx.max[2] : bx.min[2]]);
+            yMax = Math.max(yMax, p.y);
+          }
+        }
+        return yMax;
+      };
+      // A pair's label: centred under its anchors, below the drawing, kept
+      // inside its panel.
+      const pairLabel = (pts: Pt[], id: string, bottom: number, panelX: number) => {
+        const cfg = customDimensions[id] || getDefaultDimensionConfigs()[id];
+        const fsL = (cfg.fontPt ?? fontPt) * stIso.k;
+        const w = measureLabel(String(cfg.labelText), fsL);
+        const pad = 4 * stIso.k;
+        let x = pts.reduce((t, p) => t + p.x, 0) / pts.length;
+        x = Math.min(panelX + docPanelW - pad - w / 2, Math.max(panelX + pad + w / 2, x));
+        return drawCallout(pts, { x, y: bottom }, cfg.labelText, stIso, id);
+      };
 
-      const lYStart = y0;
-      const lYEnd = y1;
-      const lXStart = x0;
-      const lXEnd = x1;
-
-      const offset = params.trim_offset <= 1e-4 ? 2.0 : params.trim_offset;
-      const yMin = lYStart + offset;
-      const yMax = lYEnd - offset;
-
-      const trimSide = params.trim_side ?? "both";
-      const hasLeftY = trimSide === "both" || trimSide === "left" || trimSide === "all";
-      const hasRightY = trimSide === "both" || trimSide === "right" || trimSide === "all";
-      const hasFrontX = trimSide === "both_x" || trimSide === "front" || trimSide === "all";
-      const hasBackX = trimSide === "both_x" || trimSide === "back" || trimSide === "all";
-
-      const dShift = 12;
-
-      // Pointer to Core
-      const cfgCore = customDimensions["ptr_core"] || getDefaultDimensionConfigs()["ptr_core"];
-      const coreX = cfgCore.ptrX;
-      const coreY = cfgCore.ptrY;
-      const coreCenterProjA = projA([cx, cy, cz]);
-      body += drawPointer(
-        coreCenterProjA,
-        { x: coreCenterProjA.x + coreX * st.k, y: coreCenterProjA.y + coreY * st.k },
-        cfgCore.labelText,
-        coreX < 0 ? "end" : coreX > 0 ? "start" : "middle",
-        stIso,
-        "ptr_core"
-      );
-
-      // Pointers to Borders
-      const cfgBorder = customDimensions["ptr_border"] || getDefaultDimensionConfigs()["ptr_border"];
-      const borderX = cfgBorder.ptrX;
-      const borderY = cfgBorder.ptrY;
-      if (hasLeftY) {
-        const borderCenterLocal = [cx, lYStart + offset / 2 - dShift, cz] as [number, number, number];
-        const pBorder = projA(borderCenterLocal);
-        body += drawPointer(
-          pBorder,
-          { x: pBorder.x - borderX * st.k, y: pBorder.y - borderY * st.k },
-          cfgBorder.labelText,
-          -borderX < 0 ? "end" : -borderX > 0 ? "start" : "middle",
-          stIso,
-          "ptr_border"
-        );
+      // (a) the two sacrificial terminal units, one label
+      {
+        // The far unit shows only in the strip beside the lattice; the near one
+        // is in front of everything, so its anchor sits clear of its edge, on
+        // the next filament's column.
+        const pts = [
+          partA(anchorAt(lo[along] + off / 2 - gap, rFil, 0.35)),
+          partA(anchorAt(hi[along] - off / 2 + gap, Math.min(rFil + (params.filament_spacing || 1), 0.3 * (hi[lat] - lo[lat])), 0.35)),
+        ].sort((p, q) => p.x - q.x);
+        const ext = { min: [...lo], max: [...hi] };
+        ext.min[along] -= gap;
+        ext.max[along] += gap;
+        body += pairLabel(pts, "ptr_border", lowest(partA, [ext]), 0);
       }
-      if (hasRightY) {
-        const borderCenterLocal = [cx, lYEnd - offset / 2 + dShift, cz] as [number, number, number];
-        const pBorder = projA(borderCenterLocal);
-        body += drawPointer(
-          pBorder,
-          { x: pBorder.x + borderX * st.k, y: pBorder.y + borderY * st.k },
-          cfgBorder.labelText,
-          borderX < 0 ? "end" : borderX > 0 ? "start" : "middle",
-          stIso,
-          "ptr_border"
-        );
+      // (b) the two plates in front of the faces they will cover, one label
+      if (b.plateBoxes && b.plateBoxes.length >= 2) {
+        const pbs = b.plateBoxes as { min: [number, number, number]; max: [number, number, number] }[];
+        const inPlate = 0.04 * (hi[lat] - lo[lat]);
+        const pts = pbs
+          .map((pb) => partB(anchorAt((pb.min[along] + pb.max[along]) / 2, inPlate, 0.15)))
+          .sort((p, q) => p.x - q.x);
+        body += pairLabel(pts, "ptr_electrode", lowest(partB, [{ min: [...lo], max: [...hi] }, ...pbs]), docPanelW);
       }
-      if (hasFrontX && !hasLeftY) {
-        const borderCenterLocal = [lXStart + offset / 2 - dShift, cy, cz] as [number, number, number];
-        const pBorder = projA(borderCenterLocal);
-        body += drawPointer(
-          pBorder,
-          { x: pBorder.x - borderX * st.k, y: pBorder.y - borderY * st.k },
-          cfgBorder.labelText,
-          -borderX < 0 ? "end" : -borderX > 0 ? "start" : "middle",
-          stIso,
-          "ptr_border"
-        );
-      }
-      if (hasBackX && !hasRightY) {
-        const borderCenterLocal = [lXEnd - offset / 2 + dShift, cy, cz] as [number, number, number];
-        const pBorder = projA(borderCenterLocal);
-        body += drawPointer(
-          pBorder,
-          { x: pBorder.x + borderX * st.k, y: pBorder.y + borderY * st.k },
-          cfgBorder.labelText,
-          borderX < 0 ? "end" : borderX > 0 ? "start" : "middle",
-          stIso,
-          "ptr_border"
-        );
-      }
-
-      // ── Project and Draw Pointers for Panel C (Final Stack View) ──
-      const cfgTrimmed = customDimensions["ptr_trimmed"] || getDefaultDimensionConfigs()["ptr_trimmed"];
-      const trimmedX = cfgTrimmed.ptrX;
-      const trimmedY = cfgTrimmed.ptrY;
-      const coreCenterProjC = projC([cx, cy, cz]);
-      body += drawPointer(
-        coreCenterProjC,
-        { x: coreCenterProjC.x + trimmedX * st.k, y: coreCenterProjC.y + trimmedY * st.k },
-        cfgTrimmed.labelText,
-        trimmedX < 0 ? "end" : trimmedX > 0 ? "start" : "middle",
-        stIso,
-        "ptr_trimmed"
-      );
-
-      // Electrode pointers follow the plates wherever they are placed: the same
-      // planner the kernel and the viewport use gives their real centres, so a
-      // left/right or top/bottom pair is labelled as correctly as the default
-      // front/back pair.
-      const boundsMinY = params.trim_enabled ? yMin : lYStart;
-      const boundsMaxY = params.trim_enabled ? yMax : lYEnd;
-
-      const cfgElectrode = customDimensions["ptr_electrode"] || getDefaultDimensionConfigs()["ptr_electrode"];
-      const electrodeX = cfgElectrode.ptrX;
-      const electrodeY = cfgElectrode.ptrY;
-      const platesForFig = planElectrodePlates(params, {
-        lo: [lXStart, boundsMinY, z0],
-        hi: [lXEnd, boundsMaxY, z1],
-      });
-      platesForFig.forEach((plate, i) => {
-        const elecCenterLocal = [
-          (plate.lo[0] + plate.hi[0]) / 2,
-          (plate.lo[1] + plate.hi[1]) / 2,
-          (plate.lo[2] + plate.hi[2]) / 2,
-        ] as [number, number, number];
-        // Fan the leaders out to opposite sides so a pair does not overlap.
-        const dir = i === 0 && platesForFig.length > 1 ? -1 : 1;
-        const pElec = projC(elecCenterLocal);
-        body += drawPointer(
-          pElec,
-          { x: pElec.x + dir * electrodeX * st.k, y: pElec.y + dir * electrodeY * st.k },
-          cfgElectrode.labelText,
-          dir * electrodeX < 0 ? "end" : dir * electrodeX > 0 ? "start" : "middle",
-          stIso,
-          "ptr_electrode"
-        );
-      });
 
       const activeTitle = customTitle || "";
-      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
+      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt, background: figLook === "publication" ? "#ffffff" : undefined });
+      setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
+      return;
+    }
+
+    if (type === "domain") {
+      // Boundary-condition figure of a conduction model, laid out as the
+      // paper's own figure (the author's Ansys views): the current runs left to
+      // right, the view is from the front, a little from the inlet end and from
+      // above, so the inlet terminal faces the reader on the left end face and
+      // the outlet plate shows edge-on at the right.
+      //   (a) the assembly in its air region - a volume, washed light;
+      //   (b) the same region closed at both ends along the current by the
+      //       electrical-insulation zones: slabs outside the region, with
+      //       windows where the terminals are (V is given there, not n.J = 0).
+      // Both panels share one scale and one set of axes, so one triad serves
+      // both, and each panel is only as wide as what it shows - the two sit
+      // close together.
+      const pf = sceneRef.get()?.getPartFrame();
+      const along = ({ x: 0, y: 1, z: 2 } as const)[params.electrode_axis ?? "y"] ?? 1;
+      if (!pf || along === 2) {
+        setFigure(null);
+        return;
+      }
+      const toWorld = (q: [number, number, number]): [number, number, number] => applyMat4(pf.matrix, q);
+      const toWorldDir = (v: [number, number, number]): [number, number, number] => {
+        const o = applyMat4(pf.matrix, [0, 0, 0]);
+        const e = applyMat4(pf.matrix, v);
+        return [e[0] - o[0], e[1] - o[1], e[2] - o[2]];
+      };
+      type V3 = [number, number, number];
+      type Box = { min: V3; max: V3 };
+      const dot = (p: V3, q: V3) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+      const unit = (p: V3): V3 => {
+        const l = Math.hypot(p[0], p[1], p[2]) || 1;
+        return [p[0] / l, p[1] / l, p[2] / l];
+      };
+      const crossV = (p: V3, q: V3): V3 => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+
+      // u = along the current (left to right on the page), v = across it,
+      // receding; (u, v, z) right-handed.
+      const AZ = (DOMAIN_VIEW.azimuthDeg * Math.PI) / 180;
+      const EL = (DOMAIN_VIEW.elevationDeg * Math.PI) / 180;
+      const vAxis = along === 0 ? 1 : 0;
+      const vSign = along === 0 ? 1 : -1;
+      const viewDir: V3 = [0, 0, 0];
+      viewDir[along] = -Math.sin(AZ) * Math.cos(EL);
+      viewDir[vAxis] = -vSign * Math.cos(AZ) * Math.cos(EL);
+      viewDir[2] = Math.sin(EL);
+
+      // The region and the insulation zones, known before anything is drawn.
+      const padding: V3 = [domPad[0] / 100, domPad[1] / 100, domPad[2] / 100];
+      const ext = [0, 1, 2].map((i) => pf.box.max[i] - pf.box.min[i]);
+      const region: Box = {
+        min: [0, 1, 2].map((i) => pf.box.min[i] - padding[i] * ext[i]) as V3,
+        max: [0, 1, 2].map((i) => pf.box.max[i] + padding[i] * ext[i]) as V3,
+      };
+      const insT = (insThick / 100) * ext[along];
+      const closed: Box = { min: [...region.min] as V3, max: [...region.max] as V3 };
+      closed.min[along] -= insT;
+      closed.max[along] += insT;
+
+      // Picture-plane extents of the two panels' contents.
+      const dW = unit(toWorldDir(viewDir));
+      const rightW = unit(crossV([0, 0, 1], dW));
+      const upW = crossV(dW, rightW);
+      const extentOf = (bx: Box) => {
+        let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+        for (let i = 0; i < 8; i++) {
+          const q = toWorld([i & 1 ? bx.max[0] : bx.min[0], i & 2 ? bx.max[1] : bx.min[1], i & 4 ? bx.max[2] : bx.min[2]]);
+          const u = dot(q, rightW);
+          const v = dot(q, upW);
+          u0 = Math.min(u0, u); u1 = Math.max(u1, u);
+          v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+        }
+        return { u0, u1, v0, v1 };
+      };
+      const eA = extentOf(region);
+      const eB = extentOf(closed);
+      const k = st.k;
+      const mLa = DOMAIN_VIEW.marginA[0] * k;
+      const mRa = DOMAIN_VIEW.marginA[1] * k;
+      const mLb = DOMAIN_VIEW.marginB[0] * k;
+      const mRb = DOMAIN_VIEW.marginB[1] * k;
+      const mT = DOMAIN_VIEW.marginTop * k;
+      const mB = DOMAIN_VIEW.marginBottom * k;
+      const wSum = eA.u1 - eA.u0 + (eB.u1 - eB.u0);
+      const hMax = Math.max(eA.v1 - eA.v0, eB.v1 - eB.v0);
+      // One scale (figure units per mm) that fits both width and height; what
+      // is left over goes to the outer margins.
+      const sc = Math.min((doc.w - mLa - mRa - mLb - mRb) / wSum, (doc.h - mT - mB) / hMax);
+      const spare = Math.max(0, doc.w - wSum * sc - (mLa + mRa + mLb + mRb));
+      const la = mLa + spare / 2;
+      const rb = mRb + spare / 2;
+      const WA = (eA.u1 - eA.u0) * sc + la + mRa;
+      const WB = doc.w - WA;
+      const halfH = doc.h / sc / 2;
+      const vC = (eA.v0 - mB / sc + (eA.v1 + mT / sc)) / 2;
+      const uA = (eA.u0 - la / sc + (eA.u1 + mRa / sc)) / 2;
+      const uB = (eB.u0 - mLb / sc + (eB.u1 + rb / sc)) / 2;
+      const midW = toWorld([
+        (region.min[0] + region.max[0]) / 2,
+        (region.min[1] + region.max[1]) / 2,
+        (region.min[2] + region.max[2]) / 2,
+      ]);
+      const depthW = dot(midW, dW);
+      const at = (u: number, v: number): V3 =>
+        [0, 1, 2].map((i) => rightW[i] * u + upW[i] * v + dW[i] * depthW) as V3;
+      const rA = Math.max(1, Math.round((r.w * WA) / doc.w));
+      const rB = Math.max(1, r.w - rA);
+      // The edges of the region and zones are drawn in the render, where the
+      // model hides them: front edges solid, back edges dashed. Widths are in
+      // the figure's units, as a fraction of the panel they are drawn in.
+      const edgesFor = (W: number) => ({
+        visibleFrac: (edgeW * k) / W,
+        hiddenFrac: (hiddenW * k) / W,
+        dashFrac: (Math.max(2.2, 4.5 * hiddenW) * k) / W,
+        gapFrac: (Math.max(1.6, 3.2 * hiddenW) * k) / W,
+        hiddenOpacity: 0.75,
+      });
+      const a = getCachedFigureView("iso", rA, r.h, {
+        assemblyMode: "final",
+        domain: { padding, mode: "air", edges: edgesFor(WA) },
+        frame: { center: at(uA, vC), halfH },
+        viewDir,
+      });
+      const b = a
+        ? getCachedFigureView("iso", rB, r.h, {
+            assemblyMode: "final",
+            domain: { padding, mode: "insulation", edges: edgesFor(WB), insulation: { thickness: insT } },
+            frame: { center: at(uB, vC), halfH },
+            viewDir,
+          })
+        : null;
+      if (!a || !b || !a.domainBox || !b.domainBox) {
+        setFigure(null);
+        return;
+      }
+      const projA = scaleProject(a.project, WA / rA, doc.h / r.h);
+      const projB = scaleProject(b.project, WB / rB, doc.h / r.h, WA);
+      const partA = (q: V3) => projA(toWorld(q));
+      const partB = (q: V3) => projB(toWorld(q));
+
+      const images = imagePanel(a.png, 0, 0, WA, doc.h) + imagePanel(b.png, WA, 0, WB, doc.h);
+      let body =
+        panelLabel(labelOffsetX * k, labelOffsetY * k, "(a)", st, labelPt) +
+        panelLabel(WA + labelOffsetX * k * 0.35, labelOffsetY * k, "(b)", st, labelPt);
+      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt };
+      const slabs = (b.insulationBoxes ?? []) as Box[];
+      if (triadIn("a")) body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+      if (triadIn("b")) body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, WA, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
+
+      const box = pf.box;
+      const cxm = (box.min[0] + box.max[0]) / 2;
+      const cym = (box.min[1] + box.max[1]) / 2;
+      const pointer = (pts: Pt[], id: string) => {
+        const cfg = customDimensions[id] || getDefaultDimensionConfigs()[id];
+        // One anchor: offset from it. Several: offset from below their middle.
+        const base = pts.length > 1
+          ? { x: pts.reduce((t, p) => t + p.x, 0) / pts.length, y: Math.max(...pts.map((p) => p.y)) }
+          : pts[0];
+        return drawCallout(pts, base, cfg.labelText, stIso, id);
+      };
+      // The face of a box turned to the reader across the current.
+      const front = (bx: Box) => (vSign > 0 ? bx.min[vAxis] : bx.max[vAxis]);
+      const mid = (bx: Box): V3 => [(bx.min[0] + bx.max[0]) / 2, (bx.min[1] + bx.max[1]) / 2, (bx.min[2] + bx.max[2]) / 2];
+      const plates = (a.plateBoxes ?? []) as Box[];
+      const sorted = [...plates].sort((p, q) => p.min[along] - q.min[along]);
+      const inlet = sorted[0];
+      const outlet = sorted[sorted.length - 1];
+      const dom = a.domainBox as Box;
+
+      // (a) scaffold, terminals, region
+      body += pointer([partA([cxm, cym, box.max[2]])], "ptr_dom_scaffold");
+      if (plates.length >= 2) {
+        const qi = mid(inlet);
+        qi[along] = inlet.min[along];
+        body += pointer([partA(qi)], "ptr_dom_in");
+        const qo = mid(outlet);
+        qo[vAxis] = front(outlet);
+        body += pointer([partA(qo)], "ptr_dom_out");
+      }
+      const airPt: V3 = [0, 0, 0];
+      airPt[along] = dom.min[along] + 0.8 * (dom.max[along] - dom.min[along]);
+      airPt[vAxis] = front(dom);
+      airPt[2] = dom.min[2] + 0.2 * (dom.max[2] - dom.min[2]);
+      body += pointer([partA(airPt)], "ptr_dom_air");
+
+      // (b) the insulation zones, one label below the box with a leader rising
+      // to each zone, low down, so neither crosses the box: the outer face of
+      // the inlet-side zone (turned to the reader) near its front bottom
+      // corner, and the front side of the outlet-side zone near its bottom.
+      if (slabs.length >= 2 && plates.length >= 2) {
+        const zIn = [...slabs].sort((p, q) => p.min[along] - q.min[along]);
+        const s0 = zIn[0];
+        const s1 = zIn[zIn.length - 1];
+        const hD = dom.max[2] - dom.min[2];
+        const qa = mid(s0);
+        qa[along] = s0.min[along];
+        qa[vAxis] = front(s0) + vSign * 0.22 * (s0.max[vAxis] - s0.min[vAxis]);
+        qa[2] = dom.min[2] + 0.12 * hD;
+        const qb = mid(s1);
+        qb[vAxis] = front(s1);
+        qb[2] = dom.min[2] + 0.12 * hD;
+        // Below the whole box, not just the anchors.
+        const pa = partB(qa);
+        const pb = partB(qb);
+        let yLow = -Infinity;
+        for (let i = 0; i < 8; i++) {
+          const c: V3 = [i & 1 ? closed.max[0] : closed.min[0], i & 2 ? closed.max[1] : closed.min[1], i & 4 ? closed.max[2] : closed.min[2]];
+          yLow = Math.max(yLow, partB(c).y);
+        }
+        const cfgI = customDimensions["ptr_dom_ins"] || getDefaultDimensionConfigs()["ptr_dom_ins"];
+        // Centred under the zones, kept inside panel (b).
+        const wI = measureLabel(String(cfgI.labelText), (cfgI.fontPt ?? fontPt) * stIso.k);
+        const padI = 4 * k;
+        const xI = Math.min(doc.w - padI - wI / 2, Math.max(WA + padI + wI / 2, (pa.x + pb.x) / 2));
+        body += drawCallout([pa, pb].sort((p, q) => p.x - q.x), { x: xI, y: yLow }, cfgI.labelText, stIso, "ptr_dom_ins");
+      }
+
+      const activeTitle = customTitle || "";
+      const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt, background: figLook === "publication" ? "#ffffff" : undefined });
       setFigure({ svg, width: r.w, height: r.h, modelPng: a.png });
       return;
     }
@@ -1272,13 +1718,13 @@ export function FiguresTab() {
     const activeSt = { ...st, axisFont: axisConfigs[type as "top" | "front" | "iso"].fontPt };
     const body = annotate(type as "top" | "front" | "iso", proj, scaleAxes(fig.axes), fig.bounds, params, 0, doc.h, activeSt, axisConfigs[type as "top" | "front" | "iso"].offsetX, axisConfigs[type as "top" | "front" | "iso"].offsetY);
 
-    const titles: Record<Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "fem" | "conduction">, string> = {
+    const titles: Record<Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "domain" | "fem" | "conduction" | "scheme">, string> = {
       top: t("figures.top_view_title", { name }),
       front: t("figures.front_view_title", { name }),
       iso: t("figures.iso_view_title", { name }),
     };
-    const activeTitle = customTitle || titles[type as Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "fem" | "conduction">];
-    const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt });
+    const activeTitle = customTitle || titles[type as Exclude<FigType, "combined" | "layer_by_layer" | "assembly" | "domain" | "fem" | "conduction" | "scheme">];
+    const svg = assembleFigureSvg({ w: doc.w, h: doc.h, images, body, title: activeTitle, titlePt, background: figLook === "publication" ? "#ffffff" : undefined });
     setFigure({ svg, width: r.w, height: r.h, modelPng: fig.png });
   }
 
@@ -1645,13 +2091,9 @@ export function FiguresTab() {
   }
 
   async function dlSvg() {
-    const fig = useApp.getState().figure;
-    if (!fig) return;
+    const svgContent = standaloneSvg();
+    if (!svgContent) return;
     try {
-      let svgContent = fig.svg;
-      for (const [blobUrl, dataUrl] of Object.entries(blobToDataUrlMapRef.current)) {
-        svgContent = svgContent.split(blobUrl).join(dataUrl);
-      }
       const p = await saveSvgFile(svgContent, `${name}_${type}`);
       if (p) setStatus({ ok: true, msg: t("figures.saved_svg") });
     } catch (e) {
@@ -1661,7 +2103,8 @@ export function FiguresTab() {
 
   /** The figure as one self-contained SVG: every embedded raster inlined as a
    *  data URI, so the file carries its own pictures instead of pointing at
-   *  blobs that only exist while the app is running. */
+   *  blobs that only exist while the app is running; and without the
+   *  preview's selection and mouse targets (`exportSvg`). */
   function standaloneSvg(): string | null {
     const fig = useApp.getState().figure;
     if (!fig) return null;
@@ -1669,7 +2112,7 @@ export function FiguresTab() {
     for (const [blobUrl, dataUrl] of Object.entries(blobToDataUrlMapRef.current)) {
       svg = svg.split(blobUrl).join(dataUrl);
     }
-    return svg;
+    return exportSvg(svg);
   }
 
   /** The figure's size on the page, in points, read from its own viewBox. */
@@ -1709,11 +2152,17 @@ export function FiguresTab() {
     try {
       const pt = figureSizePt(svg);
       const px = exportPixels(svg);
-      const p = await savePptxFile(svg, pt.w, pt.h, `${name}_${type}`, {
-        slide: SLIDES[slideIdx],
-        pixelWidth: px.w,
-        title: customTitle || `${name} — ${type}`,
-      });
+      const title = customTitle || `${name} — ${type}`;
+      const p = pptxEditable
+        ? await saveEditablePptxFile(svg, (pptxWidthMm / 25.4) * 72, `${name}_${type}`, {
+            slide: SLIDES[slideIdx],
+            title,
+          })
+        : await savePptxFile(svg, pt.w, pt.h, `${name}_${type}`, {
+            slide: SLIDES[slideIdx],
+            pixelWidth: px.w,
+            title,
+          });
       if (p) setStatus({ ok: true, msg: t("figures.saved_pptx") });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
@@ -1725,7 +2174,7 @@ export function FiguresTab() {
       <Section title={t("figures.figure_type")}>
         <div className="grid grid-cols-1 gap-1.5">
           {TYPES.map((ft) => {
-            const isDisabled = ft.key === "assembly" && !params.electrodes_enabled;
+            const isDisabled = false;
             return (
               <button
                 key={ft.key}
@@ -1752,6 +2201,141 @@ export function FiguresTab() {
         </div>
       </Section>
 
+      {type === "scheme" && (
+        <Section title={t("figures.type_scheme")}>
+          <div className="flex flex-col gap-2.5">
+            <Segmented
+              label={t("figures.scheme_preset")}
+              value={schemeId}
+              options={Object.keys(SCHEMES).map((id) => ({ value: id, label: t(`figures.scheme_${id}`) }))}
+              onChange={(v) => setSchemeId(v)}
+              columns={1}
+            />
+            <Segmented
+              label={t("figures.scheme_panel")}
+              value={schemePanel ? "on" : "off"}
+              options={[
+                { value: "on", label: t("figures.scheme_on") },
+                { value: "off", label: t("figures.scheme_off") },
+              ]}
+              onChange={(v) => setSchemePanel(v === "on")}
+            />
+            <Slider
+              label={t("figures.scheme_font")}
+              unit="pt"
+              value={schemeFontPt}
+              min={6}
+              max={14}
+              step={0.5}
+              digits={1}
+              onChange={setSchemeFontPt}
+            />
+            <Slider
+              label={t("figures.scheme_contour")}
+              unit="mm"
+              value={schemeContour}
+              min={0}
+              max={0.2}
+              step={0.01}
+              digits={2}
+              onChange={setSchemeContour}
+            />
+            <Segmented
+              label={t("figures.scheme_shadow")}
+              value={schemeShadow ? "on" : "off"}
+              options={[
+                { value: "on", label: t("figures.scheme_on") },
+                { value: "off", label: t("figures.scheme_off") },
+              ]}
+              onChange={(v) => setSchemeShadow(v === "on")}
+            />
+            <p className="text-[11px] text-muted-foreground leading-snug">{t("figures.scheme_hint")}</p>
+          </div>
+        </Section>
+      )}
+
+      {type !== "scheme" && (
+      <Section title={t("figures.look")}>
+        <div className="grid grid-cols-2 gap-1.5">
+          {(["publication", "viewport"] as const).map((lk) => (
+            <button
+              key={lk}
+              type="button"
+              onClick={() => setFigLook(lk)}
+              className={cn(
+                "h-8 rounded-md text-[12px] font-medium border transition-colors",
+                figLook === lk
+                  ? "bg-primary text-primary-foreground border-primary"
+                  : "bg-card/40 border-border/60 text-muted-foreground hover:bg-accent/40",
+              )}
+            >
+              {t(`figures.look_${lk}`)}
+            </button>
+          ))}
+        </div>
+        {figLook === "publication" && (
+          <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+            {(Object.keys(FIGURE_PALETTES) as PaletteName[]).map((pn) => {
+              const pal = FIGURE_PALETTES[pn];
+              return (
+                <button
+                  key={pn}
+                  type="button"
+                  onClick={() => setPaletteName(pn)}
+                  className={cn(
+                    "h-8 rounded-md text-[12px] font-medium border transition-colors flex items-center justify-center gap-1.5",
+                    paletteName === pn
+                      ? "border-primary bg-primary/10 text-foreground"
+                      : "border-border/50 bg-card/40 text-muted-foreground hover:bg-card/70",
+                  )}
+                >
+                  {[pal.alongX, pal.alongY, pal.sacrificial, pal.silver].map((c) => (
+                    <span key={c} className="w-2.5 h-2.5 rounded-sm border border-black/10" style={{ background: c }} />
+                  ))}
+                  <span>{t(`figures.palette_${pn}`)}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <p className="text-[11px] text-muted-foreground">{t(`figures.look_hint_${figLook}`)}</p>
+        {solidsBusy && <p className="text-[11px] text-muted-foreground">{t("figures.look_building")}</p>}
+      </Section>
+      )}
+
+      {type === "domain" && (
+        <Section title={t("figures.domain_section")}>
+          {(["x", "y", "z"] as const).map((ax, i) => (
+            <Slider
+              key={ax}
+              label={t(`figures.domain_pad_${ax}`)}
+              value={domPad[i]} min={0} max={150} step={5} digits={0}
+              onChange={(v) => setDomPad((d) => {
+                const n = [...d] as [number, number, number];
+                n[i] = v;
+                return n;
+              })}
+            />
+          ))}
+          <Slider
+            label={t("figures.insulation_thickness")}
+            value={insThick} min={0} max={30} step={0.5} digits={1}
+            onChange={setInsThick}
+          />
+          <Slider
+            label={t("figures.domain_edge_w")}
+            value={edgeW} min={0} max={3} step={0.05} digits={2}
+            onChange={setEdgeW}
+          />
+          <Slider
+            label={t("figures.domain_hidden_w")}
+            value={hiddenW} min={0} max={3} step={0.05} digits={2}
+            onChange={setHiddenW}
+          />
+        </Section>
+      )}
+
+      {type !== "scheme" && (
       <Section title={t("figures.resolution")}>
         <div className="grid grid-cols-4 gap-1.5">
           {RES.map((r, i) => (
@@ -1782,6 +2366,7 @@ export function FiguresTab() {
           })}
         </p>
       </Section>
+      )}
 
       {type === "fem" && (
         <>
@@ -1912,23 +2497,40 @@ export function FiguresTab() {
             {/* 1. If "All" tab is selected (selectedDimIds.length === 0) */}
             {selectedDimIds.length === 0 && (
               <>
-                {type === "assembly" ? (
+                {type === "assembly" || type === "domain" ? (
+                  // A strip of three panels is reduced more than a single view
+                  // when it is set at column width, so its text and lines need
+                  // larger values to print at the size of the other figures.
                   <>
+                    {/* Every pointer carries its own size (the store seeds them all),
+                        so "All" writes the value into each pointer of the figure. */}
                     <Slider
                       label={t("figures.pointer_line_thickness")}
-                      value={pointerLineW} min={0.2} max={2.0} step={0.05} digits={2}
-                      onChange={setPointerLineW}
+                      value={pointerLineW} min={0.2} max={5.0} step={0.05} digits={2}
+                      onChange={(v) => { setPointerLineW(v); setAllPointers({ lineW: v }); }}
                     />
                     <Slider
                       label={t("figures.target_dot_radius")}
-                      value={pointerDotR} min={0.5} max={4.0} step={0.1} digits={1}
-                      onChange={setPointerDotR}
+                      value={pointerDotR} min={0.5} max={8.0} step={0.1} digits={1}
+                      onChange={(v) => { setPointerDotR(v); setAllPointers({ arrowSize: v / 1.8 }); }}
                     />
                     <Slider
                       label={t("figures.text_size")}
-                      value={fontPt} min={8} max={18} step={0.5} digits={1}
-                      onChange={setFontPt}
+                      value={fontPt} min={8} max={48} step={0.5} digits={1}
+                      onChange={(v) => { setFontPt(v); setAllPointers({ fontPt: v }); }}
                     />
+                    <Segmented
+                      label={t("figures.leader_end")}
+                      value={pointerEnd}
+                      options={(["dot", "arrow", "none"] as const).map((v) => ({ value: v, label: t(`figures.leader_end_${v}`) }))}
+                      onChange={(v) => { setPointerEnd(v); setAllPointers({ end: v }); }}
+                    />
+                    <Slider
+                      label={t("figures.leader_shelf")}
+                      value={pointerShelf} min={0} max={40} step={1} digits={0}
+                      onChange={(v) => { setPointerShelf(v); setAllPointers({ shelf: v }); }}
+                    />
+                    <p className="text-[11px] text-muted-foreground">{t("figures.pointer_drag_hint")}</p>
                   </>
                 ) : (
                   <>
@@ -1939,7 +2541,7 @@ export function FiguresTab() {
                     />
                     <Slider
                       label={t("figures.text_size")}
-                      value={fontPt} min={8} max={18} step={0.5} digits={1}
+                      value={fontPt} min={8} max={48} step={0.5} digits={1}
                       onChange={setFontPt}
                     />
                     <Slider
@@ -1975,7 +2577,10 @@ export function FiguresTab() {
                         ids.push("dim_H", "dim_hl", "dim_d");
                       }
                       if (type === "assembly") {
-                        ids.push("ptr_core", "ptr_border", "ptr_trimmed", "ptr_electrode");
+                        ids.push("ptr_border", "ptr_electrode");
+                      }
+                      if (type === "domain") {
+                        ids.push("ptr_dom_scaffold", "ptr_dom_in", "ptr_dom_out", "ptr_dom_air", "ptr_dom_ins");
                       }
                       setSelectedDimIds(ids);
                     }}
@@ -2169,7 +2774,7 @@ export function FiguresTab() {
                 <Slider
                   label={t("figures.text_size")}
                   value={customDimensions[selectedDimIds[0]]?.fontPt ?? fontPt}
-                  min={6} max={24} step={0.5} digits={1}
+                  min={6} max={48} step={0.5} digits={1}
                   onChange={(v) => setCustomDimensions({ [selectedDimIds[0]]: { fontPt: v } })}
                 />
 
@@ -2283,6 +2888,55 @@ export function FiguresTab() {
                   />
                 )}
 
+                {selectedDimIds[0].startsWith("ptr_") && (() => {
+                  const id = selectedDimIds[0];
+                  const cfg = customDimensions[id] || ({} as Partial<DimensionConfig>);
+                  const def = getDefaultDimensionConfigs()[id] || ({} as Partial<DimensionConfig>);
+                  const anc = cfg.anc ?? def.anc ?? [];
+                  const nAnc = Math.max(1, pointerAnchorsRef.current[id] ?? 1);
+                  const setAnc = (i: number, axis: 0 | 1, v: number) => {
+                    const next = Array.from({ length: Math.max(nAnc, anc.length) }, (_, j) => [anc[j]?.[0] ?? 0, anc[j]?.[1] ?? 0] as [number, number]);
+                    next[i][axis] = v;
+                    setCustomDimensions({ [id]: { anc: next } });
+                  };
+                  return (
+                    <>
+                      <Segmented
+                        label={t("figures.label_position")}
+                        value={cfg.textPos ?? def.textPos ?? "auto"}
+                        options={(["auto", "left", "right", "above", "below"] as const).map((v) => ({ value: v, label: t(`figures.label_pos_${v}`) }))}
+                        onChange={(v) => setCustomDimensions({ [id]: { textPos: v } })}
+                        columns={5}
+                      />
+                      <Segmented
+                        label={t("figures.leader_end")}
+                        value={cfg.end ?? def.end ?? pointerEnd}
+                        options={(["dot", "arrow", "none"] as const).map((v) => ({ value: v, label: t(`figures.leader_end_${v}`) }))}
+                        onChange={(v) => setCustomDimensions({ [id]: { end: v } })}
+                      />
+                      <Slider
+                        label={t("figures.leader_shelf")}
+                        value={cfg.shelf ?? def.shelf ?? pointerShelf} min={0} max={40} step={1} digits={0}
+                        onChange={(v) => setCustomDimensions({ [id]: { shelf: v } })}
+                      />
+                      {Array.from({ length: nAnc }, (_, i) => (
+                        <div key={i} className="contents">
+                          <Slider
+                            label={t("figures.anchor_x", { n: i + 1 })}
+                            value={anc[i]?.[0] ?? 0} min={-100} max={100} step={1} digits={0}
+                            onChange={(v) => setAnc(i, 0, v)}
+                          />
+                          <Slider
+                            label={t("figures.anchor_y", { n: i + 1 })}
+                            value={anc[i]?.[1] ?? 0} min={-100} max={100} step={1} digits={0}
+                            onChange={(v) => setAnc(i, 1, v)}
+                          />
+                        </div>
+                      ))}
+                      <p className="text-[11px] text-muted-foreground">{t("figures.pointer_drag_hint")}</p>
+                    </>
+                  );
+                })()}
                 {selectedDimIds[0].startsWith("ptr_") && (
                   <>
                     <Slider
@@ -2326,6 +2980,10 @@ export function FiguresTab() {
                           targetLayer: undefined,
                           ptrX: undefined,
                           ptrY: undefined,
+                          end: undefined,
+                          shelf: undefined,
+                          textPos: undefined,
+                          anc: undefined,
                         }
                       });
                     }}
@@ -2363,7 +3021,7 @@ export function FiguresTab() {
                 <Slider
                   label={t("figures.text_size")}
                   value={customDimensions[selectedDimIds[0]]?.fontPt ?? fontPt}
-                  min={6} max={24} step={0.5} digits={1}
+                  min={6} max={48} step={0.5} digits={1}
                   onChange={(v) => {
                     const patch: Record<string, Partial<DimensionConfig>> = {};
                     selectedDimIds.forEach((id) => {
@@ -2493,7 +3151,7 @@ export function FiguresTab() {
         </Section>
       )}
 
-      {(type === "layer_by_layer" || type === "assembly") && (
+      {(type === "layer_by_layer" || type === "assembly") && figLook === "viewport" && (
         <Section title={t("figures.hatching_cuts")}>
           <div className="flex flex-col gap-2.5">
             <div>
@@ -2577,8 +3235,21 @@ export function FiguresTab() {
         </Section>
       )}
 
-      {type !== "fem" && (
+      {type !== "fem" && type !== "scheme" && (
       <Section title={t("figures.axis_triad_layout")}>
+        {(type === "assembly" || type === "domain" || type === "layer_by_layer") && (
+          <div className="mb-2.5">
+            <Segmented
+              label={t("figures.triad_panel")}
+              value={triadPanel}
+              options={(type === "domain" ? (["all", "a", "b"] as const) : (["all", "a", "b", "c"] as const)).map((v) => ({
+                value: v,
+                label: v === "all" ? t("figures.triad_panel_all") : `(${v})`,
+              }))}
+              onChange={(v) => setTriadPanels((m) => ({ ...m, [type]: v }))}
+            />
+          </div>
+        )}
         {type === "combined" && (
           <div className="grid grid-cols-2 gap-1.5 mb-2.5">
             <button
@@ -2646,8 +3317,13 @@ export function FiguresTab() {
         />
         <Slider
           label={t("figures.axis_text_size")}
-          value={currentAxisConfig.fontPt} min={6} max={16} step={0.5} digits={1}
+          value={currentAxisConfig.fontPt} min={6} max={40} step={0.5} digits={1}
           onChange={(v) => updateAxisConfig({ fontPt: v })}
+        />
+        <Slider
+          label={t("figures.axis_scale")}
+          value={axisScale} min={0.5} max={3} step={0.05} digits={2}
+          onChange={setAxisScale}
         />
         <Slider
           label={t("figures.axis_x_position")}
@@ -2672,7 +3348,7 @@ export function FiguresTab() {
       </Section>
       )}
 
-      {type !== "fem" && (
+      {type !== "fem" && type !== "scheme" && (
       <Section title={t("figures.titles_labels")}>
         <div className="flex flex-col gap-2">
           <div>
@@ -2696,11 +3372,11 @@ export function FiguresTab() {
             />
           )}
 
-          {(type === "combined" || type === "layer_by_layer" || type === "assembly") && (
+          {(type === "combined" || type === "layer_by_layer" || type === "assembly" || type === "domain") && (
             <>
               <Slider
                 label={t("figures.panel_label_size")}
-                value={labelPt} min={10} max={22} step={0.5} digits={1}
+                value={labelPt} min={10} max={48} step={0.5} digits={1}
                 onChange={setLabelPt}
               />
               <Slider
@@ -2723,7 +3399,7 @@ export function FiguresTab() {
         <button
           type="button"
           onClick={dlSvg}
-          disabled={type === "fem" || type === "conduction" ? !figure : !parsed}
+          disabled={type === "fem" || type === "conduction" || type === "scheme" ? !figure : !parsed}
           className={cn(
             "w-full h-9 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-primary bg-primary/10 text-foreground hover:bg-primary/20 disabled:opacity-40",
@@ -2735,7 +3411,7 @@ export function FiguresTab() {
         <button
           type="button"
           onClick={dlPng}
-          disabled={type === "fem" || type === "conduction" ? !figure : !parsed}
+          disabled={type === "fem" || type === "conduction" || type === "scheme" ? !figure : !parsed}
           className={cn(
             "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",
@@ -2747,7 +3423,7 @@ export function FiguresTab() {
         <button
           type="button"
           onClick={dlPptx}
-          disabled={type === "fem" || type === "conduction" ? !figure : !parsed}
+          disabled={type === "fem" || type === "conduction" || type === "scheme" ? !figure : !parsed}
           className={cn(
             "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
             "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",
@@ -2778,6 +3454,28 @@ export function FiguresTab() {
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="mt-2.5 space-y-1">
+          <Segmented
+            label={t("figures.pptx_content")}
+            value={pptxEditable ? "editable" : "picture"}
+            onChange={(v) => setPptxEditable(v === "editable")}
+            options={[
+              { value: "editable", label: t("figures.pptx_editable") },
+              { value: "picture", label: t("figures.pptx_picture") },
+            ]}
+          />
+          {pptxEditable && (
+            <>
+              <Slider
+                label={t("figures.pptx_width")}
+                value={pptxWidthMm} min={40} max={330} step={1} digits={0}
+                onChange={setPptxWidthMm}
+              />
+              <p className="text-[11px] text-muted-foreground">{t("figures.pptx_editable_hint")}</p>
+            </>
+          )}
         </div>
 
         <div className="mt-2.5 space-y-1">
