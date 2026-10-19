@@ -18,6 +18,7 @@ pub mod conduction;
 pub mod gcode;
 pub mod machine;
 pub mod params;
+pub mod print_program;
 pub mod toolpaths;
 
 pub use gcode::{generate_scaffold_gcode, generate_scaffold_gcode_for_machine};

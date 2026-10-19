@@ -11,7 +11,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 
-import { buildPptx, type SlideSize } from "./pptx";
+import { buildPptx, buildEditablePptx, type SlideSize } from "./pptx";
 
 /** Save a vector SVG (opens in Illustrator / PowerPoint with editable vectors). */
 export async function saveSvgFile(svg: string, name: string): Promise<string | null> {
@@ -121,6 +121,28 @@ export async function savePptxFile(
     title: opts.title ?? name,
     slide: opts.slide,
   });
+  await saveBytes(path, deck);
+  return path;
+}
+
+/**
+ * Save a one-slide deck holding the figure as PowerPoint's own objects —
+ * pictures, lines, freeforms and text boxes, grouped as the figure is (see
+ * `buildEditablePptx`) — at `widthPt` on the slide.
+ */
+export async function saveEditablePptxFile(
+  svg: string,
+  widthPt: number,
+  name: string,
+  opts: { slide?: SlideSize; title?: string } = {},
+): Promise<string | null> {
+  if (!isTauri()) return null;
+  const path = await save({
+    defaultPath: `${name}.pptx`,
+    filters: [{ name: "PowerPoint", extensions: ["pptx"] }],
+  });
+  if (!path) return null;
+  const deck = buildEditablePptx({ svg, widthPt, title: opts.title ?? name, slide: opts.slide });
   await saveBytes(path, deck);
   return path;
 }

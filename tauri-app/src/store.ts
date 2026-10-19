@@ -358,6 +358,12 @@ interface AppState {
   femFigure:    FemFigureSettings;
   setFemFigure: (patch: Partial<FemFigureSettings>) => void;
 
+  /** STEP sources of the assembly and boundary-condition figures (see
+   *  lib/cadFigure.ts): the assembly as solved (lattice + plates) and the
+   *  untrimmed model it was cut from. Null = drawn from the tube preview. */
+  figCad: { assembly: string | null; untrimmed: string | null };
+  setFigCad: (patch: Partial<{ assembly: string | null; untrimmed: string | null }>) => void;
+
   // Incremented when a custom height-map texture is uploaded, so the live
   // preview ball in the Inspector knows to re-render.
   customTexVersion:      number;
@@ -1148,6 +1154,9 @@ export const useApp = create<AppState>((set, get) => ({
     const femFigure = { ...s.femFigure, ...patch };
     return { femFigure, structures: withAnsys(s, { figure: femFigure }), projectDirty: true };
   }),
+
+  figCad: { assembly: null, untrimmed: null },
+  setFigCad: (patch) => set((s) => ({ figCad: { ...s.figCad, ...patch } })),
 
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),

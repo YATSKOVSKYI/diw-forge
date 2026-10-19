@@ -3,6 +3,7 @@ import { Images, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
 import { useApp } from "@/store";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
+import { getDefaultDimensionConfigs } from "@/lib/types";
 
 // Clears the floating ActivityBar + Inspector on the left.
 const PANEL_W = 60 + 320;
@@ -32,6 +33,21 @@ export function FiguresView() {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragging = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const setCustomDimensions = useApp((s) => s.setCustomDimensions);
+  // Dragging a callout: its label (ptrX/ptrY) or one of its anchors (anc[i]),
+  // in the figure's units (the pointer group carries its scale in data-k).
+  const ptrDrag = useRef<{
+    id: string;
+    kind: "label" | "anchor";
+    idx: number;
+    x: number;
+    y: number;
+    unitsPerPx: number;
+    k: number;
+    start: [number, number];
+    anc: [number, number][];
+    moved: boolean;
+  } | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
 
   const reset = useCallback(() => {
@@ -69,12 +85,55 @@ export function FiguresView() {
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
-    // Left drag pans; a plain click still selects an annotation.
+    // Left drag pans; a drag on a callout moves its label or anchor; a plain
+    // click still selects an annotation.
     if (e.button !== 0) return;
+    const target = e.target as Element;
+    const group = target.closest?.("[data-ptr]");
+    const svg = group ? (group as SVGGraphicsElement).ownerSVGElement : null;
+    if (group && svg) {
+      const id = group.getAttribute("data-dim-id") ?? "";
+      const k = parseFloat(group.getAttribute("data-k") ?? "1") || 1;
+      const handle = target.closest("[data-drag]");
+      const kind = handle?.getAttribute("data-drag") === "anchor" ? "anchor" : "label";
+      const idx = parseInt(handle?.getAttribute("data-idx") ?? "0", 10) || 0;
+      const vb = svg.viewBox.baseVal;
+      const rect = svg.getBoundingClientRect();
+      const unitsPerPx = vb && vb.width > 0 && rect.width > 0 ? vb.width / rect.width : 1;
+      const cfg = useApp.getState().customDimensions[id] ?? {};
+      const def = getDefaultDimensionConfigs()[id] ?? {};
+      const anc = (cfg.anc ?? def.anc ?? []).map((p) => [p[0], p[1]] as [number, number]);
+      while (anc.length <= idx) anc.push([0, 0]);
+      const start: [number, number] = kind === "label"
+        ? [cfg.ptrX ?? def.ptrX ?? 0, cfg.ptrY ?? def.ptrY ?? 0]
+        : [anc[idx][0], anc[idx][1]];
+      ptrDrag.current = { id, kind, idx, x: e.clientX, y: e.clientY, unitsPerPx, k, start, anc, moved: false };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
     dragging.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onPointerMove = (e: React.PointerEvent) => {
+    const p = ptrDrag.current;
+    if (p) {
+      const dx = e.clientX - p.x;
+      const dy = e.clientY - p.y;
+      if (!p.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      p.moved = true;
+      const v: [number, number] = [
+        Math.round(p.start[0] + (dx * p.unitsPerPx) / p.k),
+        Math.round(p.start[1] + (dy * p.unitsPerPx) / p.k),
+      ];
+      if (p.kind === "label") {
+        setCustomDimensions({ [p.id]: { ptrX: v[0], ptrY: v[1] } });
+      } else {
+        const anc = p.anc.map((q) => [q[0], q[1]] as [number, number]);
+        anc[p.idx] = v;
+        setCustomDimensions({ [p.id]: { anc } });
+      }
+      return;
+    }
     const d = dragging.current;
     if (!d) return;
     const dx = e.clientX - d.x;
@@ -84,6 +143,16 @@ export function FiguresView() {
     }
   };
   const onPointerUp = (e: React.PointerEvent) => {
+    const p = ptrDrag.current;
+    if (p) {
+      // A drag or a click on a callout selects it (shift adds it).
+      if (e.shiftKey || e.metaKey) {
+        if (!selectedDimIds.includes(p.id)) setSelectedDimIds([...selectedDimIds, p.id]);
+      } else {
+        setSelectedDimIds([p.id]);
+      }
+    }
+    ptrDrag.current = null;
     dragging.current = null;
     (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
   };

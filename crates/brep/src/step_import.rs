@@ -626,6 +626,16 @@ impl BSplineSurf {
     /// the weight through is what makes a rational patch — a quarter-torus
     /// written as a NURBS, say — come back as the exact quadric it encodes.
     fn eval(&self, u: f64, v: f64) -> Point3 {
+        // A closed patch is periodic, and the mesher works in unwrapped
+        // parameters: a rim that crosses the seam carries on past the end of
+        // the knot vector (v = -2.7 on a tube parametrised 0..4). Outside its
+        // knots a B-spline just clamps to its end point, so without folding the
+        // parameter back every interior row of such a band collapsed onto one
+        // point, and each U-turn of a serpentine came back as a flat chord
+        // across its bend with a fifth of the tube gone.
+        let ((u0, u1), (v0, v1)) = self.domain();
+        let u = if self.closed_u && u1 > u0 { u0 + (u - u0).rem_euclid(u1 - u0) } else { u };
+        let v = if self.closed_v && v1 > v0 { v0 + (v - v0).rem_euclid(v1 - v0) } else { v };
         let n = self.ctrl.len();
         let mut pts = Vec::with_capacity(n);
         let mut ws = Vec::with_capacity(n);

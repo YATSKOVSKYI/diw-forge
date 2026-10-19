@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
+import { PrintPreparation } from "@/components/PrintPreparation";
 import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle, FileCode2, Scale, Ruler, Activity, Check, ChevronDown } from "lucide-react";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
@@ -15,7 +15,7 @@ import {
 import { useApp }   from "@/store";
 import { rememberGenerated } from "@/lib/generatedParams";
 import {
-  type GcodeExportResult, type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
+  type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
@@ -123,7 +123,7 @@ export function ScaffoldTab() {
   const setLoaded   = useApp((s) => s.setLoaded);
   const setTube     = useApp((s) => s.setTube);
   const precision   = useApp((s) => s.precision);
-  const printerProfile = useApp((s) => s.printerProfile);
+  const [preparingPrint, setPreparingPrint] = useState(false);
 
   const [layout, setLayout] = useState<LayoutSummary | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -671,33 +671,9 @@ export function ScaffoldTab() {
 
   function reset() { resetScaffold(); setStatus(null); }
 
-  async function exportGcode() {
-    if (!tauriReady) {
-      setStatus({ ok: false, msg: "Export uses Tauri IPC. Start the desktop app with `npm run tauri dev`." });
-      return;
-    }
-    const path = await save({
-      defaultPath: `scaffold_${params.structure_length}x${params.structure_width}.gcode`,
-      filters: [{ name: "G-code", extensions: ["gcode", "gc"] }],
-    });
-    if (!path) return;
-    try {
-      const res = await invoke<GcodeExportResult>("export_scaffold_gcode", {
-        params,
-        printerProfile,
-        path,
-      });
-      setStatus({
-        ok: true,
-        msg: `Exported · ${res.extrude_moves} extrusion + ${res.travel_moves} travel moves`,
-      });
-    } catch (e) {
-      setStatus({ ok: false, msg: String(e) });
-    }
-  }
-
   return (
     <>
+      {preparingPrint && <PrintPreparation params={params} onClose={() => setPreparingPrint(false)} />}
       {/* ── Topology ────────────────────────────────────────────────────────── */}
       <Section title={t("scaffold.topology")} className={cn("transition-all duration-200", dropdownOpen && "relative z-50")}>
         <div className="relative" ref={dropdownRef}>
@@ -1556,7 +1532,7 @@ export function ScaffoldTab() {
           variant="outline" size="md"
           icon={<FileCode2 className="w-3.5 h-3.5" />}
           className="w-full mt-1.5"
-          onClick={exportGcode}
+          onClick={() => setPreparingPrint(true)}
           disabled={isRadiusInvalid}
           title={t("scaffold.export_gcode_tip")}
         >

@@ -31,6 +31,7 @@ export interface ParseResult {
 // this profile is applied only while exporting controller-ready G-code.
 export type ControllerAxis = "x" | "y" | "z";
 export type MotionComponent = "toolhead" | "bed";
+export type PrintStartMode = "manual_gap" | "controller_position" | "home";
 
 export interface PrinterAxisConfig {
   controller_axis: ControllerAxis;
@@ -45,6 +46,8 @@ export interface PrinterProfile {
   axes: [PrinterAxisConfig, PrinterAxisConfig, PrinterAxisConfig];
   home_before_print: boolean;
   disable_motors_after_print: boolean;
+  start_mode?: PrintStartMode | null;
+  manual_anchor?: "center" | "first_point";
 }
 
 export const DEFAULT_PRINTER_PROFILE: PrinterProfile = {
@@ -731,20 +734,36 @@ export interface DimensionConfig {
   targetLayer: number;
   side?: "left" | "right" | "top" | "bottom";
   targetIndex?: number;
+  /** Pointer: how each leader ends at its anchor. */
+  end?: "dot" | "arrow" | "none";
+  /** Pointer: length of the horizontal shoulder at a side label, figure units (0 = none). */
+  shelf?: number;
+  /** Pointer: where the label sits relative to the leaders' end ("auto": from the label offset). */
+  textPos?: "auto" | "left" | "right" | "above" | "below";
+  /** Pointer: nudge of each anchor, figure units. */
+  anc?: [number, number][];
 }
 
 export function getDefaultDimensionConfigs(): Record<string, DimensionConfig> {
   return {
     dim_L: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">L</tspan>", targetLayer: 1, side: "bottom", targetIndex: 1 },
     dim_W: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">W</tspan>", targetLayer: 1, side: "left", targetIndex: 1 },
-    dim_hp: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">h</tspan><tspan baseline-shift=\"sub\" font-size=\"0.66em\" font-style=\"italic\">p</tspan>", targetLayer: 1, side: "right", targetIndex: 1 },
+    dim_hp: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">h</tspan><tspan baseline-shift=\"sub\" font-size=\"0.66em\">p</tspan>", targetLayer: 1, side: "right", targetIndex: 1 },
     dim_H: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">H</tspan>", targetLayer: 1, side: "left", targetIndex: 1 },
-    dim_hl: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">h</tspan><tspan baseline-shift=\"sub\" font-size=\"0.66em\" font-style=\"italic\">l</tspan>", targetLayer: 1, side: "right", targetIndex: 1 },
+    dim_hl: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">h</tspan><tspan baseline-shift=\"sub\" font-size=\"0.66em\">ℓ</tspan>", targetLayer: 1, side: "right", targetIndex: 1 },
     dim_d: { gap: 25, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "⌀<tspan font-style=\"italic\">d</tspan>", targetLayer: 2, side: "right", targetIndex: 1 },
     ptr_core: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -30, ptrY: -35, labelText: i18n.t("dimensions.core_scaffold"), targetLayer: 1, side: "right", targetIndex: 1 },
-    ptr_border: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 20, ptrY: -35, labelText: i18n.t("dimensions.sacrificial_border"), targetLayer: 1, side: "right", targetIndex: 1 },
+    // Assembly figure: one label for each pair, below the drawing (ptrY = drop
+    // below the drawing's lowest point), leaders rising to the two objects.
+    ptr_border: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 8, labelText: "sacrificial terminal units", targetLayer: 1, side: "right", targetIndex: 1, textPos: "below" },
     ptr_trimmed: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -45, labelText: i18n.t("dimensions.trimmed_scaffold"), targetLayer: 1, side: "right", targetIndex: 1 },
-    ptr_electrode: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 25, ptrY: -30, labelText: i18n.t("dimensions.silver_electrode"), targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_electrode: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 8, labelText: "silver plates", targetLayer: 1, side: "right", targetIndex: 1, textPos: "below" },
+    // Boundary-condition figure (offsets from the anchor, figure units).
+    ptr_dom_scaffold: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -160, labelText: "Scaffold", targetLayer: 1, side: "right", targetIndex: 1, textPos: "above" },
+    ptr_dom_in: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -90, ptrY: 120, labelText: "Electrode, <tspan font-style=\"italic\">V</tspan> = <tspan font-style=\"italic\">U</tspan>", targetLayer: 1, side: "right", targetIndex: 1, textPos: "left" },
+    ptr_dom_out: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 70, ptrY: -62, labelText: "Electrode, <tspan font-style=\"italic\">V</tspan> = 0", targetLayer: 1, side: "right", targetIndex: 1, textPos: "right" },
+    ptr_dom_air: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 70, ptrY: 50, labelText: "Air region, <tspan font-style=\"italic\">σ</tspan> = 0", targetLayer: 1, side: "right", targetIndex: 1, textPos: "right" },
+    ptr_dom_ins: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 14, labelText: "Electrical insulation, <tspan font-weight=\"bold\">n</tspan>·<tspan font-weight=\"bold\">J</tspan> = 0", targetLayer: 1, side: "right", targetIndex: 1, textPos: "below" },
   };
 }
 

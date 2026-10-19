@@ -19,6 +19,10 @@ import { OrbitControls }       from "three/examples/jsm/controls/OrbitControls.j
 import { RoomEnvironment }     from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RGBELoader }          from "three/examples/jsm/loaders/RGBELoader.js";
 import { RoundedBoxGeometry }  from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { GTAOPass }            from "three/examples/jsm/postprocessing/GTAOPass.js";
+import { LineSegments2 }       from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
+import { LineMaterial }        from "three/examples/jsm/lines/LineMaterial.js";
 import {
   DEFAULT_RENDER,
   DEFAULT_TRANSFORM,
@@ -45,6 +49,13 @@ import {
   type SideMarker,
 } from "./dimensions3d";
 import { filletAxis, planElectrodePlates, type Box3Tuple } from "./electrodes";
+import {
+  FIGURE_PALETTES, type FigureLook, type PaletteName, type FigureRole,
+  makeDirectionMaterial, makeSolidMaterial, makeSilverMaterial, makeWashMaterial, makeBodyMaterial, makeAoBlurMaterial,
+  makeSeededAoNoise,
+  makeFigureLights, figureEnvironment, detectFirstLayerAlongX,
+} from "./figureStyle";
+import { cutBodies, type AxisCut, type BodyRange } from "./figureCut";
 import {
   boxCenter,
   IDENTITY4,
@@ -148,6 +159,20 @@ export class ThreeScene {
   private lightTarget: THREE.Object3D;
   private pmrem: THREE.PMREMGenerator;
   private envTarget: THREE.WebGLRenderTarget | null = null;
+  /** Look of figure captures; see lib/figureStyle.ts. */
+  private figureLook: FigureLook = "publication";
+  private figurePaletteName: PaletteName = "steel";
+  /** First-layer direction per geometry (the normals are read once). */
+  private firstLayerCache: { geom: THREE.BufferGeometry; z0: number; alongX: boolean } | null = null;
+  /** Closed B-rep bodies of the current model (figure_brep_faces), shown by
+   *  publication figures in place of the tube preview. */
+  private figureSolids: THREE.BufferGeometry | null = null;
+  /** Cut B-rep bodies of figures, by cut (see figureCut.ts); emptied with the bodies. */
+  private figureCutCache = new Map<string, THREE.BufferGeometry>();
+  /** Ambient occlusion of publication figures (built on first use). */
+  private figureAo: GTAOPass | null = null;
+  /** Depth-aware blur of that occlusion: the material and its two ping-pong targets. */
+  private figureAoBlur: { mat: THREE.ShaderMaterial; a: THREE.WebGLRenderTarget; b: THREE.WebGLRenderTarget } | null = null;
   private renderState: RenderState = DEFAULT_RENDER;
   private transformState: TransformState = DEFAULT_TRANSFORM;
   private theme:    "light" | "dark";
@@ -1821,7 +1846,85 @@ export class ThreeScene {
     return [cx, cy];
   }
 
-  /** Returns the 3D bounding box min/max of the current model in world space, or null. */
+  /** Geometry publication figures draw instead of the tube preview (null = the preview). */
+  setFigureSolids(geom: THREE.BufferGeometry | null) {
+    if (geom !== this.figureSolids) {
+      for (const g of this.figureCutCache.values()) g.dispose();
+      this.figureCutCache.clear();
+    }
+    this.figureSolids = geom;
+  }
+
+  /**
+   * Trim planes of a scaffold (part frame), placed exactly where the viewport
+   * and the paper's model preparation put them: `trim_offset` in from the
+   * physical terminal faces, i.e. through the axes of the outermost filaments.
+   * `inside` keeps the lattice; each `outside` entry keeps one terminal unit
+   * and says which way it moves off when the view is exploded.
+   */
+  private trimCuts(s: PShapeScaffoldParams): { inside: AxisCut[]; outside: { cuts: AxisCut[]; away: THREE.Vector3 }[] } {
+    const yStart = this.cleanYBounds ? this.cleanYBounds[0] : (this.baseBounds ? this.baseBounds.min.y : 0);
+    const yEnd = this.cleanYBounds ? this.cleanYBounds[1] : (this.baseBounds ? this.baseBounds.max.y : s.structure_width);
+    const xStart = this.cleanXBounds ? this.cleanXBounds[0] : (this.baseBounds ? this.baseBounds.min.x : 0);
+    const xEnd = this.cleanXBounds ? this.cleanXBounds[1] : (this.baseBounds ? this.baseBounds.max.x : s.structure_length);
+    const off = s.trim_offset;
+    const side = s.trim_side ?? "both";
+    const has = {
+      left: side === "both" || side === "left" || side === "all",
+      right: side === "both" || side === "right" || side === "all",
+      front: side === "both_x" || side === "front" || side === "all",
+      back: side === "both_x" || side === "back" || side === "all",
+    };
+    const cut = {
+      left: { axis: 1, at: yStart + off, keep: 1 } as AxisCut,
+      right: { axis: 1, at: yEnd - off, keep: -1 } as AxisCut,
+      front: { axis: 0, at: xStart + off, keep: 1 } as AxisCut,
+      back: { axis: 0, at: xEnd - off, keep: -1 } as AxisCut,
+    };
+    const flip = (c: AxisCut): AxisCut => ({ ...c, keep: c.keep === 1 ? -1 : 1 });
+    const inside: AxisCut[] = [];
+    const outside: { cuts: AxisCut[]; away: THREE.Vector3 }[] = [];
+    const yCuts = [has.left ? cut.left : null, has.right ? cut.right : null].filter((c): c is AxisCut => !!c);
+    const xCuts = [has.front ? cut.front : null, has.back ? cut.back : null].filter((c): c is AxisCut => !!c);
+    inside.push(...yCuts, ...xCuts);
+    // As the viewport's exploded view does it: an end unit spans the other
+    // axis only between that axis' trims.
+    if (has.left) outside.push({ cuts: [flip(cut.left), ...xCuts], away: new THREE.Vector3(0, -1, 0) });
+    if (has.right) outside.push({ cuts: [flip(cut.right), ...xCuts], away: new THREE.Vector3(0, 1, 0) });
+    if (has.front) outside.push({ cuts: [flip(cut.front), ...yCuts], away: new THREE.Vector3(-1, 0, 0) });
+    if (has.back) outside.push({ cuts: [flip(cut.back), ...yCuts], away: new THREE.Vector3(1, 0, 0) });
+    return { inside, outside };
+  }
+
+  /** The figure bodies cut by `cuts` (and optionally thinned to some layers), cached. */
+  private figureBodies(cuts: AxisCut[], select?: { key: string; keep: (b: BodyRange) => boolean }): THREE.BufferGeometry | null {
+    const solids = this.figureSolids;
+    if (!solids) return null;
+    const k = JSON.stringify(cuts) + "|" + (select?.key ?? "");
+    let g = this.figureCutCache.get(k);
+    if (!g) {
+      const t0 = performance.now();
+      const r = cutBodies(solids, cuts, select?.keep);
+      g = r.geometry;
+      if (r.report.openLoops) console.warn(`figure cut: ${r.report.openLoops} open loop(s) of ${r.report.loops + r.report.openLoops}`);
+      console.debug(`figure cut ${k}: ${(performance.now() - t0).toFixed(0)} ms, ${g.getAttribute("position").count / 3} triangles`);
+      this.figureCutCache.set(k, g);
+      while (this.figureCutCache.size > 6) {
+        const first = this.figureCutCache.keys().next().value;
+        if (first === undefined) break;
+        this.figureCutCache.get(first)?.dispose();
+        this.figureCutCache.delete(first);
+      }
+    }
+    return g;
+  }
+
+  /** Choose how figure captures look: the publication style or the viewport as it is. */
+  setFigureLook(look: FigureLook, palette: PaletteName = this.figurePaletteName) {
+    this.figureLook = look;
+    this.figurePaletteName = palette;
+  }
+
   getFigureBounds(): { min: [number, number, number]; max: [number, number, number] } | null {
     if (!this.lastBounds) return null;
     return {
@@ -1999,7 +2102,52 @@ export class ThreeScene {
     h: number,
     options?: {
       layerCut?: number;
-      assemblyMode?: "exploded" | "trimmed" | "final";
+      /**
+       * Assembly stages of a conduction model: "exploded" pulls the sacrificial
+       * terminal units off the trimmed lattice, "trimmed" is the lattice alone,
+       * "plates" puts the electrodes in front of the faces they will cover,
+       * "final" is the model as solved.
+       */
+      assemblyMode?: "exploded" | "trimmed" | "plates" | "final";
+      /** How far exploded parts stand off, mm (default 12). */
+      explodeGap?: number;
+      /**
+       * Enclose the final assembly in the solver's air region: padding per part
+       * axis as a fraction of the assembly size (the region of the paper models
+       * is 0 along the current and 0.5 across it). "air" shows the region as a
+       * wash, "insulation" its outer boundary; faces covered by an electrode are
+       * left out of the boundary, since they carry the potentials instead.
+       */
+      domain?: {
+        padding: [number, number, number];
+        mode: "air" | "insulation";
+        /**
+         * The edges of the region (and of the insulation zones with it), drawn
+         * in the render, where the model can hide them: front edges solid,
+         * back edges dashed, and neither across the part standing in front of
+         * them. A vector overlay cannot do that - it runs every edge over the
+         * scaffold. Widths and dashes are fractions of the panel width, so
+         * they print at the size the figure asks for.
+         */
+        edges?: { visibleFrac: number; hiddenFrac: number; dashFrac: number; gapFrac: number; hiddenOpacity?: number; color?: string };
+        /**
+         * The insulation panel: the region closed at both ends along the
+         * current by electrical-insulation zones, as the paper's figure draws
+         * them - solid slabs `thickness` mm thick outside the region, flush
+         * with the terminals, covering them. Thickness 0 marks the region's two
+         * end faces instead.
+         */
+        insulation?: { thickness: number };
+      };
+      /** Frame = radius x fit (default 1.42, room for dimension lines). */
+      fit?: number;
+      /**
+       * Direction toward the viewer in the PART frame (x = L, y = W, z = H),
+       * instead of the named view's own. A figure that has to show a given
+       * face - the inlet terminal of a conduction model, say - asks for the
+       * side it is on, whatever the part's placement on the bed.
+       */
+      viewDir?: [number, number, number];
       hatchColor?: string;
       hatchStripeColor?: string;
       hatchSpacing?: number;
@@ -2066,11 +2214,39 @@ export class ThreeScene {
     project: (p: [number, number, number]) => { x: number; y: number };
     /** Screen direction + depth of each world axis (depth>0 = toward viewer). */
     axes: Record<"x" | "y" | "z", { sx: number; sy: number; depth: number }>;
+    /** Air region box (part frame) when a domain was asked for. */
+    domainBox?: { min: [number, number, number]; max: [number, number, number] };
+    /** Electrode boxes (part frame) as rendered, after any explode offset. */
+    plateBoxes?: { min: [number, number, number]; max: [number, number, number]; label: string }[];
+    /** View direction (unit, toward the viewer), world frame. */
+    viewDir?: [number, number, number];
+    /** The frame used (pass back as options.frame to draw another view at the same scale). */
+    frameUsed?: { center: [number, number, number]; halfH: number };
+    /** Insulation zones (part frame) when the insulation panel drew them. */
+    insulationBoxes?: { min: [number, number, number]; max: [number, number, number] }[];
   } | null {
     const b = this.lastBounds;
     if (!b) return null;
 
     const s = this.currentScaffold;
+    // A publication figure shows the B-rep bodies, closed, so that trim cuts and
+    // their caps are clean; everything below that reads this.mesh.geometry
+    // (trim caps, exploded end units) works on them for this one capture.
+    const previewGeom = this.figureLook === "publication" && this.figureSolids && this.mesh ? this.mesh.geometry : null;
+    if (previewGeom) this.mesh!.geometry = this.figureSolids!;
+    // Publication figures draw cut bodies as real geometry (figureCut.ts); the
+    // GPU-trimmed preview and its stencil caps sit out the capture.
+    const pubBodies = this.figureLook === "publication" && !!this.figureSolids && !options?.overlay && !options?.cutPlane;
+    const benched: THREE.Object3D[] = [];
+    const bench = (o: THREE.Object3D | null) => {
+      if (o && o.visible) {
+        o.visible = false;
+        benched.push(o);
+      }
+    };
+    // Bodies are real geometry: their stand-in material must not bring along
+    // the preview's clipping planes (the look copies them from it).
+    const bodyStandIn = new THREE.MeshStandardMaterial();
     const oldClippingPlanes = this.material.clippingPlanes ? [...this.material.clippingPlanes] : null;
     const oldEdgeClippingPlanes = this.edgeMaterial.clippingPlanes ? [...this.edgeMaterial.clippingPlanes] : null;
 
@@ -2171,7 +2347,69 @@ export class ThreeScene {
         }
       }
 
-      if (options?.assemblyMode !== undefined && s) {
+      if (pubBodies && options?.assemblyMode === undefined) {
+        // Trimmed in the viewport, or thinned to the first layers: cut or pick
+        // bodies instead of clipping the preview.
+        const trimmed = !!(s && s.trim_enabled && s.trim_applied);
+        const cuts = trimmed && s ? this.trimCuts(s).inside : [];
+        let select: { key: string; keep: (b: BodyRange) => boolean } | undefined;
+        if (options?.layerCut !== undefined && s && this.baseBounds) {
+          const zTop = this.baseBounds.min.z + s.filament_diameter / 2 + s.layer_spacing * (options.layerCut - 0.5);
+          select = { key: `layers<${zTop.toFixed(5)}`, keep: (b) => b.zAxis < zTop };
+        }
+        if (cuts.length || select) {
+          const g = this.figureBodies(cuts, select);
+          if (g) {
+            const m = new THREE.Mesh(g, bodyStandIn);
+            m.userData.figRole = "body";
+            this.modelGroup.add(m);
+            tempObjects.push(m);
+            bench(this.mesh);
+            bench(this.stencilCapsGroup);
+          }
+        }
+      }
+
+      if (options?.assemblyMode !== undefined && s && pubBodies) {
+        // The model preparation of the paper, step by step, on real bodies:
+        // "exploded" - the lattice cut through the axes of its outermost
+        // filaments, the sacrificial terminal units pulled off; "trimmed" - the
+        // lattice alone; "plates" - the silver plates in front of the faces
+        // they will cover; "final" - the model as solved, plates in the zones
+        // the units vacated, the lattice ending exactly in the plate planes.
+        const mode = options.assemblyMode;
+        const t = { ...s, trim_applied: true, trim_enabled: true };
+        if (!s.trim_enabled && t.trim_offset <= 1e-4) t.trim_offset = 2.0;
+        t.electrodes_enabled = mode === "final" || mode === "plates";
+        this.setScaffold(t);
+        bench(this.mesh);
+        bench(this.stencilCapsGroup);
+        const { inside, outside } = this.trimCuts(t);
+        const addBody = (g: THREE.BufferGeometry | null, shift?: THREE.Vector3, role: FigureRole = "body") => {
+          if (!g) return;
+          const m = new THREE.Mesh(g, bodyStandIn);
+          m.userData.figRole = role;
+          if (shift) m.position.copy(shift);
+          this.modelGroup.add(m);
+          tempObjects.push(m);
+        };
+        addBody(this.figureBodies(inside));
+        if (mode === "exploded") {
+          const d = options.explodeGap ?? 12;
+          // The units that come off are the one warm accent, as the text of
+          // a paper describes them ("highlighted in orange").
+          for (const o of outside) addBody(this.figureBodies(o.cuts), o.away.clone().multiplyScalar(d), "sacrificialBody");
+        }
+        if (mode === "plates" && this.electrodesGroup && this.baseBounds) {
+          const gap = options.explodeGap ?? 12;
+          const ax = ({ x: 0, y: 1, z: 2 } as const)[t.electrode_axis ?? "y"] ?? 1;
+          const mid = (this.baseBounds.min.getComponent(ax) + this.baseBounds.max.getComponent(ax)) / 2;
+          for (const c of this.electrodesGroup.children) {
+            const at = c.position.getComponent(ax);
+            c.position.setComponent(ax, at + Math.sign(at - mid) * gap);
+          }
+        }
+      } else if (options?.assemblyMode !== undefined && s) {
         const tempScaffoldParams = { ...s };
         tempScaffoldParams.trim_applied = true;
         if (!tempScaffoldParams.trim_enabled) {
@@ -2186,7 +2424,7 @@ export class ThreeScene {
           this.setScaffold(tempScaffoldParams);
 
           if (this.mesh) {
-            const d = 12; // Shift distance in mm
+            const d = options.explodeGap ?? 12; // stand-off of the sacrificial units, mm
 
             const yStart = this.cleanYBounds ? this.cleanYBounds[0] : (this.baseBounds ? this.baseBounds.min.y : 0);
             const yEnd = this.cleanYBounds ? this.cleanYBounds[1] : (this.baseBounds ? this.baseBounds.max.y : s.structure_width);
@@ -2252,6 +2490,7 @@ export class ThreeScene {
               tempMaterials.push(mat);
 
               const bm = new THREE.Mesh(this.mesh!.geometry, mat);
+              bm.userData.figRole = "sacrificial";
               bm.position.copy(translation);
               bm.castShadow = true;
               bm.receiveShadow = true;
@@ -2264,6 +2503,7 @@ export class ThreeScene {
                 tempMaterials.push(edgeMat);
 
                 const bel = new THREE.LineSegments(this.edgeLines.geometry, edgeMat);
+                bel.userData.figRole = "edges";
                 bel.position.copy(translation);
                 this.modelGroup.add(bel);
                 tempObjects.push(bel);
@@ -2305,6 +2545,8 @@ export class ThreeScene {
               const stencilMeshFront = new THREE.Mesh(this.mesh!.geometry, matFront);
               stencilMeshFront.position.copy(translation);
               stencilMeshFront.renderOrder = baseOrder;
+              stencilMeshBack.userData.figRole = "helper";
+              stencilMeshFront.userData.figRole = "helper";
 
               this.modelGroup.add(stencilMeshBack);
               this.modelGroup.add(stencilMeshFront);
@@ -2352,6 +2594,7 @@ export class ThreeScene {
               }
 
               capMesh.renderOrder = baseOrder + 1;
+              capMesh.userData.figRole = "sacrificialCap";
               this.modelGroup.add(capMesh);
               tempObjects.push(capMesh);
 
@@ -2419,14 +2662,198 @@ export class ThreeScene {
         } else if (options.assemblyMode === "trimmed") {
           tempScaffoldParams.electrodes_enabled = false;
           this.setScaffold(tempScaffoldParams);
-        } else if (options.assemblyMode === "final") {
+        } else if (options.assemblyMode === "final" || options.assemblyMode === "plates") {
           tempScaffoldParams.electrodes_enabled = true;
           this.setScaffold(tempScaffoldParams);
+          if (options.assemblyMode === "plates" && this.electrodesGroup && this.baseBounds) {
+            // Each plate backs away from the face it covers, along the plate normal.
+            const gap = options.explodeGap ?? 12;
+            const ax = ({ x: 0, y: 1, z: 2 } as const)[tempScaffoldParams.electrode_axis ?? "y"] ?? 1;
+            const mid = (this.baseBounds.min.getComponent(ax) + this.baseBounds.max.getComponent(ax)) / 2;
+            for (const c of this.electrodesGroup.children) {
+              const at = c.position.getComponent(ax);
+              c.position.setComponent(ax, at + Math.sign(at - mid) * gap);
+            }
+          }
         }
       }
 
-      const center = new THREE.Vector3().addVectors(b.min, b.max).multiplyScalar(0.5);
-      const size = new THREE.Vector3().subVectors(b.max, b.min);
+      // Electrode boxes as they will be drawn (part frame).
+      const plateBoxes: { min: [number, number, number]; max: [number, number, number]; label: string }[] = [];
+      if (this.electrodesGroup) {
+        for (const c of this.electrodesGroup.children) {
+          const m = c as THREE.Mesh;
+          if (!m.isMesh) continue;
+          m.geometry.computeBoundingBox();
+          const bb = m.geometry.boundingBox!.clone().translate(m.position);
+          plateBoxes.push({ min: [bb.min.x, bb.min.y, bb.min.z], max: [bb.max.x, bb.max.y, bb.max.z], label: m.name });
+        }
+      }
+
+      let domainBox: { min: [number, number, number]; max: [number, number, number] } | undefined;
+      const insulationBoxes: { min: [number, number, number]; max: [number, number, number] }[] = [];
+      if (options?.domain && s && this.baseBounds) {
+        const env = new THREE.Box3(this.baseBounds.min.clone(), this.baseBounds.max.clone());
+        if (this.cleanXBounds) { env.min.x = this.cleanXBounds[0]; env.max.x = this.cleanXBounds[1]; }
+        if (this.cleanYBounds) { env.min.y = this.cleanYBounds[0]; env.max.y = this.cleanYBounds[1]; }
+        for (const pb of plateBoxes) env.union(new THREE.Box3(new THREE.Vector3(...pb.min), new THREE.Vector3(...pb.max)));
+        const size = env.getSize(new THREE.Vector3());
+        const pad = options.domain.padding;
+        const lo = [env.min.x - pad[0] * size.x, env.min.y - pad[1] * size.y, env.min.z - pad[2] * size.z] as [number, number, number];
+        const hi = [env.max.x + pad[0] * size.x, env.max.y + pad[1] * size.y, env.max.z + pad[2] * size.z] as [number, number, number];
+        domainBox = { min: lo, max: hi };
+        const pal = FIGURE_PALETTES[this.figurePaletteName];
+        // Both panels show the same region, washed as air. The insulation panel
+        // closes it at both ends along the current with the insulation zones
+        // (solid slabs outside it, flush with the terminals); with no
+        // thickness it marks the region's two end faces instead.
+        const insulation = options.domain.mode === "insulation";
+        const insOpt = options.domain.insulation;
+        const slabT = insulation ? Math.max(0, insOpt?.thickness ?? 0) : 0;
+        const along = ({ x: 0, y: 1, z: 2 } as const)[s.electrode_axis ?? "y"] ?? 1;
+        const airMat = makeWashMaterial(pal.air, 0.13);
+        const insMat = makeWashMaterial(pal.boundary, 0.22);
+        // An insulation zone reads as a solid block: only the faces turned to
+        // the reader are washed (one layer each, no overlap inside a block),
+        // its end faces lighter than its sides, which gives it its thickness.
+        const zoneCap = makeWashMaterial(pal.boundary, 0.26);
+        const zoneSide = makeWashMaterial(pal.boundary, 0.4);
+        zoneCap.side = THREE.FrontSide;
+        zoneSide.side = THREE.FrontSide;
+        tempMaterials.push(airMat, insMat, zoneCap, zoneSide);
+        // Terminal outline: the plates' corners are rounded about their normal.
+        const cornerR = (s.electrode_corner_mode ?? "corners") === "corners" ? Math.max(0, s.electrode_corner_radius ?? 0) : 0;
+        const roundedRect = (path: THREE.Path, x0: number, y0: number, x1: number, y1: number, r: number) => {
+          const rr = Math.min(r, (x1 - x0) / 2, (y1 - y0) / 2);
+          if (rr <= 1e-4) {
+            path.moveTo(x0, y0);
+            path.lineTo(x0, y1);
+            path.lineTo(x1, y1);
+            path.lineTo(x1, y0);
+            path.closePath();
+            return;
+          }
+          // Clockwise, opposite to the outer contour, as a hole must run.
+          path.moveTo(x0 + rr, y0);
+          path.absarc(x0 + rr, y0 + rr, rr, -Math.PI / 2, -Math.PI, true);
+          path.lineTo(x0, y1 - rr);
+          path.absarc(x0 + rr, y1 - rr, rr, Math.PI, Math.PI / 2, true);
+          path.lineTo(x1 - rr, y1);
+          path.absarc(x1 - rr, y1 - rr, rr, Math.PI / 2, 0, true);
+          path.lineTo(x1, y0 + rr);
+          path.absarc(x1 - rr, y0 + rr, rr, 0, -Math.PI / 2, true);
+          path.closePath();
+        };
+        const eps = 1e-3;
+        for (let a = 0; a < 3; a++) {
+          const b = (a + 1) % 3;
+          const c = (a + 2) % 3;
+          // Where the insulation zones close the region, its end faces are the
+          // zones' own inner faces.
+          if (slabT > 0 && a === along) continue;
+          for (const side of [0, 1] as const) {
+            const plane = side === 0 ? lo[a] : hi[a];
+            const shape = new THREE.Shape();
+            shape.moveTo(lo[b], lo[c]);
+            shape.lineTo(hi[b], lo[c]);
+            shape.lineTo(hi[b], hi[c]);
+            shape.lineTo(lo[b], hi[c]);
+            shape.closePath();
+            // A plate whose outer face lies on this face of the region: that part
+            // of the boundary is the terminal, neither air nor insulation.
+            for (const pb of plateBoxes) {
+              const face = side === 0 ? pb.min[a] : pb.max[a];
+              if (Math.abs(face - plane) > 0.02) continue;
+              const hole = new THREE.Path();
+              roundedRect(hole, pb.min[b], pb.min[c], pb.max[b], pb.max[c], a === along ? cornerR : 0);
+              shape.holes.push(hole);
+            }
+            const geom = new THREE.ShapeGeometry(shape, 24);
+            const basis = new THREE.Matrix4().makeBasis(AXIS_BASIS[b], AXIS_BASIS[c], AXIS_BASIS[a]);
+            geom.applyMatrix4(basis);
+            // Placed at its own centre, so the translucent faces are sorted
+            // back to front and their tints mix the same way in every export.
+            const centre = new THREE.Vector3();
+            centre.setComponent(a, plane + (side === 0 ? -eps : eps));
+            centre.setComponent(b, (lo[b] + hi[b]) / 2);
+            centre.setComponent(c, (lo[c] + hi[c]) / 2);
+            const shift = new THREE.Vector3();
+            shift.setComponent(a, plane + (side === 0 ? -eps : eps));
+            geom.translate(shift.x - centre.x, shift.y - centre.y, shift.z - centre.z);
+            tempGeometries.push(geom);
+            const marked = insulation && slabT <= 0 && a === along;
+            const face = new THREE.Mesh(geom, marked ? insMat : airMat);
+            face.position.copy(centre);
+            face.userData.figRole = marked ? "boundary" : "air";
+            face.renderOrder = 50;
+            this.modelGroup.add(face);
+            tempObjects.push(face);
+          }
+        }
+        if (slabT > 0) {
+          const b = (along + 1) % 3;
+          const c = (along + 2) % 3;
+          for (const side of [0, 1] as const) {
+            const plane = side === 0 ? lo[along] : hi[along];
+            // A solid slab: two end faces and four sides, wound outward, so
+            // only the faces turned to the reader are washed. The inner end
+            // face is flush with the terminal, which the zone covers.
+            const a0 = side === 0 ? plane - slabT : plane;
+            const a1 = a0 + slabT;
+            const zone = new THREE.Group();
+            const corner = (bv: number, cv: number, av: number) => {
+              const q = new THREE.Vector3();
+              q.setComponent(b, bv);
+              q.setComponent(c, cv);
+              q.setComponent(along, av);
+              return q;
+            };
+            const quad = (p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3, p3: THREE.Vector3, out: THREE.Vector3, mat: THREE.Material) => {
+              const n = new THREE.Vector3().subVectors(p1, p0).cross(new THREE.Vector3().subVectors(p2, p0));
+              const pts = n.dot(out) >= 0 ? [p0, p1, p2, p0, p2, p3] : [p0, p2, p1, p0, p3, p2];
+              const g = new THREE.BufferGeometry().setFromPoints(pts);
+              tempGeometries.push(g);
+              zone.add(new THREE.Mesh(g, mat));
+            };
+            const nA = new THREE.Vector3().setComponent(along, 1);
+            const nB = new THREE.Vector3().setComponent(b, 1);
+            const nC = new THREE.Vector3().setComponent(c, 1);
+            quad(corner(lo[b], lo[c], a0), corner(hi[b], lo[c], a0), corner(hi[b], hi[c], a0), corner(lo[b], hi[c], a0), nA.clone().negate(), zoneCap);
+            quad(corner(lo[b], lo[c], a1), corner(hi[b], lo[c], a1), corner(hi[b], hi[c], a1), corner(lo[b], hi[c], a1), nA, zoneCap);
+            quad(corner(lo[b], lo[c], a0), corner(lo[b], hi[c], a0), corner(lo[b], hi[c], a1), corner(lo[b], lo[c], a1), nB.clone().negate(), zoneSide);
+            quad(corner(hi[b], lo[c], a0), corner(hi[b], hi[c], a0), corner(hi[b], hi[c], a1), corner(hi[b], lo[c], a1), nB, zoneSide);
+            quad(corner(lo[b], lo[c], a0), corner(hi[b], lo[c], a0), corner(hi[b], lo[c], a1), corner(lo[b], lo[c], a1), nC.clone().negate(), zoneSide);
+            quad(corner(lo[b], hi[c], a0), corner(hi[b], hi[c], a0), corner(hi[b], hi[c], a1), corner(lo[b], hi[c], a1), nC, zoneSide);
+            zone.children.forEach((m) => {
+              m.userData.figRole = "boundary";
+              m.renderOrder = 51;
+            });
+            zone.userData.figRole = "boundary";
+            this.modelGroup.add(zone);
+            tempObjects.push(zone);
+            const mn: [number, number, number] = [lo[0], lo[1], lo[2]];
+            const mx: [number, number, number] = [hi[0], hi[1], hi[2]];
+            mn[along] = a0;
+            mx[along] = a1;
+            insulationBoxes.push({ min: mn, max: mx });
+          }
+        }
+      }
+
+      // Frame what is drawn: the model plus exploded parts, plates and region.
+      const drawn = new THREE.Box3(b.min.clone(), b.max.clone());
+      this.modelGroup.updateMatrixWorld(true);
+      for (const o of tempObjects) {
+        // Cap planes are oversized on purpose (the stencil trims them), so
+        // they would frame empty space; the parts they cap are counted anyway.
+        const role = o.userData.figRole;
+        if ((o as THREE.Mesh).isMesh && role !== "helper" && role !== "sacrificialCap" && role !== "section") {
+          drawn.expandByObject(o);
+        }
+      }
+      if (this.electrodesGroup) drawn.expandByObject(this.electrodesGroup);
+      const center = new THREE.Vector3().addVectors(drawn.min, drawn.max).multiplyScalar(0.5);
+      const size = new THREE.Vector3().subVectors(drawn.max, drawn.min);
       const radius = Math.max(size.length() * 0.5, 1);
       const axisProbe = Math.max(size.x, size.y, size.z) * 0.25 || 1;
 
@@ -2443,11 +2870,15 @@ export class ThreeScene {
         iso:   [0, 0, 1],
       };
       const dir = new THREE.Vector3(...dirs[view]).normalize();
+      if (options?.viewDir) {
+        this.modelGroup.updateMatrixWorld(true);
+        dir.set(...options.viewDir).applyMatrix3(new THREE.Matrix3().setFromMatrix4(this.modelGroup.matrixWorld)).normalize();
+      }
       const up = new THREE.Vector3(...ups[view]).normalize();
 
       const aspect = w / h;
-      let halfH = radius * 1.42; // extra margin so dimension lines fit in-frame
-      if (options?.assemblyMode === "exploded") {
+      let halfH = radius * (options?.fit ?? 1.42); // extra margin so dimension lines fit in-frame
+      if (options?.assemblyMode === "exploded" && options.fit === undefined) {
         halfH = radius * 1.85; // Extra margin for translated borders
       } else if (view === "top") {
         const visW = size.x;
@@ -2468,10 +2899,34 @@ export class ThreeScene {
         const padY = visH * 0.26 + 6;
         halfH = Math.max((visH + padY) / 2, (visW + padX) / (2 * aspect));
       }
+      // A figure panel that carries no dimension lines is framed on what it
+      // shows: the drawn box projected onto the picture plane, times `fit`.
+      if (options?.fit !== undefined && !(options.frame?.halfH && options.frame.halfH > 0)) {
+        const zAx = dir.clone();
+        const xAx = new THREE.Vector3().crossVectors(up, zAx).normalize();
+        const yAx = new THREE.Vector3().crossVectors(zAx, xAx);
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (let i = 0; i < 8; i++) {
+          const c = new THREE.Vector3(
+            i & 1 ? drawn.max.x : drawn.min.x,
+            i & 2 ? drawn.max.y : drawn.min.y,
+            i & 4 ? drawn.max.z : drawn.min.z,
+          ).sub(center);
+          const px = c.dot(xAx);
+          const py = c.dot(yAx);
+          x0 = Math.min(x0, px); x1 = Math.max(x1, px);
+          y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+        }
+        center.addScaledVector(xAx, (x0 + x1) / 2).addScaledVector(yAx, (y0 + y1) / 2);
+        halfH = Math.max((y1 - y0) / 2, (x1 - x0) / (2 * aspect)) * options.fit;
+      }
       if (options?.frame?.halfH && options.frame.halfH > 0) halfH = options.frame.halfH;
       if (options?.frame?.center) center.set(...options.frame.center);
 
-      const standoff = radius * 4 + 10;
+      // Far off for a publication figure: its ambient occlusion takes the view
+      // direction from the view position, exact for an orthographic camera only
+      // in the limit.
+      const standoff = radius * 4 + (this.figureLook === "publication" ? 1000 : 10);
       const cam = new THREE.OrthographicCamera(
         -halfH * aspect, halfH * aspect, halfH, -halfH,
         standoff - radius * 3, standoff + radius * 3,
@@ -2481,6 +2936,88 @@ export class ThreeScene {
       cam.lookAt(center);
       cam.updateMatrixWorld(true);
       cam.updateProjectionMatrix();
+
+      if (domainBox && options?.domain?.edges) {
+        // The region, closed by its insulation zones when there are any, is
+        // one box; where a zone meets the air there is a partition, whose four
+        // edges lie on the box's faces. An edge is a front edge when a face it
+        // lies on is turned to the reader, a back edge otherwise. Both are
+        // depth-tested against the model, so none shows through the part.
+        const E = options.domain.edges;
+        const lo = [...domainBox.min] as [number, number, number];
+        const hi = [...domainBox.max] as [number, number, number];
+        const zoneAxis = ({ x: 0, y: 1, z: 2 } as const)[s?.electrode_axis ?? "y"] ?? 1;
+        const partitions: number[] = [];
+        if (insulationBoxes.length) {
+          for (const ib of insulationBoxes) {
+            lo[zoneAxis] = Math.min(lo[zoneAxis], ib.min[zoneAxis]);
+            hi[zoneAxis] = Math.max(hi[zoneAxis], ib.max[zoneAxis]);
+          }
+          partitions.push(domainBox.min[zoneAxis], domainBox.max[zoneAxis]);
+        }
+        const rot = new THREE.Matrix3().setFromMatrix4(this.modelGroup.matrixWorld);
+        const faceFront = (axis: number, side: 0 | 1) => {
+          const n = new THREE.Vector3();
+          n.setComponent(axis, side ? 1 : -1);
+          return n.applyMatrix3(rot).dot(dir) > 1e-6;
+        };
+        const front: number[] = [];
+        const back: number[] = [];
+        const corner = (i: number) => [i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]];
+        for (let i = 0; i < 8; i++) {
+          for (let axis = 0; axis < 3; axis++) {
+            if (i & (1 << axis)) continue;
+            const others = [0, 1, 2].filter((q) => q !== axis);
+            const seen = others.some((q) => faceFront(q, (i & (1 << q) ? 1 : 0) as 0 | 1));
+            (seen ? front : back).push(...corner(i), ...corner(i | (1 << axis)));
+          }
+        }
+        const pb = (zoneAxis + 1) % 3;
+        const pc = (zoneAxis + 2) % 3;
+        const at = (a: number, bv: number, cv: number) => {
+          const q = [0, 0, 0];
+          q[zoneAxis] = a;
+          q[pb] = bv;
+          q[pc] = cv;
+          return q;
+        };
+        for (const a of partitions) {
+          // Along pb on the faces normal to pc, along pc on those normal to pb.
+          for (const sc of [0, 1] as const) {
+            const cv = sc ? hi[pc] : lo[pc];
+            (faceFront(pc, sc) ? front : back).push(...at(a, lo[pb], cv), ...at(a, hi[pb], cv));
+            const bv = sc ? hi[pb] : lo[pb];
+            (faceFront(pb, sc) ? front : back).push(...at(a, bv, lo[pc]), ...at(a, bv, hi[pc]));
+          }
+        }
+        const frustumW = 2 * halfH * aspect;
+        const lineSet = (seg: number[], widthFrac: number, dashed: boolean, opacity: number) => {
+          if (!seg.length || widthFrac <= 0) return;
+          const g = new LineSegmentsGeometry();
+          g.setPositions(seg);
+          const m = new LineMaterial({
+            color: new THREE.Color(E.color ?? "#1c2530").getHex(),
+            linewidth: 1,
+            dashed,
+            dashSize: E.dashFrac * frustumW,
+            gapSize: E.gapFrac * frustumW,
+            transparent: true,
+            opacity,
+            depthWrite: false,
+          });
+          m.userData.figLineFrac = widthFrac;
+          const lines = new LineSegments2(g, m);
+          if (dashed) lines.computeLineDistances();
+          lines.userData.figRole = "edges3d";
+          lines.renderOrder = 60;
+          this.modelGroup.add(lines);
+          tempObjects.push(lines);
+          tempGeometries.push(g);
+          tempMaterials.push(m);
+        };
+        lineSet(front, E.visibleFrac, false, 1);
+        lineSet(back, E.hiddenFrac, true, E.hiddenOpacity ?? 0.6);
+      }
 
       const png = this.renderTransparent(cam, w, h);
 
@@ -2513,6 +3050,11 @@ export class ThreeScene {
           min: [b.min.x, b.min.y, b.min.z],
           max: [b.max.x, b.max.y, b.max.z],
         },
+        domainBox,
+        plateBoxes,
+        insulationBoxes: insulationBoxes.length ? insulationBoxes : undefined,
+        viewDir: [dir.x, dir.y, dir.z],
+        frameUsed: { center: [center.x, center.y, center.z], halfH },
         project,
         axes: {
           x: axisInfo(new THREE.Vector3(1, 0, 0)),
@@ -2521,6 +3063,9 @@ export class ThreeScene {
         },
       };
     } finally {
+      for (const o of benched) o.visible = true;
+      bodyStandIn.dispose();
+      if (previewGeom && this.mesh) this.mesh.geometry = previewGeom;
       this.tempHatchColor = undefined;
       this.tempHatchStripeColor = undefined;
       this.tempHatchSpacing = undefined;
@@ -2571,6 +3116,257 @@ export class ThreeScene {
     }
   }
 
+  /**
+   * Swap in the publication look for one capture (figureStyle.ts): neutral tone
+   * curve, no shadows, a light rig tied to the camera, a studio environment for
+   * the metal, and materials by role - filaments coloured by direction, section
+   * caps a shade darker, sacrificial units orange, electrodes silver. Returns
+   * the function that puts the viewport back exactly as it was.
+   */
+  private applyPublicationLook(cam: THREE.Camera): () => void {
+    const pal = FIGURE_PALETTES[this.figurePaletteName];
+    const undo: Array<() => void> = [];
+    const r = this.renderer;
+
+    const tm = r.toneMapping;
+    const te = r.toneMappingExposure;
+    const se = r.shadowMap.enabled;
+    r.toneMapping = THREE.NeutralToneMapping;
+    r.toneMappingExposure = 1.0;
+    r.shadowMap.enabled = false;
+    undo.push(() => {
+      r.toneMapping = tm;
+      r.toneMappingExposure = te;
+      r.shadowMap.enabled = se;
+    });
+
+    const env = this.scene.environment;
+    this.scene.environment = figureEnvironment(r);
+    undo.push(() => { this.scene.environment = env; });
+
+    // Every light the viewport put up goes dark; the figure rig replaces them.
+    const lit: THREE.Object3D[] = [];
+    this.scene.traverse((o) => { if ((o as THREE.Light).isLight && o.visible) lit.push(o); });
+    lit.forEach((o) => { o.visible = false; });
+    const target = this.lastBounds
+      ? new THREE.Vector3().addVectors(this.lastBounds.min, this.lastBounds.max).multiplyScalar(0.5)
+      : new THREE.Vector3();
+    const rig = makeFigureLights(cam, target);
+    rig.forEach((o) => this.scene.add(o));
+    undo.push(() => {
+      rig.forEach((o) => { this.scene.remove(o); (o as THREE.Light).dispose?.(); });
+      lit.forEach((o) => { o.visible = true; });
+    });
+
+    // Working-view decorations stay out of a figure.
+    const hide: (THREE.Object3D | null)[] = [this.trimPlanesGroup, this.dimLayer.group, this.edgeLines];
+    this.modelGroup.traverse((o) => { if (o.userData.figRole === "edges") hide.push(o); });
+    for (const o of hide) {
+      if (o && o.visible) {
+        o.visible = false;
+        undo.push(() => { o.visible = true; });
+      }
+    }
+
+    // Materials by role.
+    const s = this.currentScaffold;
+    const d = s?.filament_diameter ?? 0.5;
+    const pitch = s?.layer_spacing ?? d;
+    const z0 = (this.baseBounds?.min.z ?? 0) + d / 2;
+    this.modelGroup.updateMatrixWorld(true);
+    const frame = {
+      z0,
+      pitch,
+      radius: d / 2,
+      firstAlongX: this.firstLayerAlongX(z0, pitch),
+      partInv: this.modelGroup.matrixWorld.clone().invert(),
+    };
+    const sacrificialDark = "#" + new THREE.Color(pal.sacrificial).multiplyScalar(0.8).getHexString();
+    const make: Partial<Record<FigureRole, () => THREE.Material>> = {
+      // Cut faces are one flat section colour whether a cap covers the cut
+      // (section) or the inside of the tube shows through it (back faces of
+      // the lattice): the tube mesh is not closed at U-turns and crossings,
+      // where stencil caps miss.
+      scaffold: () => makeDirectionMaterial(pal, frame, { cut: "fill" }),
+      section: () => makeDirectionMaterial(pal, frame, { cut: "flat" }),
+      sacrificial: () => makeSolidMaterial(pal.sacrificial, { cut: "fill", cutColor: sacrificialDark }),
+      // The units cut off the B-rep bodies carry the body attributes.
+      sacrificialBody: () => makeBodyMaterial(pal, { solid: pal.sacrificial }),
+      sacrificialCap: () => makeSolidMaterial(sacrificialDark, { cut: "flat" }),
+      body: () => makeBodyMaterial(pal),
+      electrode: () => makeSilverMaterial(pal, this.baseBounds
+        ? { zLo: this.baseBounds.min.z, zHi: this.baseBounds.max.z, partInv: frame.partInv }
+        : undefined),
+    };
+    const KEEP = [
+      "clippingPlanes", "clipIntersection", "colorWrite", "stencilWrite", "stencilWriteMask", "stencilFunc",
+      "stencilRef", "stencilFuncMask", "stencilFail", "stencilZFail", "stencilZPass",
+      "polygonOffset", "polygonOffsetFactor", "polygonOffsetUnits",
+    ] as const;
+    const made: THREE.Material[] = [];
+    this.modelGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material)) return;
+      // The B-rep bodies carry their own direction attribute; the tube preview
+      // is coloured from heights.
+      const role = (m === this.mesh ? (m.geometry.getAttribute("aFigDir") ? "body" : "scaffold") : m.userData.figRole) as FigureRole | undefined;
+      const factory = role ? make[role] : undefined;
+      if (!factory) return;
+      const old = m.material as THREE.Material;
+      const nm = factory();
+      for (const k of KEEP) (nm as any)[k] = Array.isArray((old as any)[k]) ? [...(old as any)[k]] : (old as any)[k];
+      made.push(nm);
+      m.material = nm;
+      undo.push(() => { m.material = old; });
+    });
+    undo.push(() => made.forEach((x) => x.dispose()));
+
+    return () => {
+      for (let i = undo.length - 1; i >= 0; i--) undo[i]();
+    };
+  }
+
+  /** Whether the first layer of the current mesh runs along x (cached per geometry). */
+  private firstLayerAlongX(z0: number, pitch: number): boolean {
+    const g = this.mesh?.geometry;
+    if (!g) return true;
+    const c = this.firstLayerCache;
+    if (c && c.geom === g && Math.abs(c.z0 - z0) < 1e-9) return c.alongX;
+    const alongX = detectFirstLayerAlongX(g, z0, pitch);
+    this.firstLayerCache = { geom: g, z0, alongX };
+    return alongX;
+  }
+
+  /**
+   * A publication frame: the solid model, then ambient occlusion multiplied
+   * into it, then the translucent washes (air region, boundary) on top.
+   *
+   * Ambient occlusion is what makes a lattice read as a lattice in print: the
+   * crossings, the gaps between layers and the contact of a plate darken the
+   * way they do under diffuse light, so depth reads without cast shadows (which
+   * in a woodpile only add a second, confusing pattern). It is computed from
+   * the depth and normals of the solid parts only (GTAO), so a wash never
+   * darkens what is behind it and is never darkened itself.
+   */
+  private renderPublication(cam: THREE.Camera, w: number, h: number) {
+    const r = this.renderer;
+    const washes: THREE.Object3D[] = [];
+    this.modelGroup.traverse((o) => {
+      const role = o.userData.figRole;
+      if ((role === "air" || role === "boundary" || role === "edges3d") && o.visible) washes.push(o);
+      // Screen-space lines are sized for the frame actually rendered.
+      const lm = (o as THREE.Mesh).material as LineMaterial | undefined;
+      if (lm && (lm as LineMaterial).isLineMaterial && lm.userData.figLineFrac) {
+        lm.resolution.set(w, h);
+        lm.linewidth = lm.userData.figLineFrac * w;
+      }
+    });
+    // Washes go to their own layer: the solid pass and the occlusion pass see
+    // layer 0 only.
+    const camMask = cam.layers.mask;
+    cam.layers.set(0);
+    washes.forEach((o) => o.layers.set(1));
+    const autoClear = r.autoClear;
+    try {
+      r.setRenderTarget(null);
+      r.render(this.scene, cam);
+      if (cam instanceof THREE.OrthographicCamera) {
+        try {
+          this.multiplyFigureAo(cam, w, h);
+        } finally {
+          // A 4x frame puts well over a gigabyte in these targets; they are
+          // cheap to make again, so none of it outlives the capture.
+          this.disposeFigureAo();
+        }
+      }
+      if (washes.length) {
+        r.autoClear = false;
+        cam.layers.set(1);
+        r.render(this.scene, cam);
+      }
+    } finally {
+      r.autoClear = autoClear;
+      washes.forEach((o) => o.layers.set(0));
+      cam.layers.mask = camMask;
+    }
+  }
+
+  /**
+   * GTAO over what the canvas holds, multiplied in. Radii are in millimetres of
+   * the part: about half a filament diameter, so a crossing darkens and a
+   * straight run between crossings does not.
+   */
+  private multiplyFigureAo(cam: THREE.OrthographicCamera, w: number, h: number) {
+    const r = this.renderer;
+    const d = this.currentScaffold?.filament_diameter ?? 0.5;
+    if (!this.figureAo) {
+      this.figureAo = new GTAOPass(this.scene, cam, w, h);
+      this.figureAo.output = GTAOPass.OUTPUT.Off;
+      // Reproducible to the pixel: the denoiser's noise from a fixed seed.
+      this.figureAo.pdNoiseTexture.dispose();
+      this.figureAo.pdNoiseTexture = makeSeededAoNoise();
+      this.figureAo.pdMaterial.uniforms.tNoise.value = this.figureAo.pdNoiseTexture;
+      // Tessellated faces are not all wound alike; both sides give normals.
+      this.figureAo.normalMaterial.side = THREE.DoubleSide;
+    }
+    const ao = this.figureAo;
+    ao.camera = cam;
+    if (ao.width !== w || ao.height !== h) ao.setSize(w, h);
+    ao.updateGtaoMaterial({
+      radius: 0.55 * d,
+      distanceExponent: 1.0,
+      thickness: 1.2 * d,
+      distanceFallOff: 1.0,
+      scale: 1.0,
+      samples: 32,
+      screenSpaceRadius: false,
+    });
+    // Denoise in proportion to the frame, so 1x and 4x exports look alike.
+    const px = Math.max(4, Math.round(Math.max(w, h) / 320));
+    ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: px, radiusExponent: 1, rings: 2, samples: 16 });
+    // Output "Off": the pass only fills its occlusion targets.
+    const none = null as unknown as THREE.WebGLRenderTarget;
+    ao.render(r, none, none, 0, false);
+    // Blur what the denoiser left, along x then y, on each surface separately.
+    if (!this.figureAoBlur) {
+      const rt = () => new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: false });
+      this.figureAoBlur = { mat: makeAoBlurMaterial(), a: rt(), b: rt() };
+    }
+    const blur = this.figureAoBlur;
+    if (blur.a.width !== w || blur.a.height !== h) {
+      blur.a.setSize(w, h);
+      blur.b.setSize(w, h);
+    }
+    const bu = blur.mat.uniforms;
+    bu.tDepth.value = ao.depthTexture;
+    bu.resolution.value.set(w, h);
+    bu.sigma.value = Math.max(1.5, Math.max(w, h) / 900);
+    bu.depthMm.value = cam.far - cam.near;
+    bu.edgeMm.value = 0.08 * d;
+    bu.tAo.value = ao.pdRenderTarget.texture;
+    bu.dir.value.set(1, 0);
+    ao.renderPass(r, blur.mat, blur.a);
+    bu.tAo.value = blur.a.texture;
+    bu.dir.value.set(0, 1);
+    ao.renderPass(r, blur.mat, blur.b);
+    // Multiply the occlusion into the canvas (no clear: the blend material
+    // multiplies by the destination).
+    ao.blendMaterial.uniforms.intensity.value = 0.7;
+    ao.blendMaterial.uniforms.tDiffuse.value = blur.b.texture;
+    ao.renderPass(r, ao.blendMaterial, null);
+  }
+
+  private disposeFigureAo() {
+    this.figureAo?.dispose();
+    this.figureAo = null;
+    if (this.figureAoBlur) {
+      this.figureAoBlur.mat.dispose();
+      this.figureAoBlur.a.dispose();
+      this.figureAoBlur.b.dispose();
+      this.figureAoBlur = null;
+    }
+  }
+
   /** Render the scene with `cam` at w×h onto a transparent background → PNG. */
   private renderTransparent(cam: THREE.Camera, w: number, h: number): string {
     const oldBg = this.scene.background;
@@ -2587,12 +3383,61 @@ export class ThreeScene {
     const oldSize = new THREE.Vector2();
     this.renderer.getSize(oldSize);
 
+    const publication = this.figureLook === "publication";
+    const gl = this.renderer.getContext();
     this.renderer.setPixelRatio(1);
-    this.renderer.setSize(w, h, false);
-    this.renderer.setClearColor(0x000000, 0);
-    this.renderer.clear();
-    this.renderer.render(this.scene, cam);
-    const url = this.renderer.domElement.toDataURL("image/png");
+    // The browser caps a WebGL drawing buffer by area (about 33 Mpx here) and
+    // scales a larger request down without a word, so the frame comes out
+    // cropped and shifted against the vector overlay drawn from the same
+    // camera. Ask, check what was granted, and if it falls short render the
+    // same frame at the largest size that fits: the figure places the raster
+    // by its frame, not its pixel count.
+    let rw = w;
+    let rh = h;
+    this.renderer.setSize(rw, rh, false);
+    if (gl.drawingBufferWidth !== rw || gl.drawingBufferHeight !== rh) {
+      const fit = Math.min(gl.drawingBufferWidth / w, gl.drawingBufferHeight / h) * 0.999;
+      rw = Math.floor(w * fit);
+      rh = Math.floor(h * fit);
+      this.renderer.setSize(rw, rh, false);
+    }
+    // A publication frame is rendered at twice the size and filtered down:
+    // multisampling smooths the geometry's edges but not the occlusion laid
+    // over them, which would otherwise leave stair steps along every crevice.
+    const maxSide = Math.min(this.renderer.capabilities.maxTextureSize, 8192);
+    let ss = publication && 2 * Math.max(rw, rh) <= maxSide ? 2 : 1;
+    if (ss > 1) {
+      this.renderer.setSize(rw * ss, rh * ss, false);
+      if (gl.drawingBufferWidth !== rw * ss || gl.drawingBufferHeight !== rh * ss) {
+        ss = 1;
+        this.renderer.setSize(rw, rh, false);
+      }
+    }
+    // A publication figure is drawn on the white of the page. On a transparent
+    // clear, translucent washes (air region, boundary) are blended into an
+    // unpremultiplied canvas and read back several times too dark.
+    this.renderer.setClearColor(publication ? 0xffffff : 0x000000, publication ? 1 : 0);
+    const undoLook = publication ? this.applyPublicationLook(cam) : null;
+    let url: string;
+    try {
+      this.renderer.clear();
+      if (publication) this.renderPublication(cam, rw * ss, rh * ss);
+      else this.renderer.render(this.scene, cam);
+      if (ss > 1) {
+        const c = document.createElement("canvas");
+        c.width = rw;
+        c.height = rh;
+        const g = c.getContext("2d")!;
+        g.imageSmoothingEnabled = true;
+        g.imageSmoothingQuality = "high";
+        g.drawImage(this.renderer.domElement, 0, 0, rw * ss, rh * ss, 0, 0, rw, rh);
+        url = c.toDataURL("image/png");
+      } else {
+        url = this.renderer.domElement.toDataURL("image/png");
+      }
+    } finally {
+      undoLook?.();
+    }
 
     // Restore live rendering state.
     this.renderer.setClearColor(SCENE_BACKGROUND[this.theme], 1);
@@ -3279,6 +4124,8 @@ export class ThreeScene {
       
       const stencilMeshFront = new THREE.Mesh(this.mesh.geometry, matFront);
       stencilMeshFront.renderOrder = baseOrder;
+      stencilMeshBack.userData.figRole = "helper";
+      stencilMeshFront.userData.figRole = "helper";
 
       this.stencilCapsGroup.add(stencilMeshBack);
       this.stencilCapsGroup.add(stencilMeshFront);
@@ -3336,6 +4183,7 @@ export class ThreeScene {
       }
 
       capMesh.renderOrder = baseOrder + 1;
+      capMesh.userData.figRole = "section";
 
       this.stencilCapsGroup.add(capMesh);
 
@@ -3894,6 +4742,7 @@ export class ThreeScene {
       ];
       const mesh = new THREE.Mesh(makeElectrodeGeom(size), electrodeMat);
       mesh.name = plate.label;
+      mesh.userData.figRole = "electrode";
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.position.set(
