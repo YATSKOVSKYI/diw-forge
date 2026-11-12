@@ -282,6 +282,8 @@
   "export.mesh_hint": "从当前视口生成三角化网格 — 使用管径和图层过滤器。",
   "export.trim_terminals": "修剪端子",
   "export.trim_terminals_hint_disabled": "修剪 B-Rep STEP 导出正在开发中（已禁用）",
+  "export.trim_terminals_hint": "用平面将熔合后的零件从每端向内切去 {{d}} mm；电极作为独立实体贴在切面上",
+  "export.trim_terminals_hint_needs_fuse": "启用“合并为一个实体”后才能修剪生成支架的端子",
   "export.writing_gcode": "正在写入 G-code…",
   "fem.about_1": "此面板为电磁或热有限元方法（FEM）分析准备 CAD B-Rep。",
   "fem.about_2": "修剪外部牺牲段以确保支架两端具有完美的平面接触面。",

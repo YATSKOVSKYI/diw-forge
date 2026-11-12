@@ -97,7 +97,12 @@ fn build(len: f32, trim: bool, electrodes: bool) -> String {
     let mut buf: Vec<u8> = Vec::new();
     let progress = AtomicUsize::new(0);
     write_brep_step(&mut buf, &tps, &bp, &progress).expect("write step");
-    String::from_utf8(buf).expect("utf8 step")
+    let step = String::from_utf8(buf).expect("utf8 step");
+    if let Ok(dir) = std::env::var("CADCORE_STEP_OUT") {
+        let name = format!("p_fuse_cut_{len}_{}{}.step", if trim { "trim" } else { "notrim" }, if electrodes { "_el" } else { "" });
+        std::fs::write(format!("{dir}/{name}"), &step).expect("write step file");
+    }
+    step
 }
 
 fn solids(step: &str) -> usize {
@@ -123,7 +128,6 @@ fn whole_part_fuses_into_one_solid() {
 /// STEP up from 12 polyline curves to 3 329.  Note the FUSED input already
 /// reports `wire=4 distance=6` before the cut, so part of this is inherited.
 #[test]
-#[ignore = "cut on a real scaffold is non-manifold + explodes the edge count"]
 fn trim_runs_on_the_fused_part() {
     let step = build(3.0, true, false);
     assert_eq!(
@@ -141,19 +145,17 @@ fn trim_runs_on_the_fused_part() {
     );
 }
 
-/// …and the electrode plates are WELDED into that same solid, not shipped
-/// alongside it.  Regression for `union_keeps_electrodes_separate`, which
-/// pinned the old behaviour (1 scaffold + 2 loose plates = 3 solids).
-///
-/// RED for the same reason as `trim_runs_on_the_fused_part`.
+/// …and the electrode plates ride along as SEPARATE bodies pressed flush
+/// onto the cut faces: one watertight scaffold solid plus two plate solids.
+/// (The kernel can weld them — `weld_plate` — but the solver wants the
+/// contact, so the export never does.)
 #[test]
-#[ignore = "blocked on the cut being watertight on a real scaffold"]
-fn electrodes_are_welded_into_the_cut_part() {
+fn electrodes_are_separate_bodies_on_the_cut_part() {
     let step = build(3.0, true, true);
     assert_eq!(
         solids(&step),
-        1,
-        "scaffold + plates must come out as ONE body"
+        3,
+        "one cut scaffold + two plates"
     );
     let v = manifold_violations(&step);
     assert!(
