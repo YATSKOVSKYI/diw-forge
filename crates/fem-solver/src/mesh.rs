@@ -284,6 +284,23 @@ impl std::error::Error for MeshError {}
 /// effective size is still driven by the user's element-size setting.
 const VOXEL_CAP: u64 = 64_000_000;
 
+/// A solid described by point membership — what the voxel mesher rasterises.
+///
+/// `make(extra)` returns the membership test for the solid with every tube
+/// grown by `extra` millimetres (the mesher asks for half a voxel when contact
+/// welding is on); `lo`/`hi` bound the un-grown solid.  The exact kernel model
+/// (`cadcore::union::LatticeModel`) is supplied this way, so the FEM domain is
+/// the same solid the B-Rep export describes.
+pub struct SolidOracle<'a> {
+    /// Lower corner of the bounding box, mm.
+    pub lo: [f32; 3],
+    /// Upper corner of the bounding box, mm.
+    pub hi: [f32; 3],
+    /// Membership test factory.
+    #[allow(clippy::type_complexity)]
+    pub make: &'a (dyn Fn(f32) -> Box<dyn Fn([f32; 3]) -> bool + Send + Sync> + Sync),
+}
+
 /// Voxelize the capsule-union of `segments` into a hex mesh.
 ///
 /// `target_h` is the requested voxel edge; it is enforced to be small enough
@@ -304,8 +321,61 @@ pub fn build_voxel_mesh(
     report: &dyn Fn(&str, f32),
 ) -> Result<FemMesh, MeshError> {
     let r = filament_diameter * 0.5;
-
+    let extr: Vec<Segment> = segments
+        .iter()
+        .filter(|s| {
+            s.is_extrusion
+                && !matches!(
+                    s.section,
+                    SectionType::Skirt | SectionType::Brim | SectionType::Raft
+                )
+        })
+        .cloned()
+        .collect();
+    if extr.is_empty() {
+        return Err(MeshError::NoGeometry);
+    }
     let (lo, hi) = conductive_bbox(segments, r);
+    let make = move |extra: f32| -> Box<dyn Fn([f32; 3]) -> bool + Send + Sync> {
+        let r2 = (r + extra) * (r + extra);
+        let extr = extr.clone();
+        Box::new(move |p: [f32; 3]| extr.iter().any(|sg| dist2_point_segment(p, sg.start, sg.end) <= r2))
+    };
+    build_voxel_mesh_from_solid(
+        &SolidOracle { lo, hi, make: &make },
+        filament_diameter,
+        target_h,
+        current_axis,
+        contact_depth,
+        sigma_scaffold,
+        source_at_max,
+        weld_contacts,
+        max_ram_mb,
+        max_threads,
+        report,
+    )
+}
+
+/// Voxelize a solid given by point membership ([`SolidOracle`]) into a hex mesh.
+///
+/// Same sizing rules, electrode detection and connectivity clean-up as
+/// [`build_voxel_mesh`]; only the question "is this voxel material?" is put to
+/// the oracle instead of to a list of capsules.
+#[allow(clippy::too_many_arguments)]
+pub fn build_voxel_mesh_from_solid(
+    solid: &SolidOracle<'_>,
+    filament_diameter: f32,
+    target_h: f32,
+    current_axis: CurrentAxis,
+    contact_depth: Option<f32>,
+    sigma_scaffold: f64,
+    source_at_max: bool,
+    weld_contacts: bool,
+    max_ram_mb: Option<usize>,
+    max_threads: Option<usize>,
+    report: &dyn Fn(&str, f32),
+) -> Result<FemMesh, MeshError> {
+    let (lo, hi) = (solid.lo, solid.hi);
     let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     if extent.iter().any(|&e| e <= 0.0) {
         return Err(MeshError::NoGeometry);
@@ -338,9 +408,16 @@ pub fn build_voxel_mesh(
             // the filament diameter (≥ one voxel layer) so the plate contacts the
             // whole scaffold end at any resolution.
             let cd = Some(contact_depth.unwrap_or(filament_diameter).max(h));
+            // Occupancy radius.  "Welding" makes a voxel conductive when its
+            // *cube* (not just its centre) reaches the filament, i.e. the tubes
+            // are grown by ½·h.  This robustly connects overlapping layers and
+            // filament crossings regardless of grid alignment — and reflects
+            // that DIW filaments flatten/bond over a finite contact area at
+            // junctions.
+            let inside = (solid.make)(if weld_contacts { 0.5 * h } else { 0.0 });
             return finish_voxel_mesh(
-                segments, r, lo, dims, h, current_axis, cd, sigma_scaffold,
-                source_at_max, weld_contacts, max_threads, report,
+                inside.as_ref(), lo, dims, h, current_axis, cd, sigma_scaffold,
+                source_at_max, max_threads, report,
             );
         }
         // Grow voxel size by the cube-root overshoot so we converge in 1-2 steps.
@@ -358,8 +435,7 @@ pub fn build_voxel_mesh(
 
 #[allow(clippy::too_many_arguments)]
 fn finish_voxel_mesh(
-    segments: &[Segment],
-    r: f32,
+    inside: &(dyn Fn([f32; 3]) -> bool + Sync),
     origin: [f32; 3],
     dims: [usize; 3],
     h: f32,
@@ -367,32 +443,9 @@ fn finish_voxel_mesh(
     contact_depth: Option<f32>,
     sigma_scaffold: f64,
     source_at_max: bool,
-    weld_contacts: bool,
     max_threads: Option<usize>,
     report: &dyn Fn(&str, f32),
 ) -> Result<FemMesh, MeshError> {
-    // Occupancy radius.  "Welding" makes a voxel conductive when its *cube*
-    // (not just its centre) reaches the filament, i.e. r_eff = r + ½·h.  This
-    // robustly connects overlapping layers and filament crossings regardless of
-    // grid alignment — and reflects that DIW filaments flatten/bond over a
-    // finite contact area at junctions.  Without it the thin inter-layer overlap
-    // is missed and current can only flow along continuous filaments.
-    let r_eff = if weld_contacts { r + 0.5 * h } else { r };
-    let r2 = r_eff * r_eff;
-    let extr: Vec<&Segment> = segments
-        .iter()
-        .filter(|s| {
-            s.is_extrusion
-                && !matches!(
-                    s.section,
-                    SectionType::Skirt | SectionType::Brim | SectionType::Raft
-                )
-        })
-        .collect();
-    if extr.is_empty() {
-        return Err(MeshError::NoGeometry);
-    }
-
     let (nx, ny, nz) = (dims[0], dims[1], dims[2]);
     // Occupancy bitmap of conductive voxels.
     let mut occ = vec![false; nx * ny * nz];
@@ -407,7 +460,6 @@ fn finish_voxel_mesh(
         let slab = ny * nx; // cells per Z-slab
         let kpt = nz.div_ceil(nt.max(1)); // slabs per thread
         let chunk_cells = kpt * slab;
-        let extr_ref = &extr;
         std::thread::scope(|s| {
             for (t, occ_chunk) in occ.chunks_mut(chunk_cells.max(1)).enumerate() {
                 let k0 = t * kpt;
@@ -419,15 +471,7 @@ fn finish_voxel_mesh(
                             let cy = origin[1] + (j as f32 + 0.5) * h;
                             for i in 0..nx {
                                 let cx = origin[0] + (i as f32 + 0.5) * h;
-                                let p = [cx, cy, cz];
-                                let mut inside = false;
-                                for sg in extr_ref.iter() {
-                                    if dist2_point_segment(p, sg.start, sg.end) <= r2 {
-                                        inside = true;
-                                        break;
-                                    }
-                                }
-                                if inside {
+                                if inside([cx, cy, cz]) {
                                     slab_occ[j * nx + i] = true;
                                 }
                             }

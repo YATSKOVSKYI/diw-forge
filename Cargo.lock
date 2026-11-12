@@ -830,10 +830,11 @@ dependencies = [
 
 [[package]]
 name = "cadcore"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
+ "cadcore-mesh",
  "cadcore-ops",
  "cadcore-step",
  "cadcore-topo",
@@ -842,18 +843,30 @@ dependencies = [
 
 [[package]]
 name = "cadcore-geom"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "cadcore-math",
 ]
 
 [[package]]
 name = "cadcore-math"
-version = "0.1.23"
+version = "0.1.24"
+
+[[package]]
+name = "cadcore-mesh"
+version = "0.1.24"
+dependencies = [
+ "cadcore-geom",
+ "cadcore-math",
+ "cadcore-step",
+ "cadcore-topo",
+ "serde",
+ "slotmap",
+]
 
 [[package]]
 name = "cadcore-ops"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -863,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "cadcore-step"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -873,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "cadcore-topo"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -882,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "cadcore-union"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",

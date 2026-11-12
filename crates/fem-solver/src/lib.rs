@@ -219,6 +219,35 @@ pub fn generate_mesh_with_progress(
     Ok(m)
 }
 
+/// Voxel mesh generation from a point-membership solid (the exact kernel model)
+/// instead of raw segments.  Only the voxel family supports this; a tetrahedral
+/// request returns `None` and the caller falls back to the segment mesher.
+pub fn generate_mesh_from_solid_with_progress(
+    solid: &mesh::SolidOracle<'_>,
+    input: &SimulationInput,
+    report: &dyn Fn(&str, f32),
+) -> Option<Result<FemMesh, FemError>> {
+    match input.mesh.mesh_type {
+        MeshType::Tetrahedral => None,
+        MeshType::Voxel => Some(
+            mesh::build_voxel_mesh_from_solid(
+                solid,
+                input.filament_diameter,
+                input.mesh.target_element_size,
+                input.current_axis,
+                input.contact_depth,
+                input.sigma_scaffold,
+                input.source_at_max,
+                input.mesh.weld_contacts,
+                input.solver.max_ram_mb,
+                input.solver.max_threads,
+                report,
+            )
+            .map_err(FemError::from),
+        ),
+    }
+}
+
 /// Run a full simulation and return the solved state (caller assigns/stores the
 /// `result_id`).
 pub fn run_simulation(
