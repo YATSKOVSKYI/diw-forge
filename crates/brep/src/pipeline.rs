@@ -663,7 +663,7 @@ pub fn write_brep_step(
             // (free ends under rows, parallel U-turn connectors, T-junctions
             // all resolved), whole part in one pass — the only input the
             // terminal cut and the plate weld accept.
-            let (sh, rep) = cadcore::union::arrange::universal::fuse_filaments_with(
+            let (sh, rep) = cadcore::union::fuse_filaments_with(
                 &mut brep,
                 &filaments,
                 &Default::default(),
@@ -803,7 +803,7 @@ pub fn write_brep_step(
                 None => {
                     // nothing to cut or weld: still fold the per-segment edges
                     let sh = native_shells[0];
-                    let merged = cadcore::union::arrange::merge::merge_shell_edges(&mut brep, sh);
+                    let merged = cadcore::union::merge_shell_edges(&mut brep, sh);
                     eprintln!("[brep][merge] {merged} step edges merged → {} edges", brep.edges.len());
                 }
             }
@@ -1014,8 +1014,8 @@ fn cut_and_weld_plates(
     plates: &[cadcore::union::boolean::PlateBox],
     knit: f64,
 ) -> Option<(BRep, cadcore::topo::ShellId, Vec<(ClipPlane, f64)>)> {
-    use cadcore::union::arrange::merge::merge_shell_edges;
-    use cadcore::union::boolean::{half_space_cut_robust, weld_plate};
+    use cadcore::union::boolean::weld_plate;
+    use cadcore::union::{merge_shell_edges, trim_shell};
 
     if planes.is_empty() && plates.is_empty() {
         return None; // nothing to do — the caller keeps what it built
@@ -1023,43 +1023,45 @@ fn cut_and_weld_plates(
 
     // `BRep` is not `Clone`, and each stage produces a fresh arena anyway, so
     // walk an `Option` that is `None` until the first stage has run.
-    let mut owned: Option<(BRep, cadcore::topo::ShellId)> = None;
-    // The plane each cut actually used: a plane grazing a junction rim or an
-    // end cap is moved by a few hundredths of a millimetre (see
-    // `half_space_cut_robust`), and the plate on that terminal must follow.
+    // ── Cut: `cadcore::union::trim_shell` — a robust planar cut per plane and
+    // the edge-merge pass.  A plane grazing a junction rim or an end cap is
+    // moved by a few hundredths of a millimetre; the move is reported so the
+    // plate on that terminal can follow.
+    let keep_planes: Vec<cadcore::geom::Plane3> = planes
+        .iter()
+        .map(|p| cadcore::geom::Plane3::from_origin_normal(p.origin, p.normal))
+        .collect();
     let mut shifts: Vec<(ClipPlane, f64)> = Vec::new();
-
-    // ── Cut ──────────────────────────────────────────────────────────────────
-    for plane in planes {
-        let (src, sh) = match &owned {
-            Some((b, s)) => (b, *s),
-            None => (brep, shell),
-        };
-        let faces = src.shells.get(sh)?.faces.clone();
-        let keep = cadcore::geom::Plane3::from_origin_normal(plane.origin, plane.normal);
-        let robust = half_space_cut_robust(src, &faces, &keep, knit)?;
-        let (cut, shift) = (robust.outcome, robust.shift);
-        eprintln!(
-            "[brep][cut] plane(o={:?}, n={:?}) → {} faces, {} caps, {} dropped{}{}",
-            plane.origin,
-            plane.normal.as_vec(),
-            cut.brep.shells[cut.shell].faces.len(),
-            cut.caps,
-            cut.dropped,
-            if shift != 0.0 {
-                format!(" — plane moved {:+.0} µm off a grazing feature", shift * 1000.0)
-            } else {
-                String::new()
-            },
-            if robust.violations != 0 {
-                format!(" — {} OPEN EDGES at every tried offset", robust.violations)
-            } else {
-                String::new()
-            },
-        );
-        shifts.push((*plane, shift));
-        owned = Some((cut.brep, cut.shell));
-    }
+    let mut merged_by_kernel = false;
+    let mut owned: Option<(BRep, cadcore::topo::ShellId)> = match trim_shell(brep, shell, &keep_planes, knit) {
+        Some(t) => {
+            for (plane, info) in planes.iter().zip(t.trims.iter()) {
+                eprintln!(
+                    "[brep][cut] plane(o={:?}, n={:?}) → {} caps, {} dropped{}{}",
+                    plane.origin,
+                    plane.normal.as_vec(),
+                    info.caps,
+                    info.dropped,
+                    if info.shift != 0.0 {
+                        format!(" — plane moved {:+.0} µm off a grazing feature", info.shift * 1000.0)
+                    } else {
+                        String::new()
+                    },
+                    if info.violations != 0 {
+                        format!(" — {} OPEN EDGES at every tried offset", info.violations)
+                    } else {
+                        String::new()
+                    },
+                );
+                shifts.push((*plane, info.shift));
+            }
+            eprintln!("[brep][merge] {} step edges merged → {} edges", t.merged_edges, t.brep.edges.len());
+            merged_by_kernel = plates.is_empty();
+            Some((t.brep, t.shell))
+        }
+        None if planes.is_empty() => None,
+        None => return None,
+    };
 
     // ── Weld the plates ──────────────────────────────────────────────────────
     for pb in plates {
@@ -1088,7 +1090,9 @@ fn cut_and_weld_plates(
     }
 
     // ── Fold the per-segment edges into whole curves ─────────────────────────
-    if let Some((b, sh)) = owned.as_mut().filter(|_| std::env::var("CADCORE_NO_MERGE").is_err()) {
+    // (after a plate weld the edges are per-step again; without one the kernel
+    // has already merged them)
+    if let Some((b, sh)) = owned.as_mut().filter(|_| !merged_by_kernel) {
         let merged = merge_shell_edges(b, *sh);
         eprintln!("[brep][merge] {merged} step edges merged → {} edges", b.edges.len());
     }
