@@ -282,6 +282,8 @@
   "export.mesh_hint": "Triangulated mesh from the current viewport — uses tube diameter and layer filter.",
   "export.trim_terminals": "Trim terminals",
   "export.trim_terminals_hint_disabled": "Trimmed B-Rep STEP export is under development (disabled)",
+  "export.trim_terminals_hint": "Cut the fused part with flat planes {{d}} mm in from each end; electrodes stay separate bodies on the cut faces",
+  "export.trim_terminals_hint_needs_fuse": "Enable “Combine into one solid” to trim the terminals of a generated scaffold",
   "export.writing_gcode": "Writing G-code…",
   "fem.about_1": "This panel prepares the CAD B-Rep for electromagnetic or thermal Finite Element Method (FEM) analysis.",
   "fem.about_2": "Sacrificial outer segments are trimmed to guarantee perfect flat contact surfaces at both ends of the scaffold.",

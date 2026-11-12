@@ -40,7 +40,7 @@ use cadcore::{
 };
 
 use crate::electrodes::{
-    plan_electrodes, scaffold_envelope, CornerStyle, ElectrodeSpec,
+    plan_electrodes, scaffold_envelope, CornerStyle, ElectrodeSpec, Plate,
 };
 use crate::toolpath::Toolpath;
 use gcode_parser::SectionType;
@@ -227,19 +227,19 @@ pub struct BrepParams {
     #[serde(default)]
     pub closed_loop_tolerance: f64,
 
-    /// **Opt-in, under development.**  Cut the terminals off the SINTERED part
-    /// and weld the electrode plates into it
-    /// (`cadcore::union::boolean::half_space_cut` + `union_n`), instead of
-    /// trimming loose per-path sweeps and shipping the plates as separate
-    /// bodies.
+    /// Fuse the whole part first, THEN cut the terminals off the fused solid.
     ///
-    /// This is the order the process needs and the kernel op is watertight on
-    /// its own fixtures, but on a real scaffold it does not hold up yet: the
-    /// result comes back non-manifold and the per-segment edge emission
-    /// explodes the STEP (measured on a 3 mm 2-layer part: 3 329 polyline
-    /// curves against 12, ~3 000 manifold violations).  Off by default so the
-    /// shipping export keeps the proven behaviour; see the `fuse_then_cut`
-    /// integration tests.
+    /// With this set (and `fuse_layers`, on a generated scaffold) the filaments
+    /// are united by the kernel's universal fuse
+    /// (`cadcore::union::arrange::universal`), each trim plane is applied to the
+    /// fused solid with `half_space_cut_robust` — flat section caps, exactly on
+    /// the plane — and the electrode plates are then built as SEPARATE solids
+    /// pressed onto the cut faces.  A plane that grazes a junction rim or an end
+    /// cap is moved by 10–40 µm and the plate on that terminal moves with it.
+    ///
+    /// Without it trimming clips the individual toolpaths before they are swept
+    /// (the legacy behaviour).  Covered by the `fuse_then_cut` and
+    /// `universal_patterns` integration tests (grid, diamond, honeycomb).
     #[serde(default)]
     pub cut_after_fuse: bool,
 }
@@ -604,8 +604,13 @@ pub fn write_brep_step(
     // Plates that will be WELDED into the fused shell are built into their own
     // arenas (that is what `union_n` consumes); the loose-body path keeps
     // building them straight into the shared arena as before.
-    let weld_plates = use_native_fuse && params.cut_after_fuse;
-    let mut plate_breps: Vec<(BRep, Vec<cadcore::topo::FaceId>)> = Vec::new();
+    // Plates are SEPARATE bodies by design (the solver resolves the contact);
+    // the kernel can weld them (`cadcore::union::boolean::weld_plate`) but the
+    // export never does.  On the cut-after-fuse path the cut rebuilds the
+    // arena, so the plates are built AFTER it (into the final arena); any other
+    // path builds them right here.
+    let defer_plates = use_native_fuse && params.cut_after_fuse;
+    let mut deferred_plates: Vec<Plate> = Vec::new();
 
     if params.electrodes_enabled {
         // Placement (axis, sides, footprint, alignment, gap) is solved in
@@ -616,75 +621,12 @@ pub fn write_brep_step(
             // Degenerate scaffold (no non-sacrificial points): skip the plates
             // rather than emit a box with garbage extents.
             None => eprintln!("[brep] electrodes: empty scaffold envelope - skipped"),
-            Some(env) if weld_plates => {
-                for plate in plan_electrodes(&spec, &env) {
-                    let ([xmin, ymin, zmin], [xmax, ymax, zmax]) = (plate.lo, plate.hi);
-                    // A welded plate is built SHARP: `union_n` reads a plate's
-                    // boundary from its `Polygon` extents, and the rounded
-                    // variants also carry `RoundedRectCap` / `CylinderArcFace`
-                    // faces, whose boundary it cannot synthesise yet.
-                    let mut pb = BRep::new();
-                    match cadcore::ops::build_solid_box(
-                        &mut pb,
-                        xmin,
-                        xmax,
-                        ymin,
-                        ymax,
-                        zmin,
-                        zmax,
-                        Some(plate.label.clone()),
-                    ) {
-                        Ok(sid) => {
-                            let faces: Vec<_> = pb.solids[sid]
-                                .shells
-                                .iter()
-                                .filter_map(|&sh| pb.shells.get(sh))
-                                .flat_map(|sh| sh.faces.iter().copied())
-                                .collect();
-                            plate_breps.push((pb, faces));
-                        }
-                        Err(err) => eprintln!("[brep] electrode {}: {err}", plate.label),
-                    }
-                }
+            Some(env) if defer_plates => {
+                deferred_plates = plan_electrodes(&spec, &env);
             }
             Some(env) => {
                 for plate in plan_electrodes(&spec, &env) {
-                    let ([xmin, ymin, zmin], [xmax, ymax, zmax]) = (plate.lo, plate.hi);
-                    let name = Some(plate.label.clone());
-                    let built = match plate.corners {
-                        CornerStyle::Sharp => cadcore::ops::build_solid_box(
-                            &mut brep, xmin, xmax, ymin, ymax, zmin, zmax, name,
-                        ),
-                        // Fillet the four edges parallel to `axis` - analytic
-                        // 10-face prism, watertight on every axis.
-                        CornerStyle::Prism(axis) => cadcore::ops::build_solid_rounded_plate(
-                            &mut brep,
-                            axis,
-                            xmin,
-                            xmax,
-                            ymin,
-                            ymax,
-                            zmin,
-                            zmax,
-                            plate.corner_radius,
-                            name,
-                        ),
-                        // Minkowski sphere sum - every edge and corner rounded.
-                        CornerStyle::Full => cadcore::ops::build_solid_rounded_box_full(
-                            &mut brep,
-                            xmin,
-                            xmax,
-                            ymin,
-                            ymax,
-                            zmin,
-                            zmax,
-                            plate.corner_radius,
-                            name,
-                        ),
-                    };
-                    if let Err(err) = built {
-                        eprintln!("[brep] electrode {}: {err}", plate.label);
-                    }
+                    build_plate_solid(&mut brep, &plate);
                 }
             }
         }
@@ -716,7 +658,25 @@ pub fn write_brep_step(
         } else {
             cadcore::union::arrange::scaffold::fuse_scaffold
         };
-        if band <= 0.0 {
+        if params.cut_after_fuse && !params.imported_mode {
+            // The UNIVERSAL fuse: a true Boolean union of the filaments
+            // (free ends under rows, parallel U-turn connectors, T-junctions
+            // all resolved), whole part in one pass — the only input the
+            // terminal cut and the plate weld accept.
+            let (sh, rep) = cadcore::union::arrange::universal::fuse_filaments_with(
+                &mut brep,
+                &filaments,
+                &Default::default(),
+            );
+            native_shells.push(sh);
+            eprintln!(
+                "[brep] fuse_layers: universal fuse → {n_fil} filaments → 1 solid ({} faces, {} crossing loops, {} aborted traces)",
+                rep.faces, rep.loops, rep.aborted
+            );
+            for n in rep.notes.iter().take(5) {
+                eprintln!("[brep][fuse] {n}");
+            }
+        } else if band <= 0.0 {
             // One pass over the whole part (one solid; O(N²) crossings — heavy
             // for tall dense models).
             native_shells.push(fuse_fn(&mut brep, &filaments));
@@ -789,10 +749,37 @@ pub fn write_brep_step(
                 &brep,
                 native_shells[0],
                 cut_planes,
-                &plate_breps,
+                &[],
                 1.0e-6,
             ) {
-                Some((nb, nsh)) => {
+                Some((nb, nsh, shifts)) => {
+                    // A plate sits on the CUT side of its terminal plane; carry
+                    // it along with a plane the robust cut had to move, so it
+                    // stays pressed onto the face that was actually cut.
+                    for (plane, shift) in &shifts {
+                        if *shift == 0.0 {
+                            continue;
+                        }
+                        let n = plane.normal.as_vec();
+                        for plate in deferred_plates.iter_mut() {
+                            let c = Point3::new(
+                                0.5 * (plate.lo[0] + plate.hi[0]),
+                                0.5 * (plate.lo[1] + plate.hi[1]),
+                                0.5 * (plate.lo[2] + plate.hi[2]),
+                            );
+                            if n.dot(c - plane.origin) < 0.0 {
+                                for (k, d) in [n.x, n.y, n.z].into_iter().enumerate() {
+                                    plate.lo[k] += d * shift;
+                                    plate.hi[k] += d * shift;
+                                }
+                                eprintln!(
+                                    "[brep] electrode {} moved {:+.0} µm with its terminal plane",
+                                    plate.label,
+                                    shift * 1000.0
+                                );
+                            }
+                        }
+                    }
                     let mut d = cadcore::union::Diagnostics::new();
                     let r = cadcore::union::validate_shell(&nb, nsh, &cfg, &mut d);
                     native_validation = Some((
@@ -807,14 +794,18 @@ pub fn write_brep_step(
                         r.manifold_violations.len(),
                     );
                     brep = nb;
-                    plate_breps.clear(); // welded in — no loose bodies left
                 }
-                None if !cut_planes.is_empty() || !plate_breps.is_empty() => {
+                None if !cut_planes.is_empty() => {
                     eprintln!(
-                        "[brep][cut] cut/weld did not run — exporting the fused part untrimmed"
+                        "[brep][cut] cut did not run — exporting the fused part untrimmed"
                     );
                 }
-                None => {}
+                None => {
+                    // nothing to cut or weld: still fold the per-segment edges
+                    let sh = native_shells[0];
+                    let merged = cadcore::union::arrange::merge::merge_shell_edges(&mut brep, sh);
+                    eprintln!("[brep][merge] {merged} step edges merged → {} edges", brep.edges.len());
+                }
             }
         } else if !cut_planes.is_empty() {
             eprintln!(
@@ -823,6 +814,10 @@ pub fn write_brep_step(
                 native_shells.len(),
                 brep.solids.len()
             );
+        }
+        // the electrodes, as separate solids pressed onto the (cut) terminals
+        for plate in deferred_plates.drain(..) {
+            build_plate_solid(&mut brep, &plate);
         }
     } else if params.fuse_layers {
         // ── Legacy fallback (cadcore-ops) ─────────────────────────────────────
@@ -962,6 +957,47 @@ pub fn write_brep_step(
     })
 }
 
+/// Build one electrode plate as its own solid in `brep`, with the requested
+/// corner style.
+fn build_plate_solid(brep: &mut BRep, plate: &Plate) {
+    let ([xmin, ymin, zmin], [xmax, ymax, zmax]) = (plate.lo, plate.hi);
+    let name = Some(plate.label.clone());
+    let built = match plate.corners {
+        CornerStyle::Sharp => {
+            cadcore::ops::build_solid_box(brep, xmin, xmax, ymin, ymax, zmin, zmax, name)
+        }
+        // Fillet the four edges parallel to `axis` - analytic 10-face prism,
+        // watertight on every axis.
+        CornerStyle::Prism(axis) => cadcore::ops::build_solid_rounded_plate(
+            brep,
+            axis,
+            xmin,
+            xmax,
+            ymin,
+            ymax,
+            zmin,
+            zmax,
+            plate.corner_radius,
+            name,
+        ),
+        // Minkowski sphere sum - every edge and corner rounded.
+        CornerStyle::Full => cadcore::ops::build_solid_rounded_box_full(
+            brep,
+            xmin,
+            xmax,
+            ymin,
+            ymax,
+            zmin,
+            zmax,
+            plate.corner_radius,
+            name,
+        ),
+    };
+    if let Err(err) = built {
+        eprintln!("[brep] electrode {}: {err}", plate.label);
+    }
+}
+
 /// Cut a FUSED shell with the terminal planes, then weld the electrode plates
 /// into what is left — the "sinter the whole part, then chop the terminals"
 /// order the process actually needs.
@@ -975,10 +1011,11 @@ fn cut_and_weld_plates(
     brep: &BRep,
     shell: cadcore::topo::ShellId,
     planes: &[ClipPlane],
-    plates: &[(BRep, Vec<cadcore::topo::FaceId>)],
+    plates: &[cadcore::union::boolean::PlateBox],
     knit: f64,
-) -> Option<(BRep, cadcore::topo::ShellId)> {
-    use cadcore::union::boolean::{half_space_cut, union_n};
+) -> Option<(BRep, cadcore::topo::ShellId, Vec<(ClipPlane, f64)>)> {
+    use cadcore::union::arrange::merge::merge_shell_edges;
+    use cadcore::union::boolean::{half_space_cut_robust, weld_plate};
 
     if planes.is_empty() && plates.is_empty() {
         return None; // nothing to do — the caller keeps what it built
@@ -987,6 +1024,10 @@ fn cut_and_weld_plates(
     // `BRep` is not `Clone`, and each stage produces a fresh arena anyway, so
     // walk an `Option` that is `None` until the first stage has run.
     let mut owned: Option<(BRep, cadcore::topo::ShellId)> = None;
+    // The plane each cut actually used: a plane grazing a junction rim or an
+    // end cap is moved by a few hundredths of a millimetre (see
+    // `half_space_cut_robust`), and the plate on that terminal must follow.
+    let mut shifts: Vec<(ClipPlane, f64)> = Vec::new();
 
     // ── Cut ──────────────────────────────────────────────────────────────────
     for plane in planes {
@@ -996,38 +1037,62 @@ fn cut_and_weld_plates(
         };
         let faces = src.shells.get(sh)?.faces.clone();
         let keep = cadcore::geom::Plane3::from_origin_normal(plane.origin, plane.normal);
-        let cut = half_space_cut(src, &faces, &keep, knit)?;
+        let robust = half_space_cut_robust(src, &faces, &keep, knit)?;
+        let (cut, shift) = (robust.outcome, robust.shift);
         eprintln!(
-            "[brep][cut] plane(o={:?}, n={:?}) → {} faces, {} caps, {} dropped",
+            "[brep][cut] plane(o={:?}, n={:?}) → {} faces, {} caps, {} dropped{}{}",
             plane.origin,
             plane.normal.as_vec(),
             cut.brep.shells[cut.shell].faces.len(),
             cut.caps,
             cut.dropped,
+            if shift != 0.0 {
+                format!(" — plane moved {:+.0} µm off a grazing feature", shift * 1000.0)
+            } else {
+                String::new()
+            },
+            if robust.violations != 0 {
+                format!(" — {} OPEN EDGES at every tried offset", robust.violations)
+            } else {
+                String::new()
+            },
         );
+        shifts.push((*plane, shift));
         owned = Some((cut.brep, cut.shell));
     }
 
     // ── Weld the plates ──────────────────────────────────────────────────────
-    if !plates.is_empty() {
+    for pb in plates {
         let (src, sh) = match &owned {
             Some((b, s)) => (b, *s),
             None => (brep, shell),
         };
         let faces = src.shells.get(sh)?.faces.clone();
-        let mut solids: Vec<(&BRep, &[cadcore::topo::FaceId])> = vec![(src, &faces)];
-        for (pb, pf) in plates {
-            solids.push((pb, pf.as_slice()));
+        match weld_plate(src, &faces, pb, knit) {
+            Some(w) => {
+                eprintln!(
+                    "[brep][weld] plate at {:?}: {} section caps welded → {} faces",
+                    pb.inner.frame.origin,
+                    w.caps_welded,
+                    w.brep.shells[w.shell].faces.len(),
+                );
+                owned = Some((w.brep, w.shell));
+            }
+            None => {
+                eprintln!(
+                    "[brep][weld] plate at {:?} does not cover its terminal — left off",
+                    pb.inner.frame.origin
+                );
+            }
         }
-        let (welded, wshell) = union_n(&solids, knit)?;
-        eprintln!(
-            "[brep][cut] welded {} electrode plate(s) → {} faces",
-            plates.len(),
-            welded.shells[wshell].faces.len(),
-        );
-        owned = Some((welded, wshell));
     }
-    owned
+
+    // ── Fold the per-segment edges into whole curves ─────────────────────────
+    if let Some((b, sh)) = owned.as_mut().filter(|_| std::env::var("CADCORE_NO_MERGE").is_err()) {
+        let merged = merge_shell_edges(b, *sh);
+        eprintln!("[brep][merge] {merged} step edges merged → {} edges", b.edges.len());
+    }
+    owned.map(|(b, sh)| (b, sh, shifts))
 }
 
 /// avoids arc-tip segment bounds inflating the reference).
@@ -1864,7 +1929,43 @@ fn build_scaffold_filaments(
         // connector is ≥ the row pitch ≥ ~2·lpr) is far longer.  0.2·lpr sits
         // safely between the two.
         let min_leg = (params.line_path_radius * 0.2).max(1.0e-3);
-        let verts = corner_vertices(&pts, min_leg)?;
+        let mut verts = corner_vertices(&pts, min_leg)?;
+        // Drop END STUBS that cannot host a real elbow.  A generator's zig-zag
+        // starts and ends with a lead-in a fraction of the bead wide (0.07–0.09
+        // mm on a honeycomb wall); the bend radius is resolved once per path,
+        // so that one stub would clamp EVERY elbow of the filament below the
+        // tube radius — a spindle torus, which is not a valid sweep.  The stub
+        // lies inside the bead of the leg it leads into, so removing it changes
+        // the part by less than the bead's own end rounding.
+        let min_bend = params.radius * 1.05;
+        let stub_too_short = |a: Point3, b: Point3, c: Point3| -> bool {
+            let (din, dout) = (b - a, c - b);
+            let (li, lo) = (din.length(), dout.length());
+            if li < 1.0e-9 || lo < 1.0e-9 {
+                return true;
+            }
+            let cos = (din.dot(dout) / (li * lo)).clamp(-1.0, 1.0);
+            let tan_half = (cos.acos() * 0.5).tan();
+            // the stub is an END leg: the whole of it is available to the fillet
+            tan_half > 1.0e-9 && min_bend * tan_half > li * 0.9
+        };
+        let mut dropped = 0usize;
+        while verts.len() > 2 && stub_too_short(verts[0], verts[1], verts[2]) {
+            verts.remove(0);
+            dropped += 1;
+        }
+        while verts.len() > 2 {
+            let n = verts.len();
+            if stub_too_short(verts[n - 1], verts[n - 2], verts[n - 3]) {
+                verts.pop();
+                dropped += 1;
+            } else {
+                break;
+            }
+        }
+        if dropped > 0 {
+            eprintln!("[brep] native fuse: dropped {dropped} end stub(s) too short for an elbow of radius ≥ {min_bend:.3}");
+        }
         if verts.len() < 2 {
             continue; // degenerate / single-point path
         }
@@ -1880,6 +1981,12 @@ fn build_scaffold_filaments(
         }
         if verts.len() > 2 && fillet <= 1.0e-4 {
             return None; // cornered path with no room to fillet → not native-expressible
+        }
+        if verts.len() > 2 && fillet < params.radius {
+            eprintln!(
+                "[brep] native fuse: bend radius {fillet:.3} < tube radius {:.3} — spindle elbows, the fuse may not be watertight",
+                params.radius
+            );
         }
         filaments.push(Filament::serpentine(&verts, params.radius, fillet.max(1.0e-4)));
     }
@@ -1916,6 +2023,32 @@ fn build_scaffold_filaments(
             filaments.len(),
             legs,
         );
+        if std::env::var("CADCORE_DUMP_FILAMENTS").is_ok() {
+            // Rust-literal dump: paste into a cadcore-union test to reproduce.
+            for (fi, f) in filaments.iter().enumerate() {
+                eprintln!("[fildump] // filament {fi}");
+                eprintln!("[fildump] let legs = vec![");
+                for l in &f.legs {
+                    let o = l.surf.frame.origin;
+                    let a = l.surf.axis().as_vec();
+                    eprintln!(
+                        "[fildump]     LegSeg {{ surf: CylSurf::new(Point3::new({:.9}, {:.9}, {:.9}), UnitVec3::try_from_vec(Vec3::new({:.9}, {:.9}, {:.9})).unwrap(), {:.9}), length: {:.9} }},",
+                        o.x, o.y, o.z, a.x, a.y, a.z, l.surf.radius, l.length
+                    );
+                }
+                eprintln!("[fildump] ];");
+                eprintln!("[fildump] let elbows = vec![");
+                for e in &f.elbows {
+                    let o = e.surf.frame.origin;
+                    let a = e.surf.frame.z.as_vec();
+                    eprintln!(
+                        "[fildump]     ElbowSeg {{ surf: TorusSurf::new(Point3::new({:.9}, {:.9}, {:.9}), UnitVec3::try_from_vec(Vec3::new({:.9}, {:.9}, {:.9})).unwrap(), {:.9}, {:.9}), theta_lo: {:.12}, theta_hi: {:.12} }},",
+                        o.x, o.y, o.z, a.x, a.y, a.z, e.surf.major_radius, e.surf.minor_radius, e.theta_lo, e.theta_hi
+                    );
+                }
+                eprintln!("[fildump] ];");
+            }
+        }
         for (fi, f) in filaments.iter().enumerate() {
             let z = f.legs.first().map(|l| l.surf.frame.origin.z).unwrap_or(0.0);
             let dirs: Vec<&str> = f

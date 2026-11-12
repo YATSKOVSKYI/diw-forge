@@ -60,6 +60,8 @@ export function ExportTab() {
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   // Combine (analytic union) toggle for the B-Rep STEP export.
   const [fuseLayers, setFuseLayers] = useState(false);
+  // Cut the terminals off the FUSED part (fuse → planar cut → separate plates).
+  const [trimTerminals, setTrimTerminals] = useState(false);
   // Live progress for the B-Rep export (emitted on the `brep-progress` channel).
   const [brepProg, setBrepProg] = useState<{ stage: string; fraction: number } | null>(null);
   const disabled = !parsed || busy !== null;
@@ -146,7 +148,11 @@ export function ExportTab() {
         // turn they come back as 0 and the kernel measures the body instead.
         structure_length:    placedSpans.length,
         structure_width:     placedSpans.width,
-        trim_enabled:        false,
+        // The terminals are cut off the FUSED solid by the kernel (planar
+        // half-space cut), so this only applies to a generated scaffold exported
+        // as one fused part.
+        trim_enabled:        fuseLayers && !importedMode && trimTerminals,
+        cut_after_fuse:      fuseLayers && !importedMode,
         trim_offset:         scaffold.applied_trim_offset ?? scaffold.trim_offset,
         trim_side:           scaffold.trim_side,
         ...electrodeBrepParams(scaffold),
@@ -247,10 +253,16 @@ export function ExportTab() {
           />
           <Switch
             label={t("export.trim_terminals")}
-            hint={t("export.trim_terminals_hint_disabled")}
-            checked={false}
-            disabled={true}
-            onChange={() => {}}
+            hint={
+              fuseLayers && !importedMode
+                ? t("export.trim_terminals_hint", {
+                    d: (scaffold.applied_trim_offset ?? scaffold.trim_offset).toFixed(2),
+                  })
+                : t("export.trim_terminals_hint_needs_fuse")
+            }
+            checked={fuseLayers && !importedMode && trimTerminals}
+            disabled={!fuseLayers || importedMode}
+            onChange={setTrimTerminals}
           />
         </div>
 
