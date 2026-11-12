@@ -64,21 +64,28 @@ fn main() {
         electrode_height: 0.0,
         fuse_layers: false,
     };
+    // BENCH_PARAMS=<json>: the structure's own parameters, exactly as DIW Forge
+    // stores them in a .scaffoldproj (honeycomb, diamond, ...); else the grid above.
+    let sp: PShapeScaffoldParams = match std::env::var("BENCH_PARAMS") {
+        Ok(path) => serde_json::from_str(&std::fs::read_to_string(&path).expect("params file")).expect("params json"),
+        Err(_) => sp,
+    };
+    eprintln!("pattern {:?}, trim offset {}", sp.pattern, sp.trim_offset);
     let parse = generate_p_shape_scaffold(&sp).expect("scaffold gen");
     let fuse = mode != "raw";
     let bp = BrepParams {
-        radius: 0.275,
+        radius: sp.filament_diameter as f64 / 2.0,
         simplify_eps: 0.005,
         fuzzy_tolerance: 0.002,
-        line_path_radius: 0.29,
-        structure_length: 15.0,
-        structure_width: 15.0,
+        line_path_radius: sp.line_path_radius as f64,
+        structure_length: sp.structure_length as f64,
+        structure_width: sp.structure_width as f64,
         trim_enabled: fuse && mode == "fusetrim",
         cut_after_fuse: fuse,
-        trim_offset: 0.28,
+        trim_offset: sp.trim_offset as f64,
         trim_side: Some("both".into()),
         fuse_layers: fuse,
-        layer_spacing: 0.45,
+        layer_spacing: sp.layer_spacing as f64,
         ..BrepParams::default()
     };
     eprintln!("segments: {}", parse.segments.len());
