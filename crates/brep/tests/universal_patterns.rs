@@ -44,7 +44,7 @@ fn export(name: &str, sp: &PShapeScaffoldParams, trim: bool, electrodes: bool) -
         structure_length: sp.structure_length as f64,
         structure_width: sp.structure_width as f64,
         trim_enabled: trim,
-        trim_offset: 1.0,
+        trim_offset: std::env::var("TRIM_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
         electrodes_enabled: electrodes,
         electrode_thickness: 0.4,
         cut_after_fuse: true,
@@ -122,4 +122,15 @@ fn grid_10mm_8_layers_cut_with_electrodes() {
     let sp = params(ScaffoldPattern::Orthogonal, 10.0, 8);
     let step = export("grid_10mm_8l", &sp, true, true);
     check("grid10", &step, 3);
+}
+
+/// A real specimen: 15 × 15 mm, 12 layers (the size of the paper-1 lattices).
+/// Heavy — run on demand: `cargo test --release -p brep --test
+/// universal_patterns grid_15mm -- --ignored --nocapture`.
+#[test]
+#[ignore = "specimen-sized timing run"]
+fn grid_15mm_12_layers_cut_with_electrodes() {
+    let sp = params(ScaffoldPattern::Orthogonal, 15.0, 12);
+    let step = export("grid_15mm_12l", &sp, true, true);
+    check("grid15", &step, 3);
 }

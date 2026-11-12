@@ -634,8 +634,10 @@ fn brep_stage(pct: usize) -> &'static str {
     match pct {
         0..=4 => "Preparing",
         5..=80 => "Sweeping filaments",
-        81..=89 => "Combining (analytic union)",
-        90..=99 => "Writing STEP",
+        81..=85 => "Fusing lattice (union)",
+        86..=89 => "Validating fused solid",
+        90..=95 => "Trimming terminals",
+        96..=99 => "Writing STEP",
         _ => "Done",
     }
 }
@@ -707,7 +709,7 @@ impl From<ExportStats> for BrepStats {
 /// `cadcore::ops::clip_polyline` — no segment-level pre-clipping needed here.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn export_brep_step(
+pub async fn export_brep_step(
     window: tauri::Window,
     parsed: ParseResult,
     brep_params: BrepParams,
@@ -720,55 +722,63 @@ pub fn export_brep_step(
     use std::sync::Arc;
     use tauri::Emitter;
 
-    // Extract full (unclipped) toolpaths — cadcore clips them via clip_polyline.
-    let toolpaths = brep::extract_toolpaths(
-        &parsed.segments,
-        layer_min,
-        layer_max,
-        brep_params.simplify_eps,
-        brep_params.max_segments,
-        Some(&section_visible),
-    );
-
-    // Run the build/union/serialise on a worker thread so we can poll the
-    // shared progress counter and stream `brep-progress` events to the UI
-    // (the union of large models is fast, but the user gets live feedback and
-    // never sees a frozen window).
-    let progress = Arc::new(AtomicUsize::new(0));
-    let pc = progress.clone();
-    let path_c = path.clone();
-    let worker = std::thread::spawn(move || -> Result<ExportStats, String> {
-        let file = fs::File::create(&path_c).map_err(|e| e.to_string())?;
-        let mut w = BufWriter::new(file);
-        let stats =
-            write_brep_step(&mut w, &toolpaths, &brep_params, &pc).map_err(|e| e.to_string())?;
-        w.flush().map_err(|e| e.to_string())?;
-        Ok(stats)
-    });
-
-    let emit = |pct: usize| {
-        let _ = window.emit(
-            "brep-progress",
-            BrepProgress {
-                stage: brep_stage(pct).to_string(),
-                fraction: (pct as f32 / 100.0).clamp(0.0, 1.0),
-            },
+    // An async command: a plain `fn` command runs on the MAIN thread in Tauri 2,
+    // and the window stops answering the OS for the whole export ("Not
+    // responding").  The work itself is blocking, so it goes to the blocking
+    // pool; the window keeps painting the progress bar.
+    tauri::async_runtime::spawn_blocking(move || -> Result<BrepExportResult, String> {
+        // Extract full (unclipped) toolpaths — cadcore clips them via clip_polyline.
+        let toolpaths = brep::extract_toolpaths(
+            &parsed.segments,
+            layer_min,
+            layer_max,
+            brep_params.simplify_eps,
+            brep_params.max_segments,
+            Some(&section_visible),
         );
-    };
-    emit(0);
-    while !worker.is_finished() {
-        emit(progress.load(Ordering::Relaxed));
-        std::thread::sleep(std::time::Duration::from_millis(60));
-    }
-    let stats = worker
-        .join()
-        .map_err(|_| "export thread panicked".to_string())??;
-    emit(100);
 
-    Ok(BrepExportResult {
-        path,
-        stats: stats.into(),
+        // Run the build/union/serialise on a worker thread so we can poll the
+        // shared progress counter and stream `brep-progress` events to the UI
+        // (the union of large models is fast, but the user gets live feedback and
+        // never sees a frozen window).
+        let progress = Arc::new(AtomicUsize::new(0));
+        let pc = progress.clone();
+        let path_c = path.clone();
+        let worker = std::thread::spawn(move || -> Result<ExportStats, String> {
+            let file = fs::File::create(&path_c).map_err(|e| e.to_string())?;
+            let mut w = BufWriter::new(file);
+            let stats =
+                write_brep_step(&mut w, &toolpaths, &brep_params, &pc).map_err(|e| e.to_string())?;
+            w.flush().map_err(|e| e.to_string())?;
+            Ok(stats)
+        });
+
+        let emit = |pct: usize| {
+            let _ = window.emit(
+                "brep-progress",
+                BrepProgress {
+                    stage: brep_stage(pct).to_string(),
+                    fraction: (pct as f32 / 100.0).clamp(0.0, 1.0),
+                },
+            );
+        };
+        emit(0);
+        while !worker.is_finished() {
+            emit(progress.load(Ordering::Relaxed));
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        let stats = worker
+            .join()
+            .map_err(|_| "export thread panicked".to_string())??;
+        emit(100);
+
+        Ok(BrepExportResult {
+            path,
+            stats: stats.into(),
+        })
     })
+    .await
+    .map_err(|e| format!("export task failed: {e}"))?
 }
 
 /// Tessellated B-rep solids for publication figures.

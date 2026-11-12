@@ -234,11 +234,10 @@ fn centreline_bbox(tps: &[&Toolpath]) -> Option<([f64; 3], [f64; 3])> {
     }
 }
 
-/// Effective trim inset for one axis: the requested offset, raised to
-/// `line_path_radius` (a cut mid-arc would leave an angled cap face) and capped
+/// Effective trim inset for one axis: the pipeline's base offset, capped
 /// so the two planes always leave at least one filament diameter of material.
 fn trim_inset(params: &BrepParams, span: f64) -> f64 {
-    let base = params.trim_offset.max(params.line_path_radius);
+    let base = crate::pipeline::trim_base_offset(params);
     let min_slab = params.radius * 2.0;
     base.min((span - min_slab) * 0.5).max(0.0)
 }
