@@ -710,22 +710,53 @@ pub fn write_brep_step(
         // validate the in-memory shells here and surface any violation.
         let mut cfg = cadcore::union::UnionConfig::default();
         cfg.wires_strict = true;
-        let mut wdz = (0usize, 0usize, 0usize);
-        for &sh in &native_shells {
-            let mut d = cadcore::union::Diagnostics::new();
-            let r = cadcore::union::validate_shell(&brep, sh, &cfg, &mut d);
-            // Count ALL wire violations: a physically clockwise OUTER wire (e.g.
-            // a disk cap wound CW about its outward normal) makes SpaceClaim drop
-            // the face just as surely as an INTERSECTING uv wire — both tear the
-            // part.  Disk caps are wound CCW by `emit_disk_cap` (outward-normal
-            // flip) and window holes CW by `window_hole_loop`, so a clean shell
-            // reports 0 here; any residual count is a real SpaceClaim reject.
-            wdz.0 += r.wire_violations.len();
-            wdz.1 += r.distance_violations.len();
-            wdz.2 += r.manifold_violations.len();
+        let cut_planes: &[ClipPlane] = if params.trim_enabled && params.cut_after_fuse {
+            &clip_planes
+        } else {
+            &[]
+        };
+        let run_cut = params.cut_after_fuse && native_shells.len() == 1 && brep.solids.len() == 1;
+        // The gate only READS the fused shell, and so does the cut (it builds a
+        // new arena) — run them side by side.  Same checks, same numbers; the
+        // gate's ~2 s just stops adding to a trimmed export.  Without planes the
+        // edge merge mutates the arena, so it still runs after the gate.
+        let gate_fn = |b: &BRep| -> (usize, usize, usize) {
+            let mut wdz = (0usize, 0usize, 0usize);
+            for &sh in &native_shells {
+                let mut d = cadcore::union::Diagnostics::new();
+                let r = cadcore::union::validate_shell(b, sh, &cfg, &mut d);
+                // Count ALL wire violations: a physically clockwise OUTER wire
+                // (e.g. a disk cap wound CW about its outward normal) makes
+                // SpaceClaim drop the face just as surely as an INTERSECTING uv
+                // wire — both tear the part.  A clean shell reports 0 here; any
+                // residual count is a real SpaceClaim reject.
+                wdz.0 += r.wire_violations.len();
+                wdz.1 += r.distance_violations.len();
+                wdz.2 += r.manifold_violations.len();
+            }
+            wdz
+        };
+        if run_cut {
+            progress.store(90, Ordering::Relaxed);
         }
+        let t_stage = std::time::Instant::now();
+        let (wdz, gate_ms, cut_result) = std::thread::scope(|s| {
+            let gate = s.spawn(|| {
+                let t = std::time::Instant::now();
+                (gate_fn(&brep), t.elapsed().as_millis())
+            });
+            let cut_result = if run_cut && !cut_planes.is_empty() {
+                Some(cut_terminals(&brep, native_shells[0], cut_planes, 1.0e-6))
+            } else if run_cut {
+                Some(None) // no planes: only the edge merge, below
+            } else {
+                None
+            };
+            let (wdz, ms) = gate.join().expect("SpaceClaim gate thread panicked");
+            (wdz, ms, cut_result)
+        });
         native_validation = Some(wdz);
-        eprintln!("[brep][time] gate after fuse: {} ms", t_stage.elapsed().as_millis());
+        eprintln!("[brep][time] gate after fuse: {gate_ms} ms{}", if run_cut && !cut_planes.is_empty() { " (in parallel with the cut)" } else { "" });
         eprintln!(
             "[brep][union] SpaceClaim gate: wire={} distance={} manifold={} (0/0/0 = opens clean)",
             wdz.0, wdz.1, wdz.2
@@ -736,15 +767,8 @@ pub fn write_brep_step(
         // Only when the fuse produced the whole part as ONE shell: with Z-band
         // or selective fusion the arena also holds independent solids, and
         // rebuilding from the shell alone would silently drop them.
-        let cut_planes: &[ClipPlane] = if params.trim_enabled && params.cut_after_fuse {
-            &clip_planes
-        } else {
-            &[]
-        };
-        if params.cut_after_fuse && native_shells.len() == 1 && brep.solids.len() == 1 {
-            progress.store(90, Ordering::Relaxed);
-            let t_stage = std::time::Instant::now();
-            match cut_terminals(&brep, native_shells[0], cut_planes, 1.0e-6) {
+        if let Some(cut_result) = cut_result {
+            match cut_result {
                 Some((nb, nsh, shifts)) => {
                     // A plate sits on the CUT side of its terminal plane; carry
                     // it along with a plane the robust cut had to move, so it
