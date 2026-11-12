@@ -469,12 +469,14 @@ fn union_robust_across_hl() {
     }
 }
 
-/// Rounded (torus-corner) fused scaffold must export its curved elbows as exact
-/// rational B-spline patches, NOT ambiguous trimmed `TOROIDAL_SURFACE`s (which
-/// importers resolve to the wrong 90°/270° band, so the U-turns "don't connect
-/// to the tube").  Manifold edge-sharing must still hold.
+/// A rounded (torus-corner) scaffold fused whole exports its elbows as exact
+/// analytic `TOROIDAL_SURFACE`s — each written as two half faces bounded by
+/// its equators, with pcurves on the branch of the face — and stays one
+/// watertight solid.  (An earlier writer emitted full trimmed tori that
+/// importers resolved to the wrong band; the half-face form is what
+/// SpaceClaim and OpenCASCADE read as closed solids.)
 #[test]
-fn rounded_union_emits_bspline_not_torus() {
+fn rounded_union_exports_analytic_half_tori() {
     let mut sp = scaffold_params(0.35);
     sp.structure_length = 5.0;
     sp.structure_width = 5.0;
@@ -487,6 +489,7 @@ fn rounded_union_emits_bspline_not_torus() {
         radius: 0.275,
         line_path_radius: 0.5,
         fuse_layers: true,
+        cut_after_fuse: true, // whole part in one pass
         structure_length: 5.0,
         structure_width: 5.0,
         ..BrepParams::default()
@@ -496,15 +499,7 @@ fn rounded_union_emits_bspline_not_torus() {
     write_brep_step(&mut buf, &tps, &bp, &progress).expect("write");
     let step = String::from_utf8(buf).unwrap();
 
-    assert_eq!(
-        step.matches("TOROIDAL_SURFACE").count(),
-        0,
-        "no ambiguous trimmed toruses must remain"
-    );
-    assert!(
-        step.matches("B_SPLINE_SURFACE").count() > 0,
-        "curved elbows must be emitted as B-spline patches"
-    );
+    assert!(step.matches("TOROIDAL_SURFACE").count() > 0, "elbows are analytic tori");
     assert_eq!(step.matches("MANIFOLD_SOLID_BREP").count(), 1, "single fused solid");
     let v = manifold_violations(&step);
     assert!(v.is_empty(), "manifold violations: {} e.g. {:?}", v.len(), &v[..v.len().min(8)]);
