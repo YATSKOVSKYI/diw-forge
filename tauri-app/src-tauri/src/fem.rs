@@ -205,6 +205,88 @@ fn prepare_segments(
     trim_segments(&filtered, planes, filament_radius).kept
 }
 
+/// The kernel lattice for the same selection `prepare_segments` makes, or
+/// `None` when the paths are not a generated serpentine scaffold.
+fn prepare_lattice(
+    parsed: &ParseResult,
+    filament_diameter: f32,
+    opts: &FemGeometryOptions,
+) -> Option<brep::ScaffoldLattice> {
+    let line_path_radius = opts.line_path_radius.unwrap_or(0.0) as f64;
+    if line_path_radius <= 0.0 {
+        return None;
+    }
+    let toolpaths = brep::extract_toolpaths(
+        &parsed.segments,
+        opts.layer_min.unwrap_or(0),
+        opts.layer_max.unwrap_or(u32::MAX),
+        0.0,
+        0,
+        opts.section_visible.as_deref(),
+    );
+    let params = brep::BrepParams {
+        radius: filament_diameter as f64 * 0.5,
+        line_path_radius,
+        structure_length: opts.structure_length.unwrap_or(0.0) as f64,
+        structure_width: opts.structure_width.unwrap_or(0.0) as f64,
+        trim_enabled: opts.trim_enabled.unwrap_or(false),
+        trim_offset: opts.trim_offset.unwrap_or(0.0) as f64,
+        trim_side: opts.trim_side.clone(),
+        ..brep::BrepParams::default()
+    };
+    brep::scaffold_lattice(&toolpaths, &params)
+}
+
+/// Generate the FEM mesh.  A generated scaffold meshed with voxels is
+/// rasterised from the kernel's exact solid model (`cadcore::union::LatticeModel`:
+/// the fused tubes with FLAT trimmed terminals — the solid the B-Rep export
+/// writes); anything else (imported G-code, the tetrahedral family) keeps the
+/// capsule-per-segment geometry.
+fn generate_fem_mesh(
+    parsed: &ParseResult,
+    segments: &[Segment],
+    input: &SimulationInput,
+    opts: &FemGeometryOptions,
+    report: &dyn Fn(&str, f32),
+) -> Result<FemMesh, String> {
+    if let Some(lattice) = prepare_lattice(parsed, input.filament_diameter, opts) {
+        let (lo, hi) = lattice.model(0.0).bounds();
+        // clip the box to the kept half-spaces where they are axis-aligned
+        let (mut lo, mut hi) = ([lo.x as f32, lo.y as f32, lo.z as f32], [hi.x as f32, hi.y as f32, hi.z as f32]);
+        for pl in &lattice.keep {
+            let n = pl.normal().as_vec();
+            let o = pl.frame.origin;
+            for (k, (nk, ok)) in [(n.x, o.x), (n.y, o.y), (n.z, o.z)].into_iter().enumerate() {
+                if nk > 0.999_999 {
+                    lo[k] = lo[k].max(ok as f32);
+                } else if nk < -0.999_999 {
+                    hi[k] = hi[k].min(ok as f32);
+                }
+            }
+        }
+        let make = |extra: f32| -> Box<dyn Fn([f32; 3]) -> bool + Send + Sync> {
+            let model = lattice.model(extra as f64);
+            Box::new(move |p: [f32; 3]| {
+                model.contains(cadcore_point(p))
+            })
+        };
+        let solid = fem_solver::mesh::SolidOracle { lo, hi, make: &make };
+        if let Some(res) = fem_solver::generate_mesh_from_solid_with_progress(&solid, input, report) {
+            eprintln!(
+                "[fem] voxel mesh from the kernel model: {} filaments, {} trim planes",
+                lattice.filaments.len(),
+                lattice.keep.len()
+            );
+            return res.map_err(|e| e.to_string());
+        }
+    }
+    generate_mesh_with_progress(segments, input, report).map_err(|e| e.to_string())
+}
+
+fn cadcore_point(p: [f32; 3]) -> brep::KernelPoint {
+    brep::KernelPoint::new(p[0] as f64, p[1] as f64, p[2] as f64)
+}
+
 // ── Commands ───────────────────────────────────────────────────────────────────
 
 /// Mesh size summary + the boundary geometry needed to draw the FEM mesh as a
@@ -263,8 +345,7 @@ pub async fn fem_generate_mesh(
         let report = emitter(window);
         let opts = geometry.unwrap_or_default();
         let segments = prepare_segments(&parsed, input.filament_diameter, &opts);
-        let mesh = generate_mesh_with_progress(&segments, &input, &report)
-            .map_err(|e| e.to_string())?;
+        let mesh = generate_fem_mesh(&parsed, &segments, &input, &opts, &report)?;
         let geo = mesh_geometry(&mesh);
         // Cache the mesh so a following "Run" reuses it instead of re-meshing.
         let sig = mesh_signature(&segments, &input);
@@ -324,8 +405,7 @@ pub async fn fem_run_simulation(
                     report("Reusing mesh", 0.4);
                     m
                 }
-                None => generate_mesh_with_progress(&segments, &input, &|st, f| report(st, f * 0.4))
-                    .map_err(|e| e.to_string())?,
+                None => generate_fem_mesh(&parsed, &segments, &input, &opts, &|st, f| report(st, f * 0.4))?,
             }
         };
 

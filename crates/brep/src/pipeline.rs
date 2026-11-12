@@ -957,6 +957,49 @@ pub fn write_brep_step(
     })
 }
 
+/// The kernel description of a GENERATED scaffold: its filaments (straight legs
+/// joined by torus elbows) and the half-spaces its terminals are trimmed to.
+///
+/// This is the single geometric definition every consumer shares: the B-Rep
+/// export fuses and cuts it (`cadcore::union::fuse_and_trim`), and a volume
+/// mesher asks `cadcore::union::LatticeModel` built from the same two lists
+/// whether a point is material.  Trim planes are the requested ones; the
+/// export may move a plane that grazes a feature by 10–40 µm, which is below
+/// any volume-mesh cell.
+pub struct ScaffoldLattice {
+    /// One filament per printed path.
+    pub filaments: Vec<cadcore::union::Filament>,
+    /// Half-spaces kept by the terminal trim (empty when trimming is off).
+    pub keep: Vec<cadcore::geom::Plane3>,
+}
+
+impl ScaffoldLattice {
+    /// Point-membership model, tubes grown by `extra` mm (see
+    /// `LatticeModel::inflated`).
+    pub fn model(&self, extra: f64) -> cadcore::union::LatticeModel {
+        cadcore::union::LatticeModel::inflated(&self.filaments, &self.keep, extra)
+    }
+}
+
+/// Describe `toolpaths` as a kernel lattice, or `None` when the paths are not a
+/// rounded serpentine scaffold (imported G-code, sharp corners) — the caller
+/// then keeps its segment-based geometry.
+pub fn scaffold_lattice(toolpaths: &[Toolpath], params: &BrepParams) -> Option<ScaffoldLattice> {
+    if params.imported_mode || params.line_path_radius <= 0.0 {
+        return None;
+    }
+    let capped = cap_toolpaths(toolpaths, params.max_segments);
+    let filaments = build_scaffold_filaments(&capped, params)?;
+    if filaments.is_empty() {
+        return None;
+    }
+    let keep = build_trim_planes(params, &capped)
+        .iter()
+        .map(|p| cadcore::geom::Plane3::from_origin_normal(p.origin, p.normal))
+        .collect();
+    Some(ScaffoldLattice { filaments, keep })
+}
+
 /// Build one electrode plate as its own solid in `brep`, with the requested
 /// corner style.
 fn build_plate_solid(brep: &mut BRep, plate: &Plate) {
