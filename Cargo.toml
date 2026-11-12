@@ -11,15 +11,15 @@ members = [
 ]
 resolver = "2"
 
-# The cadcore kernel comes from crates.io (cadcore = "0.2.0" in crates/brep).
-# To develop against a local checkout of the kernel, uncomment:
-#
-# [patch.crates-io]
-# cadcore       = { path = "../cadcore/crates/cadcore" }
-# cadcore-math  = { path = "../cadcore/crates/cadcore-math" }
-# cadcore-geom  = { path = "../cadcore/crates/cadcore-geom" }
-# cadcore-topo  = { path = "../cadcore/crates/cadcore-topo" }
-# cadcore-ops   = { path = "../cadcore/crates/cadcore-ops" }
-# cadcore-union = { path = "../cadcore/crates/cadcore-union" }
-# cadcore-step  = { path = "../cadcore/crates/cadcore-step" }
-# cadcore-mesh  = { path = "../cadcore/crates/cadcore-mesh" }
+# The cadcore kernel is taken from the local checkout until 0.2.1 (lengthwise
+# trims, faster plane sections) is published on crates.io.  After publishing:
+# set cadcore = "0.2.1" in crates/brep and comment this section out again.
+[patch.crates-io]
+cadcore       = { path = "../cadcore/crates/cadcore" }
+cadcore-math  = { path = "../cadcore/crates/cadcore-math" }
+cadcore-geom  = { path = "../cadcore/crates/cadcore-geom" }
+cadcore-topo  = { path = "../cadcore/crates/cadcore-topo" }
+cadcore-ops   = { path = "../cadcore/crates/cadcore-ops" }
+cadcore-union = { path = "../cadcore/crates/cadcore-union" }
+cadcore-step  = { path = "../cadcore/crates/cadcore-step" }
+cadcore-mesh  = { path = "../cadcore/crates/cadcore-mesh" }

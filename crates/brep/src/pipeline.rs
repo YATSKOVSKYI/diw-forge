@@ -642,10 +642,11 @@ pub fn write_brep_step(
         // crossing curves, flat disk caps — opens cleanly in SolidWorks /
         // SpaceClaim.  Electrodes were already added as their own solids and
         // are untouched (the fuse only assembles the filament faces).
-        progress.store(88, Ordering::Relaxed);
+        progress.store(82, Ordering::Relaxed);
         let n_fil = filaments.len();
         let band = params.imported_fuse_band_mm;
         let mut native_shells: Vec<cadcore::topo::ShellId> = Vec::new();
+        let t_stage = std::time::Instant::now();
         // ONE fuse for every mode — the kernel's universal fuse: a true Boolean
         // union of the filaments (crossings, free ends under rows, parallel
         // U-turn connectors, T-junctions), each tube face written as two half
@@ -692,6 +693,9 @@ pub fn write_brep_step(
             );
         }
         ok_count += n_fil; // the fused scaffold counts as exported geometry
+        eprintln!("[brep][time] fuse: {} ms", t_stage.elapsed().as_millis());
+        let t_stage = std::time::Instant::now();
+        progress.store(86, Ordering::Relaxed);
         if aborted.get() > 0 {
             eprintln!(
                 "[brep][fuse] {} boundary trace(s) abandoned — the fused part may interpenetrate there",
@@ -721,6 +725,7 @@ pub fn write_brep_step(
             wdz.2 += r.manifold_violations.len();
         }
         native_validation = Some(wdz);
+        eprintln!("[brep][time] gate after fuse: {} ms", t_stage.elapsed().as_millis());
         eprintln!(
             "[brep][union] SpaceClaim gate: wire={} distance={} manifold={} (0/0/0 = opens clean)",
             wdz.0, wdz.1, wdz.2
@@ -737,7 +742,8 @@ pub fn write_brep_step(
             &[]
         };
         if params.cut_after_fuse && native_shells.len() == 1 && brep.solids.len() == 1 {
-            progress.store(92, Ordering::Relaxed);
+            progress.store(90, Ordering::Relaxed);
+            let t_stage = std::time::Instant::now();
             match cut_terminals(&brep, native_shells[0], cut_planes, 1.0e-6) {
                 Some((nb, nsh, shifts)) => {
                     // A plate sits on the CUT side of its terminal plane; carry
@@ -780,6 +786,7 @@ pub fn write_brep_step(
                         r.distance_violations.len(),
                         r.manifold_violations.len(),
                     );
+                    eprintln!("[brep][time] cut stage incl. gate: {} ms", t_stage.elapsed().as_millis());
                     brep = nb;
                 }
                 None if !cut_planes.is_empty() => {
@@ -812,7 +819,7 @@ pub fn write_brep_step(
         // filaments (sharp corners / reversal cusps / half-space trimming) so
         // the native engine cannot consume it.  Manifold-correct STEP, though
         // not always OCC-BOP-clean.
-        progress.store(88, Ordering::Relaxed);
+        progress.store(84, Ordering::Relaxed);
         let report = cadcore::ops::union_solids_with_centerlines(&mut brep, &filament_segs);
         let n = report.solids;
         union_stats = Some(UnionStats {
@@ -838,7 +845,7 @@ pub fn write_brep_step(
         ));
     }
 
-    progress.store(90, Ordering::Relaxed);
+    progress.store(96, Ordering::Relaxed);
 
     let mut cylindrical_faces = 0;
     let mut toroidal_faces = 0;
@@ -897,7 +904,9 @@ pub fn write_brep_step(
         manifold_violations += w + d + m;
     }
     if params.fuse_layers {
+        let t_chk = std::time::Instant::now();
         let violations = cadcore::union::validate::step_text::manifold_check(&step_text);
+        eprintln!("[brep][time] STEP text manifold check: {} ms", t_chk.elapsed().as_millis());
         manifold_violations += violations.len();
         if violations.is_empty() {
             eprintln!("[brep][union] STEP manifold gate OK (every edge shared 2×, opposite senses)");
@@ -1049,7 +1058,9 @@ fn cut_terminals(
         .iter()
         .map(|p| cadcore::geom::Plane3::from_origin_normal(p.origin, p.normal))
         .collect();
+    let t_cut = std::time::Instant::now();
     let t = cadcore::union::trim_shell(brep, shell, &keep_planes, knit)?;
+    eprintln!("[brep][time] cut + merge ({} planes): {} ms", planes.len(), t_cut.elapsed().as_millis());
     let mut shifts: Vec<(ClipPlane, f64)> = Vec::with_capacity(planes.len());
     for (plane, info) in planes.iter().zip(t.trims.iter()) {
         eprintln!(
@@ -1141,7 +1152,10 @@ fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
     // 2. **Inversion guard** (Bug: extreme offset drops everything).
     //    If offset в‰Ґ half the extent both planes cross в†’ the "kept" slab is empty
     //    в†’ all geometry disappears.  We clamp so the slab is always в‰Ґ 2Г—radius wide.
-    let base_offset = params.trim_offset.max(params.line_path_radius);
+    // The guard belongs to the legacy per-filament cut only.  The cut of the
+    // FUSED part handles elbows, so the plane goes exactly where it was asked
+    // for (d/2 = through the axes of the outermost filaments).
+    let base_offset = trim_base_offset(params);
     let min_slab = params.radius * 2.0; // must keep at least 2r
     let eff_y = base_offset.min(((y_hi - y_lo) - min_slab) * 0.5).max(0.0);
     let eff_x = base_offset.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
@@ -1614,6 +1628,21 @@ fn point3(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
 }
 
+/// The trim inset before it is capped by the part's size — ONE definition for
+/// the cut planes, the electrode plates and the diagnostics, so a plate always
+/// sits on the plane the part was actually cut at.
+///
+/// The cut of a FUSED part goes exactly where it was asked for (d/2 = through
+/// the axes of the outermost filaments).  The legacy per-filament cut cannot
+/// cut inside a U-turn arc, so there the inset is raised to the path radius.
+pub(crate) fn trim_base_offset(params: &BrepParams) -> f64 {
+    if params.cut_after_fuse {
+        params.trim_offset.max(0.0)
+    } else {
+        params.trim_offset.max(params.line_path_radius)
+    }
+}
+
 /// Recover the SHARP-corner serpentine vertices from an already-rounded
 /// toolpath.
 ///
@@ -1648,41 +1677,71 @@ fn corner_vertices(points: &[Point3], min_leg: f64) -> Option<Vec<Point3>> {
         return Some(pts); // a single straight leg
     }
 
-    // 2. group consecutive segments into maximal collinear runs.
-    //    A run keeps its first point, last point, and unit direction.
+    // 2. group consecutive samples into maximal STRAIGHT runs.
+    //
+    //    A run grows while the next sample stays on the run's own chord line.
+    //    Comparing segment DIRECTIONS is not enough: the last step of a rounded
+    //    corner is only half an arc step (1.9°) off the leg it leads into, so a
+    //    direction test glues that step to the leg — and a run that starts with
+    //    it inherits its direction.  Every leg then left its corner 1.9° askew
+    //    (0.5 mm sideways over a 15 mm leg: the lattice came out slanted and the
+    //    crossings no longer matched the layers above and below).
+    //    The run's direction is its chord, start → end.
+    const LINE_TOL: f64 = 3.0e-4;
     struct Run {
         start: Point3,
         end: Point3,
         dir: UnitVec3,
         len: f64,
+        i0: usize,
+        i1: usize,
     }
     let mut runs: Vec<Run> = Vec::new();
     let mut i = 0usize;
     while i + 1 < pts.len() {
-        let Some(dir) = UnitVec3::try_from_vec(pts[i + 1] - pts[i]) else {
-            i += 1;
-            continue;
-        };
         let start = pts[i];
         let mut j = i + 1;
-        // extend while the next segment stays (nearly) parallel.
         while j + 1 < pts.len() {
-            if let Some(d2) = UnitVec3::try_from_vec(pts[j + 1] - pts[j]) {
-                if dir.dot(d2).clamp(-1.0, 1.0) > 0.999 {
-                    j += 1;
-                    continue;
-                }
+            let Some(chord) = UnitVec3::try_from_vec(pts[j] - start) else { break };
+            let step = pts[j + 1] - pts[j];
+            let Some(d2) = UnitVec3::try_from_vec(step) else {
+                j += 1;
+                continue;
+            };
+            let rel = pts[j + 1] - start;
+            let off = (rel - chord.as_vec() * rel.dot(chord.as_vec())).length();
+            if chord.dot(d2) > 0.999 && off < LINE_TOL {
+                j += 1;
+                continue;
             }
             break;
         }
-        let end = pts[j];
-        runs.push(Run { start, end, dir, len: (end - start).length() });
+        if let Some(dir) = UnitVec3::try_from_vec(pts[j] - start) {
+            runs.push(Run { start, end: pts[j], dir, len: (pts[j] - start).length(), i0: i, i1: j });
+        }
         i = j;
     }
 
     // 3. keep only LEG runs (long enough to be a real straight leg, not an arc
-    //    sample).  Arc steps are ~r·3.75° ≈ sub-0.1 mm; legs are mm-scale.
-    let legs: Vec<&Run> = runs.iter().filter(|r| r.len >= min_leg).collect();
+    //    sample), and join legs that continue one another on the same line
+    //    (a straight leg an importer cut into pieces).
+    let mut legs: Vec<Run> = Vec::new();
+    for r in runs.into_iter().filter(|r| r.len >= min_leg) {
+        if let Some(prev) = legs.last_mut() {
+            let rel = r.end - prev.start;
+            let off = (rel - prev.dir.as_vec() * rel.dot(prev.dir.as_vec())).length();
+            if prev.dir.dot(r.dir) > 0.9999 && off < 5.0e-3 {
+                if let Some(dir) = UnitVec3::try_from_vec(r.end - prev.start) {
+                    prev.end = r.end;
+                    prev.dir = dir;
+                    prev.len = (prev.end - prev.start).length();
+                    prev.i1 = r.i1;
+                    continue;
+                }
+            }
+        }
+        legs.push(r);
+    }
     if legs.is_empty() {
         return None;
     }
@@ -1707,11 +1766,30 @@ fn corner_vertices(points: &[Point3], min_leg: f64) -> Option<Vec<Point3>> {
 
     let mut verts = vec![legs[0].start];
     for w in legs.windows(2) {
-        // reject ~180° reversals (not filletable with one constant-radius arc).
-        if w[0].dir.dot(w[1].dir).clamp(-1.0, 1.0) < -0.999 {
-            return None;
+        let (a, b) = (&w[0], &w[1]);
+        if a.dir.dot(b.dir).clamp(-1.0, 1.0) < -0.999 {
+            // A U-TURN whose connector is too short to count as a leg (dense
+            // lattices: the two corner arcs nearly meet).  The connector lies
+            // on the tangent at the apex of the turn: the two corners are the
+            // points of the two leg lines at the apex height.
+            let da = a.dir.as_vec();
+            let gap = b.start - a.end;
+            let lateral = (gap - da * gap.dot(da)).length();
+            if lateral < min_leg {
+                return None; // a true cusp: the path folds back on itself
+            }
+            let mut h = (a.end - a.start).dot(da);
+            for q in &pts[a.i1..=b.i0] {
+                h = h.max((*q - a.start).dot(da));
+            }
+            let ca = a.start + da * h;
+            let rel = ca - b.start;
+            let cb = b.start + b.dir.as_vec() * rel.dot(b.dir.as_vec());
+            verts.push(ca);
+            verts.push(cb);
+            continue;
         }
-        match intersect_xy(w[0], w[1]) {
+        match intersect_xy(a, b) {
             Some(c) => verts.push(c),
             None => return None,
         }
@@ -2243,7 +2321,7 @@ fn compute_trim_planes_info(
         (x_min, x_max)
     };
 
-    let base = params.trim_offset.max(params.line_path_radius);
+    let base = trim_base_offset(params);
     let min_slab = params.radius * 2.0;
     let eff_y = base.min(((ref_y_hi - ref_y_lo) - min_slab) * 0.5).max(0.0);
     let eff_x = base.min(((ref_x_hi - ref_x_lo) - min_slab) * 0.5).max(0.0);
