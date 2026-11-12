@@ -78,11 +78,11 @@ fn to_filaments(
     pts: &[[f64; 3]],
     r: f64,
     fillet_pref: f64,
-) -> Vec<cadcore::union::arrange::scaffold::Filament> {
+) -> Vec<cadcore::union::Filament> {
     use cadcore::geom::{CylSurf, TorusSurf};
     use cadcore::math::{Point3, UnitVec3};
-    use cadcore::union::arrange::filament::{ElbowSeg, LegSeg};
-    use cadcore::union::arrange::scaffold::Filament;
+    use cadcore::union::{ElbowSeg, LegSeg};
+    use cadcore::union::Filament;
 
     let p = |a: &[f64; 3]| Point3::new(a[0], a[1], a[2]);
     // Dedup near-coincident consecutive vertices.
@@ -281,7 +281,7 @@ fn diag_validate_cap() {
         filaments.extend(to_filaments(&tp.points, 0.5, 0.55));
     }
     let mut brep = cadcore::topo::BRep::new();
-    let shell = cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe(&mut brep, &filaments);
+    let shell = cadcore::union::fuse_filaments(&mut brep, &filaments);
     let mut cfg = cadcore::union::UnionConfig::default();
     cfg.wires_strict = true;
     let mut diag = cadcore::union::Diagnostics::new();
@@ -341,7 +341,7 @@ fn diag_dump_new_layer() {
         filaments.extend(to_filaments(&tp.points, 0.5, 0.55));
     }
     let mut brep = cadcore::topo::BRep::new();
-    cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe(&mut brep, &filaments);
+    cadcore::union::fuse_filaments(&mut brep, &filaments);
     let step = cadcore::step::brep_to_step(&brep).unwrap_or_default();
     let v = manifold_violations(&step);
     std::fs::write(r"C:\Users\Dmytr\AppData\Local\Temp\claude\C--projects-3DcadCore\44cf56d1-9fd2-4971-8bd0-8b0de47b5b74\scratchpad\diag_layer.step", &step).ok();
@@ -439,7 +439,7 @@ fn diag_new_engine_per_layer() {
         }
         let mut brep = cadcore::topo::BRep::new();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe(&mut brep, &filaments)
+            cadcore::union::fuse_filaments(&mut brep, &filaments)
         }));
         match res {
             Ok(_) => {

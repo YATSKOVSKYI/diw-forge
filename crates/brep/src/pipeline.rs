@@ -200,7 +200,7 @@ pub struct BrepParams {
     #[serde(default)]
     pub imported_mode: bool,
     /// Opt-in: fuse imported parts through the industrial cadcore-union engine
-    /// (`fuse_scaffold`) instead of the legacy cadcore-ops union.  Off by
+    /// (the universal fuse) instead of the legacy cadcore-ops union.  Off by
     /// default — the new engine fully fuses the dense solid caps but does not
     /// yet resolve woodpile crossings with coincident junctions (cadcore-union
     /// roadmap P3/P4).  See `build_imported_filaments`.
@@ -429,7 +429,7 @@ pub fn write_brep_step(
     // ── Native fuse decision ──────────────────────────────────────────────────
     // When the user asks to Combine AND the model is expressible as rounded
     // serpentine filaments, build & fuse it natively with the universal
-    // `cadcore::union::arrange::scaffold::fuse_scaffold` (BOP-clean: analytic
+    // `cadcore::union::fuse_filaments_with` (BOP-clean: analytic
     // cylinders + torus fillets + flat disk caps).  This needs a positive bend
     // radius and no half-space trimming (which only the swept-solid path
     // supports).  If the model isn't native-expressible we fall back to the
@@ -445,7 +445,7 @@ pub fn write_brep_step(
         if params.imported_mode && params.imported_new_union {
             // Imported G-code via the industrial cadcore-union engine (opt-in).
             // Builds filaments faithfully from the machine toolpath and fuses
-            // them through `fuse_scaffold` (the same engine the scaffolds use).
+            // them through the universal fuse (the same engine the scaffolds use).
             // GATED OFF by default: the engine cleanly fuses the dense solid
             // caps (post-split straight crossings) but its arrangement stage
             // does not yet resolve woodpile crossings whose junction circles
@@ -605,8 +605,7 @@ pub fn write_brep_step(
     // arenas (that is what `union_n` consumes); the loose-body path keeps
     // building them straight into the shared arena as before.
     // Plates are SEPARATE bodies by design (the solver resolves the contact);
-    // the kernel can weld them (`cadcore::union::boolean::weld_plate`) but the
-    // export never does.  On the cut-after-fuse path the cut rebuilds the
+    // nothing ever unites them with the scaffold.  On the cut-after-fuse path the cut rebuilds the
     // arena, so the plates are built AFTER it (into the final arena); any other
     // path builds them right here.
     let defer_plates = use_native_fuse && params.cut_after_fuse;
@@ -642,45 +641,33 @@ pub fn write_brep_step(
         // BOP-clean: analytic CYLINDRICAL/TOROIDAL surfaces, smooth degree-3
         // crossing curves, flat disk caps — opens cleanly in SolidWorks /
         // SpaceClaim.  Electrodes were already added as their own solids and
-        // are untouched (fuse_scaffold only assembles the filament faces).
+        // are untouched (the fuse only assembles the filament faces).
         progress.store(88, Ordering::Relaxed);
         let n_fil = filaments.len();
         let band = params.imported_fuse_band_mm;
         let mut native_shells: Vec<cadcore::topo::ShellId> = Vec::new();
-        // Imported parts use the rim-safe fuse (drops crossings that would
-        // overlap a leg-end rim → SpaceClaim-clean dense caps); generated
-        // scaffolds fuse maximally (their crossings never touch a rim).
-        let fuse_fn: fn(
-            &mut BRep,
-            &[cadcore::union::arrange::scaffold::Filament],
-        ) -> cadcore::topo::ShellId = if params.imported_mode {
-            cadcore::union::arrange::scaffold::fuse_scaffold_rimsafe
-        } else {
-            cadcore::union::arrange::scaffold::fuse_scaffold
-        };
-        if params.cut_after_fuse && !params.imported_mode {
-            // The UNIVERSAL fuse: a true Boolean union of the filaments
-            // (free ends under rows, parallel U-turn connectors, T-junctions
-            // all resolved), whole part in one pass — the only input the
-            // terminal cut and the plate weld accept.
-            let (sh, rep) = cadcore::union::fuse_filaments_with(
-                &mut brep,
-                &filaments,
-                &Default::default(),
-            );
-            native_shells.push(sh);
-            eprintln!(
-                "[brep] fuse_layers: universal fuse → {n_fil} filaments → 1 solid ({} faces, {} crossing loops, {} aborted traces)",
-                rep.faces, rep.loops, rep.aborted
-            );
-            for n in rep.notes.iter().take(5) {
+        // ONE fuse for every mode — the kernel's universal fuse: a true Boolean
+        // union of the filaments (crossings, free ends under rows, parallel
+        // U-turn connectors, T-junctions), each tube face written as two half
+        // faces.  Whole part, a Z-band or a selected section — same call.
+        let aborted = std::cell::Cell::new(0usize);
+        let fuse_fn = |brep: &mut BRep, fils: &[cadcore::union::Filament]| -> cadcore::topo::ShellId {
+            let (sh, rep) = cadcore::union::fuse_filaments_with(brep, fils, &Default::default());
+            aborted.set(aborted.get() + rep.aborted);
+            for n in rep.notes.iter().take(3) {
                 eprintln!("[brep][fuse] {n}");
             }
+            sh
+        };
+        if params.cut_after_fuse && !params.imported_mode {
+            // whole part in one pass — the input the terminal cut needs
+            native_shells.push(fuse_fn(&mut brep, &filaments));
+            eprintln!("[brep] fuse_layers: universal fuse → {n_fil} filaments → 1 solid");
         } else if band <= 0.0 {
             // One pass over the whole part (one solid; O(N²) crossings — heavy
             // for tall dense models).
             native_shells.push(fuse_fn(&mut brep, &filaments));
-            eprintln!("[brep] fuse_layers: native cadcore-union fuse → {n_fil} filaments → 1 solid");
+            eprintln!("[brep] fuse_layers: universal fuse → {n_fil} filaments → 1 solid");
         } else {
             // Sequential Z-band fusion ("N floors at a time"): group filaments by
             // Z-band and fuse each band on its own → many watertight sub-solids,
@@ -701,10 +688,16 @@ pub fn write_brep_step(
                 native_shells.push(fuse_fn(&mut brep, &group));
             }
             eprintln!(
-                "[brep] fuse_layers: native cadcore-union fuse → {n_fil} filaments → {n_bands} Z-band solids (band={band} mm)"
+                "[brep] fuse_layers: universal fuse → {n_fil} filaments → {n_bands} Z-band solids (band={band} mm)"
             );
         }
         ok_count += n_fil; // the fused scaffold counts as exported geometry
+        if aborted.get() > 0 {
+            eprintln!(
+                "[brep][fuse] {} boundary trace(s) abandoned — the fused part may interpenetrate there",
+                aborted.get()
+            );
+        }
 
         // Full SpaceClaim-accept gate on each fused shell (manifold + edge
         // deviation + uv wire winding/self-intersection).  The STEP-text
@@ -733,7 +726,7 @@ pub fn write_brep_step(
             wdz.0, wdz.1, wdz.2
         );
 
-        // ── Cut the terminals off the SINTERED part, then weld the plates ─────
+        // ── Cut the terminals off the SINTERED part ──────────────────────────
         //
         // Only when the fuse produced the whole part as ONE shell: with Z-band
         // or selective fusion the arena also holds independent solids, and
@@ -745,13 +738,7 @@ pub fn write_brep_step(
         };
         if params.cut_after_fuse && native_shells.len() == 1 && brep.solids.len() == 1 {
             progress.store(92, Ordering::Relaxed);
-            match cut_and_weld_plates(
-                &brep,
-                native_shells[0],
-                cut_planes,
-                &[],
-                1.0e-6,
-            ) {
+            match cut_terminals(&brep, native_shells[0], cut_planes, 1.0e-6) {
                 Some((nb, nsh, shifts)) => {
                     // A plate sits on the CUT side of its terminal plane; carry
                     // it along with a plane the robust cut had to move, so it
@@ -788,7 +775,7 @@ pub fn write_brep_step(
                         r.manifold_violations.len(),
                     ));
                     eprintln!(
-                        "[brep][cut] after cut+weld: SpaceClaim gate wire={} distance={} manifold={}",
+                        "[brep][cut] after cut: SpaceClaim gate wire={} distance={} manifold={}",
                         r.wire_violations.len(),
                         r.distance_violations.len(),
                         r.manifold_violations.len(),
@@ -1041,105 +1028,51 @@ fn build_plate_solid(brep: &mut BRep, plate: &Plate) {
     }
 }
 
-/// Cut a FUSED shell with the terminal planes, then weld the electrode plates
-/// into what is left — the "sinter the whole part, then chop the terminals"
-/// order the process actually needs.
+/// Cut a FUSED shell with the terminal planes — the "sinter the whole part,
+/// then chop the terminals" order the process needs.  One kernel call:
+/// `cadcore::union::trim_shell` (a robust planar cut per plane + edge merge).
 ///
-/// Returns the rebuilt B-Rep and its shell, or `None` when the model is not in
-/// the shape this path supports, in which case the caller keeps what it had.
-/// The precondition is that the fuse produced the WHOLE part as one shell: with
-/// Z-banding or selective fusion the arena also holds independent solids, and
-/// cutting the shell alone would silently drop them.
-fn cut_and_weld_plates(
+/// Returns the rebuilt B-Rep, its shell and, per plane, how far the robust cut
+/// moved it (a plane grazing a junction rim or an end cap is moved by a few
+/// hundredths of a millimetre; the plate on that terminal has to follow).
+/// `None` when there is nothing to cut.  The precondition is that the fuse
+/// produced the WHOLE part as one shell: with Z-banding or selective fusion
+/// the arena also holds independent solids, and cutting the shell alone would
+/// silently drop them.
+fn cut_terminals(
     brep: &BRep,
     shell: cadcore::topo::ShellId,
     planes: &[ClipPlane],
-    plates: &[cadcore::union::boolean::PlateBox],
     knit: f64,
 ) -> Option<(BRep, cadcore::topo::ShellId, Vec<(ClipPlane, f64)>)> {
-    use cadcore::union::boolean::weld_plate;
-    use cadcore::union::{merge_shell_edges, trim_shell};
-
-    if planes.is_empty() && plates.is_empty() {
-        return None; // nothing to do — the caller keeps what it built
-    }
-
-    // `BRep` is not `Clone`, and each stage produces a fresh arena anyway, so
-    // walk an `Option` that is `None` until the first stage has run.
-    // ── Cut: `cadcore::union::trim_shell` — a robust planar cut per plane and
-    // the edge-merge pass.  A plane grazing a junction rim or an end cap is
-    // moved by a few hundredths of a millimetre; the move is reported so the
-    // plate on that terminal can follow.
     let keep_planes: Vec<cadcore::geom::Plane3> = planes
         .iter()
         .map(|p| cadcore::geom::Plane3::from_origin_normal(p.origin, p.normal))
         .collect();
-    let mut shifts: Vec<(ClipPlane, f64)> = Vec::new();
-    let mut merged_by_kernel = false;
-    let mut owned: Option<(BRep, cadcore::topo::ShellId)> = match trim_shell(brep, shell, &keep_planes, knit) {
-        Some(t) => {
-            for (plane, info) in planes.iter().zip(t.trims.iter()) {
-                eprintln!(
-                    "[brep][cut] plane(o={:?}, n={:?}) → {} caps, {} dropped{}{}",
-                    plane.origin,
-                    plane.normal.as_vec(),
-                    info.caps,
-                    info.dropped,
-                    if info.shift != 0.0 {
-                        format!(" — plane moved {:+.0} µm off a grazing feature", info.shift * 1000.0)
-                    } else {
-                        String::new()
-                    },
-                    if info.violations != 0 {
-                        format!(" — {} OPEN EDGES at every tried offset", info.violations)
-                    } else {
-                        String::new()
-                    },
-                );
-                shifts.push((*plane, info.shift));
-            }
-            eprintln!("[brep][merge] {} step edges merged → {} edges", t.merged_edges, t.brep.edges.len());
-            merged_by_kernel = plates.is_empty();
-            Some((t.brep, t.shell))
-        }
-        None if planes.is_empty() => None,
-        None => return None,
-    };
-
-    // ── Weld the plates ──────────────────────────────────────────────────────
-    for pb in plates {
-        let (src, sh) = match &owned {
-            Some((b, s)) => (b, *s),
-            None => (brep, shell),
-        };
-        let faces = src.shells.get(sh)?.faces.clone();
-        match weld_plate(src, &faces, pb, knit) {
-            Some(w) => {
-                eprintln!(
-                    "[brep][weld] plate at {:?}: {} section caps welded → {} faces",
-                    pb.inner.frame.origin,
-                    w.caps_welded,
-                    w.brep.shells[w.shell].faces.len(),
-                );
-                owned = Some((w.brep, w.shell));
-            }
-            None => {
-                eprintln!(
-                    "[brep][weld] plate at {:?} does not cover its terminal — left off",
-                    pb.inner.frame.origin
-                );
-            }
-        }
+    let t = cadcore::union::trim_shell(brep, shell, &keep_planes, knit)?;
+    let mut shifts: Vec<(ClipPlane, f64)> = Vec::with_capacity(planes.len());
+    for (plane, info) in planes.iter().zip(t.trims.iter()) {
+        eprintln!(
+            "[brep][cut] plane(o={:?}, n={:?}) → {} caps, {} dropped{}{}",
+            plane.origin,
+            plane.normal.as_vec(),
+            info.caps,
+            info.dropped,
+            if info.shift != 0.0 {
+                format!(" — plane moved {:+.0} µm off a grazing feature", info.shift * 1000.0)
+            } else {
+                String::new()
+            },
+            if info.violations != 0 {
+                format!(" — {} OPEN EDGES at every tried offset", info.violations)
+            } else {
+                String::new()
+            },
+        );
+        shifts.push((*plane, info.shift));
     }
-
-    // ── Fold the per-segment edges into whole curves ─────────────────────────
-    // (after a plate weld the edges are per-step again; without one the kernel
-    // has already merged them)
-    if let Some((b, sh)) = owned.as_mut().filter(|_| !merged_by_kernel) {
-        let merged = merge_shell_edges(b, *sh);
-        eprintln!("[brep][merge] {merged} step edges merged → {} edges", b.edges.len());
-    }
-    owned.map(|(b, sh)| (b, sh, shifts))
+    eprintln!("[brep][merge] {} step edges merged → {} edges", t.merged_edges, t.brep.edges.len());
+    Some((t.brep, t.shell, shifts))
 }
 
 /// avoids arc-tip segment bounds inflating the reference).
@@ -1810,7 +1743,7 @@ fn corner_vertices(points: &[Point3], min_leg: f64) -> Option<Vec<Point3>> {
 }
 
 /// Build `Filament`s from IMPORTED G-code toolpaths for the native
-/// cadcore-union fuse (`fuse_scaffold`).
+/// cadcore-union universal fuse.
 ///
 /// Unlike [`build_scaffold_filaments`] (clean generated serpentines), imported
 /// machine toolpaths mix gentle corners, sharp hairpins and sampled arcs.  This
@@ -1829,11 +1762,11 @@ fn corner_vertices(points: &[Point3], min_leg: f64) -> Option<Vec<Point3>> {
 fn build_imported_filaments(
     tps: &[&Toolpath],
     params: &BrepParams,
-) -> Option<Vec<cadcore::union::arrange::scaffold::Filament>> {
+) -> Option<Vec<cadcore::union::Filament>> {
     use cadcore::geom::{CylSurf, TorusSurf};
     use cadcore::math::UnitVec3;
-    use cadcore::union::arrange::filament::{ElbowSeg, LegSeg};
-    use cadcore::union::arrange::scaffold::Filament;
+    use cadcore::union::{ElbowSeg, LegSeg};
+    use cadcore::union::Filament;
 
     let r = params.radius;
     let fillet_pref = (r * 1.1).max(r * 1.05);
@@ -1961,8 +1894,8 @@ fn build_imported_filaments(
 fn build_scaffold_filaments(
     tps: &[&Toolpath],
     params: &BrepParams,
-) -> Option<Vec<cadcore::union::arrange::scaffold::Filament>> {
-    use cadcore::union::arrange::scaffold::Filament;
+) -> Option<Vec<cadcore::union::Filament>> {
+    use cadcore::union::Filament;
     let mut filaments = Vec::new();
     for tp in tps {
         match tp.feature {

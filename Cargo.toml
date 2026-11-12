@@ -11,7 +11,7 @@ members = [
 ]
 resolver = "2"
 
-# Build brep against the local cadcore kernel source (same 0.1.24 version) so
+# Build brep against the local cadcore kernel source (same 0.2.0 version) so
 # kernel changes (analytic Boolean union) are picked up without publishing.
 # The umbrella `cadcore` crate uses path deps for its sub-crates, so this single
 # patch transitively pulls in local cadcore-ops/geom/topo/step.
