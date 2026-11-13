@@ -2099,6 +2099,8 @@ fn build_scaffold_filaments(
             }
         }
     }
+    // tangent length fixed on a leg at a corner: (corner, the leg's other end) → mm
+    let mut wall_trims: std::collections::HashMap<((u64, u64), (u64, u64)), f64> = std::collections::HashMap::new();
     for (tp, verts) in tps.iter().zip(corners) {
         let Some(mut verts) = verts else { continue };
         let _ = tp;
@@ -2164,7 +2166,37 @@ fn build_scaffold_filaments(
                 params.radius
             );
         }
-        filaments.push(Filament::serpentine(&verts, params.radius, fillet.max(1.0e-4)));
+        // Stacked walls must end at the same points.  The tangent length of a
+        // fillet, R·tan(turn/2), follows the turn, and the turns of two layers
+        // at one (snapped) corner differ by the corner noise of their OTHER
+        // legs (~0.02°) — 80 nm along the shared wall, an edge that short at
+        // every crossing of the two junction circles, which SolidWorks reads
+        // as a self-intersecting face.  The first layer through a corner fixes
+        // the tangent length on each of its legs; a later layer whose leg lies
+        // on one of them takes that length (its bend radius moves by ~0.05 %).
+        let fillet = fillet.max(1.0e-4);
+        let n = verts.len();
+        let bits = |p: Point3| (p.x.to_bits(), p.y.to_bits());
+        let mut fillets = vec![fillet; n.saturating_sub(2)];
+        for k in 1..n.saturating_sub(1) {
+            let (din, dout) = (verts[k] - verts[k - 1], verts[k + 1] - verts[k]);
+            let (li, lo) = (din.length(), dout.length());
+            if li < 1.0e-9 || lo < 1.0e-9 {
+                continue;
+            }
+            let tan_half = ((din.dot(dout) / (li * lo)).clamp(-1.0, 1.0).acos() * 0.5).tan();
+            if tan_half < 1.0e-6 {
+                continue;
+            }
+            let own = fillet * tan_half;
+            let (kin, kout) = ((bits(verts[k]), bits(verts[k - 1])), (bits(verts[k]), bits(verts[k + 1])));
+            let known = [kin, kout].iter().find_map(|key| wall_trims.get(key).copied().filter(|t: &f64| (t - own).abs() < 1.0e-3));
+            let trim = known.unwrap_or(own);
+            fillets[k - 1] = trim / tan_half;
+            wall_trims.entry(kin).or_insert(trim);
+            wall_trims.entry(kout).or_insert(trim);
+        }
+        filaments.push(Filament::serpentine_with_fillets(&verts, params.radius, &fillets));
     }
     if !filaments.is_empty() {
         let legs: usize = filaments.iter().map(|f| f.legs.len()).sum();
