@@ -89,6 +89,47 @@ fn main() {
         ..BrepParams::default()
     };
     eprintln!("segments: {}", parse.segments.len());
+    // BENCH_MC=<n>: Monte-Carlo volume of the SAME solid from the kernel's
+    // point-membership model (exact tubes ∩ kept half-spaces) — an oracle for
+    // the exported B-Rep's volume that does not go through the B-Rep at all.
+    if let Some(n) = std::env::var("BENCH_MC").ok().and_then(|v| v.parse::<usize>().ok()) {
+        let tps = extract_toolpaths(&parse.segments, 0, 100_000, bp.simplify_eps, bp.max_segments, None);
+        if let Some(lat) = brep::scaffold_lattice(&tps, &bp) {
+            let model = lat.model(0.0);
+            let (lo, hi) = model.bounds();
+            let ext = hi - lo;
+            let threads = std::thread::available_parallelism().map_or(1, |c| c.get());
+            let per = n / threads;
+            let hits: usize = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..threads)
+                    .map(|k| {
+                        let model = &model;
+                        s.spawn(move || {
+                            let mut st: u64 = 0x9E37_79B9_7F4A_7C15 ^ (k as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03);
+                            let mut rnd = || {
+                                st ^= st << 13;
+                                st ^= st >> 7;
+                                st ^= st << 17;
+                                (st >> 11) as f64 / (1u64 << 53) as f64
+                            };
+                            (0..per)
+                                .filter(|_| {
+                                    let p = cadcore::math::Point3::new(lo.x + ext.x * rnd(), lo.y + ext.y * rnd(), lo.z + ext.z * rnd());
+                                    model.contains(p)
+                                })
+                                .count()
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).sum()
+            });
+            let total = per * threads;
+            let vbox = ext.x * ext.y * ext.z;
+            let f = hits as f64 / total as f64;
+            let sd = vbox * (f * (1.0 - f) / total as f64).sqrt();
+            println!("monte-carlo volume {:.3} ± {:.3} mm3 ({} samples)", vbox * f, sd, total);
+        }
+    }
     for r in 0..repeats {
         let t = Instant::now();
         let tps = extract_toolpaths(&parse.segments, 0, 100_000, bp.simplify_eps, bp.max_segments, None);

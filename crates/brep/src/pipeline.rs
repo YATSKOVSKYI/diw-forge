@@ -725,6 +725,14 @@ pub fn write_brep_step(
             for &sh in &native_shells {
                 let mut d = cadcore::union::Diagnostics::new();
                 let r = cadcore::union::validate_shell(b, sh, &cfg, &mut d);
+                if std::env::var("CADCORE_DUMP_GATE").is_ok() {
+                    for v in r.manifold_violations.iter().take(4000) {
+                        eprintln!("[gate][manifold] {v}");
+                    }
+                    for v in r.wire_violations.iter().take(20) {
+                        eprintln!("[gate][wire] {v}");
+                    }
+                }
                 // Count ALL wire violations: a physically clockwise OUTER wire
                 // (e.g. a disk cap wound CW about its outward normal) makes
                 // SpaceClaim drop the face just as surely as an INTERSECTING uv
@@ -1099,7 +1107,7 @@ fn cut_terminals(
                 String::new()
             },
             if info.violations != 0 {
-                format!(" — {} OPEN EDGES at every tried offset", info.violations)
+                format!(" — {} open edges after the cut (the fused input brought its own; no offset can fix those)", info.violations)
             } else {
                 String::new()
             },
@@ -1626,6 +1634,34 @@ fn max_fitting_corner_radius(points: &[Point3]) -> Option<f64> {
     best.is_finite().then_some(best)
 }
 
+/// Largest constant bend radius whose fillets fit a serpentine's legs: each
+/// corner may use 0.45 of an interior leg and 0.9 of an end leg (one fillet
+/// only) for its tangent offset `R·tan(turn/2)`.
+fn max_serpentine_bend_radius(points: &[Point3]) -> Option<f64> {
+    let n = points.len();
+    let mut best = f64::INFINITY;
+    for i in 1..n.saturating_sub(1) {
+        let din = points[i] - points[i - 1];
+        let dout = points[i + 1] - points[i];
+        let (li, lo) = (din.length(), dout.length());
+        if li < 1.0e-12 || lo < 1.0e-12 {
+            continue;
+        }
+        let dot = (din.dot(dout) / (li * lo)).clamp(-1.0, 1.0);
+        if dot > 0.999_999 {
+            continue;
+        }
+        let tan_half = (dot.acos() * 0.5).tan();
+        if tan_half <= 1.0e-9 {
+            continue;
+        }
+        let fi = if i == 1 { 0.9 } else { 0.45 };
+        let fo = if i + 2 == n { 0.9 } else { 0.45 };
+        best = best.min((li * fi).min(lo * fo) / tan_half);
+    }
+    best.is_finite().then_some(best)
+}
+
 fn arc_radius(segment: &SweepPathSegment) -> Option<f64> {
     match segment {
         SweepPathSegment::Arc { start, center, .. } => Some((*start - *center).length()),
@@ -1999,19 +2035,73 @@ fn build_scaffold_filaments(
 ) -> Option<Vec<cadcore::union::Filament>> {
     use cadcore::union::Filament;
     let mut filaments = Vec::new();
+    // Discriminate real straight runs (legs AND short serpentine connectors)
+    // from the generator's rounded-corner arc SAMPLES.  An arc step spans
+    // ≈ lpr·(3.75°) ≈ lpr·0.065; any real straight run (a connector is ≥ the
+    // row pitch ≥ ~2·lpr) is far longer.  0.2·lpr sits safely between the two.
+    let min_leg = (params.line_path_radius * 0.2).max(1.0e-3);
+    let mut corners: Vec<Option<Vec<Point3>>> = Vec::with_capacity(tps.len());
     for tp in tps {
         match tp.feature {
-            SectionType::Skirt | SectionType::Brim | SectionType::Raft => continue,
-            _ => {}
+            SectionType::Skirt | SectionType::Brim | SectionType::Raft => corners.push(None),
+            _ => {
+                let pts: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
+                corners.push(Some(corner_vertices(&pts, min_leg)?));
+            }
         }
-        let pts: Vec<Point3> = tp.points.iter().copied().map(point3).collect();
-        // Discriminate real straight runs (legs AND short serpentine
-        // connectors) from the generator's rounded-corner arc SAMPLES.  An arc
-        // step spans ≈ lpr·(3.75°) ≈ lpr·0.065; any real straight run (a
-        // connector is ≥ the row pitch ≥ ~2·lpr) is far longer.  0.2·lpr sits
-        // safely between the two.
-        let min_leg = (params.line_path_radius * 0.2).max(1.0e-3);
-        let mut verts = corner_vertices(&pts, min_leg)?;
+    }
+    // Corners of DIFFERENT layers that the design stacks on one another (a
+    // honeycomb wall bonded to the wall below, U-turn columns) come out of the
+    // generator up to ~0.3 µm apart in plan.  Fused, the two filaments' junction
+    // circles then sit that far apart and every crossing of them leaves a
+    // sub-micron edge — below any CAD knit tolerance.  Snap such corners onto
+    // one plan position (first seen wins); a move of ≤ 1 µm is far below the
+    // print, and coincident designs become exactly coincident.
+    {
+        let snap_tol: f64 = std::env::var("BREP_CORNER_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0e-3);
+        if std::env::var("BREP_DUMP_SNAP").is_ok() {
+            let all: Vec<Point3> = corners.iter().flatten().flatten().copied().collect();
+            let mut hist = [0usize; 8];
+            for (a, p) in all.iter().enumerate() {
+                let mut best = f64::MAX;
+                for (b, q) in all.iter().enumerate() {
+                    if a != b && (p.z - q.z).abs() > 1e-6 {
+                        best = best.min(((p.x - q.x).powi(2) + (p.y - q.y).powi(2)).sqrt());
+                    }
+                }
+                let k = [1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 5e-2, 1e-1].iter().position(|&t| best < t).unwrap_or(7);
+                hist[k] += 1;
+            }
+            eprintln!("[snap] nearest other-layer corner: <1e-6 {} <1e-5 {} <1e-4 {} <1e-3 {} <1e-2 {} <5e-2 {} <0.1 {} more {}", hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7]);
+        }
+        let key = |p: Point3| ((p.x / snap_tol).floor() as i64, (p.y / snap_tol).floor() as i64);
+        let mut seen: std::collections::HashMap<(i64, i64), Vec<(f64, f64)>> = std::collections::HashMap::new();
+        for verts in corners.iter_mut().flatten() {
+            for v in verts.iter_mut() {
+                let (kx, ky) = key(*v);
+                let mut hit = None;
+                'look: for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        if let Some(list) = seen.get(&(kx + dx, ky + dy)) {
+                            for &(x, y) in list {
+                                if ((x - v.x).powi(2) + (y - v.y).powi(2)).sqrt() < snap_tol {
+                                    hit = Some((x, y));
+                                    break 'look;
+                                }
+                            }
+                        }
+                    }
+                }
+                match hit {
+                    Some((x, y)) => *v = Point3::new(x, y, v.z),
+                    None => seen.entry((kx, ky)).or_default().push((v.x, v.y)),
+                }
+            }
+        }
+    }
+    for (tp, verts) in tps.iter().zip(corners) {
+        let Some(mut verts) = verts else { continue };
+        let _ = tp;
         // Drop END STUBS that cannot host a real elbow.  A generator's zig-zag
         // starts and ends with a lead-in a fraction of the bead wide (0.07–0.09
         // mm on a honeycomb wall); the bend radius is resolved once per path,
@@ -2051,15 +2141,19 @@ fn build_scaffold_filaments(
         if verts.len() < 2 {
             continue; // degenerate / single-point path
         }
-        // Clamp the bend radius so BOTH fillets on the shortest leg fit.
-        // `max_fitting_corner_radius` returns the radius where one fillet's
-        // tangent offset equals the whole leg; a leg is filleted at BOTH ends,
-        // so use 0.45 (matching the generator's own `round_corners` clamp) to
-        // leave the leg positive-length after trimming — otherwise serpentine
-        // produces degenerate (≈0 mm) cylinder faces that OCC rejects.
+        // Clamp the bend radius so the fillets fit their legs.  An INTERIOR leg
+        // is filleted at both ends, so each fillet may take 0.45 of it
+        // (matching the generator's own `round_corners` clamp) and the leg
+        // stays positive-length — otherwise serpentine produces degenerate
+        // (≈0 mm) cylinder faces that OCC rejects.  An END leg has a fillet at
+        // one end only and may give it 0.9 of its length (the same allowance
+        // `stub_too_short` uses).  Treating the lead-in of a honeycomb row
+        // (0.34 mm before a 60° turn) as an interior leg clamped EVERY elbow of
+        // the row to 0.267 < r — spindle tori, and a fused honeycomb with
+        // ~47 000 open edges.
         let mut fillet = params.line_path_radius;
-        if let Some(maxr) = max_fitting_corner_radius(&verts) {
-            fillet = fillet.min(maxr * 0.45);
+        if let Some(maxr) = max_serpentine_bend_radius(&verts) {
+            fillet = fillet.min(maxr);
         }
         if verts.len() > 2 && fillet <= 1.0e-4 {
             return None; // cornered path with no room to fillet → not native-expressible
