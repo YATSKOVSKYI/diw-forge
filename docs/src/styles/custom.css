@@ -1,46 +1,190 @@
-/* Scientific, restrained look: matches the light theme of DIW Forge. */
+/* DIW Forge documentation — design system.
+   An instrument manual, not a marketing site: graphite and amber from the app,
+   IBM Plex for text and figures, ruled tables, flat framed screenshots. */
+
+/* ── Type ─────────────────────────────────────────────────────────────────── */
 :root {
-  --sl-color-accent-low: #dbe7ff;
-  --sl-color-accent: #2563eb;
-  --sl-color-accent-high: #1e3a8a;
-}
-:root[data-theme='dark'] {
-  --sl-color-accent-low: #172554;
-  --sl-color-accent: #60a5fa;
-  --sl-color-accent-high: #dbeafe;
-}
-/* Screenshots: thin frame and soft shadow so the app window reads as a window. */
-.sl-markdown-content img.shot,
-.sl-markdown-content .shot,
-.sl-markdown-content p > img {
-  border: 1px solid var(--sl-color-gray-5);
-  border-radius: 8px;
-  box-shadow: 0 6px 24px rgb(15 23 42 / 0.08);
-}
-/* Numbered callout markers used in step lists: ① ② ③ match the screenshot. */
-.sl-markdown-content .n {
-  display: inline-grid; place-items: center;
-  width: 1.35em; height: 1.35em; border-radius: 50%;
-  background: #e11d48; color: #fff; font-size: 0.8em; font-weight: 700;
-  vertical-align: 0.08em; margin-right: 0.15em;
-}
-/* Side-by-side screenshots stack under the text on narrow screens. */
-@media (max-width: 50rem) {
-  .sl-markdown-content img[style*='float'] {
-    float: none !important;
-    display: block;
-    margin: 1rem auto !important;
-  }
+  --sl-font: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --sl-font-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+  --sl-text-h1: 2.25rem;
+  --sl-text-h2: 1.5rem;
+  --sl-text-h3: 1.15rem;
+  --sl-content-width: 46rem;
+  --df-amber: #f6b400;
+  --df-amber-deep: #8a5d00;
+  --df-callout: #e11d48;
 }
 
-/* Panel screenshots beside the steps they illustrate (see Shot.astro). */
+/* ── Colour: dark = graphite of the app, light = warm paper ───────────────── */
+:root {
+  --sl-color-white: #f3f4f6;
+  --sl-color-gray-1: #e6e7ea;
+  --sl-color-gray-2: #c3c6cc;
+  --sl-color-gray-3: #8d919a;
+  --sl-color-gray-4: #555962;
+  --sl-color-gray-5: #33363d;
+  --sl-color-gray-6: #1c1e24;
+  --sl-color-black: #14161b;
+  --sl-color-accent-low: #3a2c00;
+  --sl-color-accent: var(--df-amber);
+  --sl-color-accent-high: #ffd66b;
+  --sl-color-bg-nav: #14161b;
+  --sl-color-bg-sidebar: #14161b;
+  --sl-color-hairline: #262930;
+  --sl-color-hairline-light: #33363d;
+}
+:root[data-theme='light'] {
+  --sl-color-white: #17181c;
+  --sl-color-gray-1: #24262b;
+  --sl-color-gray-2: #3a3d44;
+  --sl-color-gray-3: #62666f;
+  --sl-color-gray-4: #8c9099;
+  --sl-color-gray-5: #cfd1d6;
+  --sl-color-gray-6: #ecebe6;
+  --sl-color-gray-7: #f6f5f1;
+  --sl-color-black: #fbfaf7;
+  --sl-color-accent-low: #fbeec4;
+  --sl-color-accent: var(--df-amber-deep);
+  --sl-color-accent-high: #5f4000;
+  --sl-color-bg-nav: #fbfaf7;
+  --sl-color-bg-sidebar: #fbfaf7;
+  --sl-color-hairline: #e4e2db;
+  --sl-color-hairline-light: #d9d7cf;
+}
+
+/* ── Chrome: flat, ruled ──────────────────────────────────────────────────── */
+header.header { border-bottom: 1px solid var(--sl-color-hairline-light); }
+.site-title { font-weight: 600; letter-spacing: -0.01em; }
+.sidebar-pane { border-inline-end: 1px solid var(--sl-color-hairline-light); }
+
+/* sidebar: small caps group labels, quiet links, amber rule on the current page */
+.sidebar-content .large,
+.sidebar-content summary .large {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--sl-color-gray-3);
+}
+.sidebar-content a { border-radius: 0; font-size: 0.9rem; }
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover {
+  background: transparent;
+  color: var(--sl-color-white);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--df-amber);
+}
+starlight-toc a[aria-current='true'] { color: var(--sl-color-white); font-weight: 600; }
+
+/* ── Text ─────────────────────────────────────────────────────────────────── */
+.sl-markdown-content { line-height: 1.65; }
+h1#_top { font-weight: 600; letter-spacing: -0.02em; }
+.sl-markdown-content :is(h2, h3, h4) { font-weight: 600; letter-spacing: -0.01em; }
+/* sections open with a hairline, like chapters of a manual */
+.sl-markdown-content .sl-heading-wrapper.level-h2 {
+  margin-top: 3rem;
+  padding-top: 1.4rem;
+  border-top: 1px solid var(--sl-color-hairline-light);
+}
+.sl-markdown-content a { text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.sl-markdown-content :is(i, em) { font-family: 'IBM Plex Serif', Georgia, serif; }  /* quantities: L, W, hₚ */
+.sl-markdown-content code {
+  font-size: 0.86em;
+  border-radius: 3px;
+  border: 1px solid var(--sl-color-hairline-light);
+  background: transparent;
+  padding: 0.05em 0.35em;
+}
+
+/* ── Tables: ruled like in a journal (no boxes, no zebra) ─────────────────── */
+.sl-markdown-content table {
+  display: block;            /* stays beside a floated screenshot and scrolls if too wide */
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  border-top: 1.5px solid var(--sl-color-gray-2);
+  border-bottom: 1.5px solid var(--sl-color-gray-2);
+}
+.sl-markdown-content thead th {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sl-color-gray-3);
+  border-bottom: 1px solid var(--sl-color-gray-3);
+  padding: 0.55rem 0.9rem 0.5rem 0;
+  text-align: start;
+}
+.sl-markdown-content tbody td {
+  border-bottom: 1px solid var(--sl-color-hairline-light);
+  padding: 0.6rem 0.9rem 0.6rem 0;
+  vertical-align: top;
+}
+.sl-markdown-content tbody tr:last-child td { border-bottom: 0; }
+.sl-markdown-content tr:nth-child(2n):not(:where(.not-content *)) { background: transparent; }
+.sl-markdown-content td:first-child { white-space: nowrap; }
+
+/* ── Screenshots: flat frame, no drop shadow ──────────────────────────────── */
+.sl-markdown-content .shot,
+.sl-markdown-content p > img {
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 4px;
+  box-shadow: none;
+}
 .sl-markdown-content .shot-side {
   float: right;
-  margin: 0 0 1rem 1.5rem;
-  max-width: 48%;
+  margin: 0.25rem 0 1rem 1.75rem;
+  max-width: 46%;
   height: auto;
 }
 .sl-markdown-content .clear { clear: both; }
 @media (max-width: 50rem) {
   .sl-markdown-content .shot-side { float: none; display: block; margin: 1rem auto; max-width: 100%; }
 }
+
+/* numbered callouts in the text — same marker as on the screenshots */
+.sl-markdown-content .n {
+  display: inline-grid;
+  place-items: center;
+  width: 1.3em;
+  height: 1.3em;
+  border-radius: 50%;
+  background: var(--df-callout);
+  color: #fff;
+  font: 600 0.78em/1 var(--sl-font-mono);
+  vertical-align: 0.08em;
+  margin-right: 0.15em;
+}
+
+/* ── Asides and steps: quiet ──────────────────────────────────────────────── */
+.starlight-aside {
+  border: 0;
+  border-inline-start: 2px solid var(--sl-color-asides-border);
+  border-radius: 0;
+  background: transparent;
+  padding-block: 0.25rem;
+}
+.starlight-aside__title { font-size: 0.72rem; letter-spacing: 0.09em; text-transform: uppercase; }
+.starlight-aside--note,
+.starlight-aside--tip { --sl-color-asides-border: var(--df-amber); --sl-color-asides-text-accent: var(--sl-color-text-accent); }
+.sl-steps > li::before {
+  font-family: var(--sl-font-mono);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-4);
+  background: transparent;
+}
+
+/* pagination: ruled, not boxed */
+.pagination-links a {
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--sl-color-hairline-light);
+  box-shadow: none;
+  padding-inline: 0;
+}
+.pagination-links a:hover { border-top-color: var(--df-amber); }
+
+/* ── Landing page (components/Landing.astro) ──────────────────────────────── */
+main:has(.dfl) > .content-panel:first-child:not(:has(.dfl)) { display: none; }   /* Starlight's own title */
+main:has(.dfl) .sl-container { max-width: 68rem; }
+main:has(.dfl) > .content-panel { padding-top: 1.5rem; }
