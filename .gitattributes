@@ -1,0 +1,2 @@
+# Sample toolpaths are data, not source: keep them out of the language bar
+examples/gcode/*.gcode linguist-vendored
