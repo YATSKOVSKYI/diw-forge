@@ -750,7 +750,17 @@ export function Viewport() {
   }, [getDistanceToTime, setSim]);
 
   const modelLoaded = parsed !== null;
-  const showTransformPanel = modelLoaded && tab !== "figures" && !sim.mode;
+  const showTransformPanel = modelLoaded && tab !== "figures" && tab !== "project" && !sim.mode;
+  // Height of the floating transform bar (it wraps on narrow windows) — the
+  // ViewCube sits above it instead of covering its first buttons.
+  const [barH, setBarH] = useState(44);
+  const barObs = useRef<ResizeObserver | null>(null);
+  const barRef = useCallback((el: HTMLDivElement | null) => {
+    barObs.current?.disconnect();
+    if (!el) return;
+    barObs.current = new ResizeObserver(() => setBarH(Math.round(el.offsetHeight)));
+    barObs.current.observe(el);
+  }, []);
 
   return (
     <div className="absolute inset-0 bg-background overflow-hidden">
@@ -895,14 +905,15 @@ export function Viewport() {
             <div className="w-12 h-12 rounded-xl bg-primary/15 flex items-center justify-center">
               <FileText className="w-6 h-6 text-primary" />
             </div>
-            <h3 className="text-base font-semibold">Open a G-code file</h3>
+            <h3 className="text-base font-semibold">{t("viewport.empty_title")}</h3>
             <p className="text-[12px] text-muted-foreground">
-              or use the <span className="text-foreground/80 font-medium">Build</span>{" "}
-              tab to generate a scaffold
+              {t("viewport.empty_hint_before")}{" "}
+              <span className="text-foreground/80 font-medium">{t("tabs.scaffold")}</span>
+              {t("viewport.empty_hint_after") ? <>{" "}{t("viewport.empty_hint_after")}</> : null}
             </p>
             <div className="flex items-center gap-1.5 mt-1 text-[11px] text-muted-foreground">
               <Move3d className="w-3.5 h-3.5" />
-              <span>Left drag orbits · Middle pans · Scroll zooms</span>
+              <span>{t("viewport.empty_controls")}</span>
             </div>
           </motion.div>
         </div>
@@ -963,12 +974,13 @@ export function Viewport() {
       <ConductionController />
 
       {/* ── CAD ViewCube — camera-locked orientation widget (top-right) ──── */}
-      {tab !== "figures" && (
+      {tab !== "figures" && tab !== "project" && (
         <ViewCube
           cubeRef={cubeRef}
           axisRefs={axisRefs}
           lineRefs={lineRefs}
           onSnapTo={(dir) => localScene.current?.snapToDirection(dir)}
+          bottom={showTransformPanel ? 24 + barH + 8 : sim.mode ? 76 : 16}
         />
       )}
 
@@ -998,7 +1010,11 @@ export function Viewport() {
             className="absolute bottom-6 left-0 right-0 flex justify-center pointer-events-none z-10"
             style={{ paddingLeft: PANEL_W }}
           >
-            <div className="flex items-center gap-4 px-4 py-2 rounded-2xl glass shadow-2xl pointer-events-auto border border-white/10 dark:border-white/5 backdrop-blur-md bg-background/25">
+            <div
+              data-doc="transformbar"
+              ref={barRef}
+              className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 mx-4 max-w-[calc(100%-2rem)] px-3 py-2 rounded-2xl glass shadow-2xl pointer-events-auto border border-white/10 dark:border-white/5 backdrop-blur-md bg-background/25"
+            >
               
               {/* Reset */}
               <button
@@ -1050,14 +1066,15 @@ export function Viewport() {
                     key={mode}
                     type="button"
                     onClick={() => setTr({ xy: mode })}
+                    title={t(`model.xy_${mode}_tip`)}
                     className={cn(
-                      "px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors border capitalize",
+                      "px-2 py-0.5 rounded-md text-[10px] font-medium transition-colors border whitespace-nowrap",
                       transform.xy === mode
                         ? "bg-primary text-primary-foreground border-primary"
                         : "bg-card/30 border-border/50 text-muted-foreground hover:text-foreground hover:bg-accent/40"
                     )}
                   >
-                    {mode}
+                    {t(`model.xy_${mode}`)}
                   </button>
                 ))}
               </div>
@@ -1065,7 +1082,7 @@ export function Viewport() {
               <div className="w-[1px] h-5 bg-border/60" />
 
               {/* Angle sliders/numeric inputs */}
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
                 {(["rx", "ry", "rz"] as const).map((axis) => {
                   const label = axis === "rx" ? "X" : axis === "ry" ? "Y" : "Z";
                   const val = transform[axis];
@@ -1100,7 +1117,7 @@ export function Viewport() {
                           step={5}
                           digits={0}
                           onChange={(v) => setTr({ [axis]: v })}
-                          className="w-10 text-[11px] font-semibold text-center border-0 focus:ring-0 p-0 h-full text-foreground"
+                          className="w-9 text-[11px] font-semibold text-center border-0 focus:ring-0 p-0 h-full text-foreground"
                         />
                         <span className="text-[10px] text-muted-foreground select-none pr-1">°</span>
                         <button

@@ -1,0 +1,37 @@
+// @ts-check
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+
+const t = (en, ru, zh) => ({ label: en, translations: { ru, 'zh-CN': zh } });
+
+export default defineConfig({
+  integrations: [
+    starlight({
+      title: 'DIW Forge',
+      description: 'Design, simulate and export direct-ink-written lattice scaffolds.',
+      logo: { src: './src/assets/logo.svg' },
+      defaultLocale: 'root',
+      locales: {
+        root: { label: 'English', lang: 'en' },
+        ru: { label: 'Русский', lang: 'ru' },
+        zh: { label: '简体中文', lang: 'zh-CN' },
+      },
+      customCss: ['./src/styles/custom.css'],
+      sidebar: [
+        {
+          ...t('Getting started', 'Начало работы', '快速入门'),
+          items: [
+            { slug: 'start/interface' },
+            { slug: 'start/first-scaffold' },
+          ],
+        },
+        {
+          ...t('Tabs', 'Вкладки', '选项卡'),
+          items: [{ autogenerate: { directory: 'tabs' } }],
+        },
+      ],
+      lastUpdated: false,
+      pagination: true,
+    }),
+  ],
+});

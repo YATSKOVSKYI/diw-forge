@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import * as RSlider from "@radix-ui/react-slider";
@@ -64,6 +65,7 @@ export function Slider({
   digits = 2, onChange, disabled, className,
   locked, onLockToggle,
 }: Props) {
+  const { t } = useTranslation();
   const steps = makeSteps(step, min, max);
   // Default active step = the slider's native step (always in `steps`).
   const [active, setActive] = useState(step);
@@ -118,7 +120,7 @@ export function Slider({
       {label && (
         <div className="flex items-center justify-between gap-2">
           {/* Label */}
-          <div className="flex items-center gap-1.5 shrink-0 select-none">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 select-none">
             {onLockToggle && (
               <button
                 type="button"
@@ -129,7 +131,7 @@ export function Slider({
                     ? "text-primary hover:text-primary/80" 
                     : "text-muted-foreground/35 hover:text-muted-foreground/75"
                 )}
-                title={locked ? "Parameter is locked (fixed during target volume solving)" : "Parameter is unlocked (free to vary during target volume solving)"}
+                title={locked ? t("slider.locked_tip") : t("slider.unlocked_tip")}
               >
                 {locked ? (
                   <Lock className="w-3.5 h-3.5" />
@@ -138,14 +140,14 @@ export function Slider({
                 )}
               </button>
             )}
-            <span className="text-[11px] text-muted-foreground leading-none">
+            <span className="text-[11px] text-muted-foreground leading-tight min-w-0">
               {label}
             </span>
           </div>
 
           {/* ── Stepper pill ──────────────────────────────────────────────── */}
           <div className={cn(
-            "flex items-center gap-0.5 rounded-lg border border-border/40",
+            "flex shrink-0 items-center gap-0.5 rounded-lg border border-border/40",
             "bg-muted/15 px-1 py-0.5",
             disabled && "opacity-50 pointer-events-none",
           )}>
@@ -260,7 +262,7 @@ export function Slider({
       {/* ── Step-size chips ─────────────────────────────────────────────────── */}
       {steps.length > 1 && !disabled && (
         <div className="flex items-center gap-0.5 justify-end -mt-0.5">
-          <span className="text-[9px] text-muted-foreground/35 mr-0.5 select-none">step</span>
+          <span className="text-[9px] text-muted-foreground/35 mr-0.5 select-none">{t("slider.step")}</span>
           {steps.map(s => {
             const isActive = Math.abs(s - active) < 1e-10;
             return (

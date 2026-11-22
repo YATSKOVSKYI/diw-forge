@@ -26,7 +26,7 @@ export function PrintStartSettings({ profile, onChange, disabled = false }: {
   const { i18n } = useTranslation(); const c = printCopy(i18n.language);
   const mode = profile.start_mode ?? (profile.home_before_print ? "home" : "controller_position");
   return <fieldset disabled={disabled} className="space-y-3 min-w-0">
-    <legend className="text-sm font-semibold mb-2">{c.mode}</legend>
+    <legend className="text-[12px] font-semibold mb-2">{c.mode}</legend>
     <div className="space-y-1" role="radiogroup" aria-label={c.mode}>
       {([ ["manual_gap", c.manual], ["controller_position", c.controller], ["home", c.home] ] as [PrintStartMode,string][]).map(([value,label]) =>
         <label key={value} className={cn("flex items-center gap-2 rounded-lg p-2.5 text-xs cursor-pointer", mode === value ? "bg-primary/10 text-primary" : "bg-muted/30")}>
@@ -136,7 +136,7 @@ export function PrintPreparation({ params: initialParams, parsed, imported, onCl
   const jump = (n: number) => { setPlaying(false); setCursor(Math.max(0, Math.min(moves.length-1,n))); };
   return <Dialog.Root open onOpenChange={open => { if (!open && !saving) onClose(); }}>
     <Dialog.Portal><Dialog.Overlay className="fixed inset-0 z-[100] bg-black/45" />
-      <Dialog.Content className="fixed inset-3 md:inset-6 z-[101] bg-background text-foreground rounded-2xl flex flex-col overflow-hidden max-w-[1500px] mx-auto focus:outline-none">
+      <Dialog.Content onOpenAutoFocus={(e) => e.preventDefault()} className="fixed inset-3 md:inset-6 z-[101] bg-background text-foreground rounded-2xl flex flex-col overflow-hidden max-w-[1500px] mx-auto focus:outline-none">
         <header className="flex items-center justify-between px-5 py-4 shrink-0 border-b border-border/50">
           <div><Dialog.Title className="text-lg font-semibold">{c.title}</Dialog.Title><Dialog.Description className="text-xs text-muted-foreground mt-1">{c.subtitle}</Dialog.Description></div>
           <Button variant="ghost" aria-label={c.close} disabled={saving} onClick={onClose}><X size={18} /></Button>
@@ -198,7 +198,7 @@ export function PrintPreparation({ params: initialParams, parsed, imported, onCl
               : <div className="flex-1 overflow-y-auto text-[10px] font-mono space-y-0.5">
                 {inspected.lines.slice(Math.max(0,(current?.line ?? 0)-8),(current?.line ?? 0)+16).map((line,offset) => {
                   const n = Math.max(0,(current?.line ?? 0)-8)+offset;
-                  return <button key={n} className={cn("w-full text-left rounded px-2 py-1.5 break-all", n === current?.line ? "bg-primary/10 text-primary" : "hover:bg-muted/40")}
+                  return <button key={n} className={cn("w-full text-left rounded px-2 py-1.5 [overflow-wrap:anywhere]", n === current?.line ? "bg-primary/10 text-primary" : "hover:bg-muted/40")}
                     onClick={() => { const index = moves.findIndex(m => m.line === n); if (index >= 0) jump(index); }}>
                     <span className="text-muted-foreground mr-2">{n+1}</span>{line || " "}
                   </button>;

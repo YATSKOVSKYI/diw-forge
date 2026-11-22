@@ -1,0 +1,33 @@
+---
+title: G-code
+description: 逐层查看导入或生成的打印路径，并按特征类型过滤。
+sidebar:
+  order: 4
+---
+
+import Shot from '../../../../components/Shot.astro';
+import gcodeTab from '../../../../assets/shots/zh/gcode-tab.png';
+
+<Shot src={gcodeTab} alt="G-code 选项卡" side />
+
+<span class="n">1</span> **G-code** 选项卡控制显示打印路径的哪一部分，以及如何将导入的文件转换为实体几何。
+
+### <span class="n">2</span> 导入零件与丝材
+
+当模型来自导入的 G-code 文件而非 [构建](/zh/tabs/build/) 生成器时，打开 **导入零件**。此时连续的闭环路径会被焊接成无端盖的无缝管体，从而得到干净的 STEP 实体。
+
+打开 G-code 文件时该选项会自动开启，生成的支架则保持关闭。开启后，在此处设置导入零件的丝材直径。
+
+### <span class="n">3</span> 图层范围
+
+**从** 和 **到** 限制可见层，例如查看零件内部或只显示第一层。下方一行显示可见层的数量。
+
+图层过滤同样作用于网格导出：STL 和 OBJ 只包含可见部分。
+
+### <span class="n">4</span> 截面过滤器
+
+文件中出现的每种特征类型——填充、外壁、裙边等——各有一个标签。点击标签可隐藏或显示该特征。**全部**、**无** 和 **反选** 一次性更改所有标签。
+
+<div class="clear"></div>
+
+各特征类型的颜色见 [DIW](/zh/tabs/diw/#颜色图例) 选项卡中的图例。

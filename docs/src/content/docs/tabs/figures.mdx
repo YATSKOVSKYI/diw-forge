@@ -1,0 +1,57 @@
+---
+title: Figures
+description: Compose dimensioned, publication-ready figures of the scaffold and export them as SVG, PNG or PowerPoint.
+sidebar:
+  order: 7
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../components/Shot.astro';
+import overview from '../../../assets/shots/en/figures-overview.png';
+import exportShot from '../../../assets/shots/en/figures-export.png';
+
+The <span class="n">1</span> **Figures** tab turns the active structure into a figure for a paper or a thesis. The figure fills the main view <span class="n">4</span>; zoom it with the buttons at its top right.
+
+<Shot src={overview} alt="Figures tab with a combined top and front view" />
+
+## <span class="n">2</span> Figure type
+
+| Type | Contents |
+|---|---|
+| Top — *L*, *W*, *h*<sub>p</sub> | Plan view with length, width and pitch. |
+| Front — *H*, *h*<sub>ℓ</sub>, *d* | Side view with height, layer height and diameter. |
+| Isometric | 3D view of the part. |
+| Combined (a, b) | Top and front views as panels (a) and (b). |
+| Layer-by-Layer | Each layer on its own. |
+| Assembly Sequence | How the layers stack up. |
+| Boundary conditions (a, b) | Part with electrodes and the applied potentials. |
+| FEM section | Cross-section of the solved field. Needs FEM results. |
+| Current field (network model) | Current distribution from the effective-conductivity model. |
+| Process scheme | Schematic of the DIW process. |
+
+## <span class="n">3</span> Look
+
+**Publication** applies one palette, light and material set to every figure: filaments coloured by direction (distinct in greyscale and for colour-blind readers), silver electrodes, no surface texture. **Viewport** uses the viewport material instead. **Steel** and **Neutral** are two palettes for the Publication look.
+
+## Resolution, dimensions and labels
+
+- **Resolution** — 1× to 4× raster size of the rendered model. Only the model is a raster; every annotation stays vector.
+- **Dimensions & Annotations** — which dimensions to draw (*L*, *W*, *h*<sub>p</sub>, *H*, *h*<sub>ℓ</sub>, *d*), line thickness, text size in pt and arrowhead size.
+- **Axis Triad Layout** — position, size and corner of the axis triad in each panel.
+- **Titles & Labels** — an optional figure title, and the size and position of the panel labels (a), (b), (c).
+
+Set the text size in points to the size you want in print; the export keeps it.
+
+## Export
+
+<Shot src={exportShot} alt="Figure export buttons" side />
+
+- <span class="n">1</span> **Download SVG (editable vector)** — every line and label stays editable in Inkscape or Illustrator.
+- <span class="n">2</span> **Download PNG (transparent)** — rasterised at the **Raster density** you choose: 150, 300, 600 or 1200 dpi.
+- <span class="n">3</span> **PowerPoint (.pptx)** — a slide with the figure. *Editable shapes* turns every line, arrow and label into a PowerPoint object; *Picture* inserts an image. Set **Figure width on the slide** to the printed width, and PowerPoint shows the printed font sizes.
+
+<div class="clear"></div>
+
+<Aside type="tip">
+The PowerPoint file holds both the vector shapes and a picture: current PowerPoint draws the vector, other viewers show the picture, so it opens the same everywhere.
+</Aside>

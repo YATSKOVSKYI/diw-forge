@@ -1,0 +1,69 @@
+---
+title: FEM
+description: Mesh the scaffold and solve the DC conduction problem to get its resistance and effective conductivity.
+sidebar:
+  order: 10
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../components/Shot.astro';
+import setup from '../../../assets/shots/en/fem-setup.png';
+import mesh from '../../../assets/shots/en/fem-mesh.png';
+
+The <span class="n">1</span> **FEM** tab solves steady-state DC conduction, div(σ·∇*V*) = 0, in the printed part between two electrodes. It gives the resistance *R*, the total current *I* and the effective conductivity σ<sub>eff</sub>, and draws the potential and current fields in the viewport.
+
+## Problem setup
+
+<Shot src={setup} alt="FEM problem setup" side />
+
+<span class="n">2</span> **Simulation Domain**
+
+- **G-code Scaffold** — the part is built from the generated or imported filaments.
+- **CAD B-Rep STEP** — import a STEP file and click its faces in the viewport to mark source (V+) and sink (ground) electrodes.
+
+**Enable FEM simulation** turns the solver on.
+
+<span class="n">3</span> **Drive** — apply a voltage Δ*V* or a current *I*. **Scaffold conductivity σ** comes from the [Material](/tabs/material/) tab and can be changed here.
+
+<span class="n">4</span> **Electrode mode**
+
+- **Dirichlet contact** — ideal contacts: the end faces of the part are held at fixed potentials.
+- **Solid silver** — silver plates with their own conductivity σ<sub>Ag</sub> are meshed together with the part.
+
+<span class="n">5</span> **Current axis** and **Source electrode** choose the direction of the current and which end is driven; the other end is ground (0 V).
+
+**L<sub>eff</sub>** and **A<sub>eff</sub>** set the length and cross-section used to turn *R* into σ<sub>eff</sub> = *L*<sub>eff</sub> / (*R* · *A*<sub>eff</sub>): the full or trimmed length, and the bounding-box or conductive cross-section, or your own values.
+
+<div class="clear"></div>
+
+## Mesh and solver
+
+<Shot src={mesh} alt="Mesh and solver settings with Run simulation" side />
+
+- **Mesh type** — *Voxel (hex)* is fast to build with a blocky surface; *Tetrahedral* follows the filament surfaces, like professional FEM tools, and is heavier.
+- **Mesh resolution** — element size in mm. Use about ⅓ of the filament diameter or less so the overlap between layers is resolved.
+- **Weld filament contacts** — leave it off for an honest cross-section. Turn it on only if layers come out disconnected; it thickens filaments and inflates σ<sub>eff</sub>.
+- **Solver tolerance**, **Max iterations**, **CPU thread limit**, **CPU RAM limit** — solver controls.
+
+<span class="n">1</span> **Run simulation** meshes the part and solves. <span class="n">2</span> **Generate mesh** builds only the mesh so you can inspect it first. **CSV** and **JSON** save the results.
+
+<div class="clear"></div>
+
+## Results and visualisation
+
+After the solve, the tab reports *R*, *I*, σ<sub>eff</sub>, the number of nodes and elements, iterations, residual and solve time, and a mesh-quality report with recommendations.
+
+**Visualization** draws in the viewport:
+
+- **Potential field *V*** — colour map on the surface;
+- **Current density *J*** — arrow glyphs of *J* = σ·*E*;
+- **Streamlines** — current flow lines, optionally animated;
+- **Cut plane** — *V* and *J* on an interior slice.
+
+## Simulation preparation
+
+**Trim terminals** and **Add silver electrodes** prepare the B-Rep for external FEM (ANSYS): sacrificial outer segments are trimmed so that both ends are flat, and silver plates become the electrical boundary conditions. The same options are on the [Export](/tabs/export/#cad-b-rep--step) tab.
+
+<Aside>
+For the final numbers in a paper, export the trimmed STEP with electrodes and solve it in ANSYS. The built-in solver is for fast comparison of designs.
+</Aside>

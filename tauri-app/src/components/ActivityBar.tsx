@@ -34,7 +34,7 @@ export function ActivityBar() {
   const setTab      = useApp((s) => s.setTab);
 
   return (
-    <div className="w-[60px] h-full flex flex-col items-stretch py-1.5 gap-0.5 glass-panel">
+    <div data-doc="activitybar" className="w-[60px] h-full flex flex-col items-stretch py-1.5 gap-0.5 glass-panel">
       {TABS.map((tab) => (
         <ActivityItem
           key={tab.key}
@@ -52,6 +52,7 @@ export function ActivityBar() {
       <button
         type="button"
         onClick={() => setTab("settings")}
+        data-doc-tab="settings"
         title={t("tabs_tip.settings")}
         className={cn(
           "relative h-11 mx-1 flex flex-col items-center justify-center gap-0.5",
@@ -85,6 +86,7 @@ function ActivityItem({ tab, label, tip, active, onClick }: ItemProps) {
     <button
       type="button"
       onClick={onClick}
+      data-doc-tab={tab.key}
       title={tip}
       className={cn(
         "relative h-[52px] mx-1 flex flex-col items-center justify-center gap-0.5",

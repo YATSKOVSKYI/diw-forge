@@ -106,7 +106,7 @@ export function SimBar({ totalSegments, onSeek }: Props) {
           className="absolute bottom-3 flex justify-center px-4 pointer-events-none"
           style={{ left: PANEL_W, right: 0 }}
         >
-          <div className={cn(
+          <div data-doc="simbar" className={cn(
             "pointer-events-auto w-full max-w-[680px]",
             "glass shadow-2xl shadow-black/30",
             "rounded-2xl border border-border/50",

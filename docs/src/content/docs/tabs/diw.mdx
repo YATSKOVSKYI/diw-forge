@@ -1,0 +1,42 @@
+---
+title: DIW
+description: Replay the print path with an animated nozzle to check the toolpath before printing.
+sidebar:
+  order: 9
+---
+
+import Shot from '../../../components/Shot.astro';
+import sim from '../../../assets/shots/en/diw-simulation.png';
+
+The <span class="n">1</span> **DIW** tab replays the print segment by segment with an animated syringe and nozzle, so you can check the order of the moves, the U-turns and the travel before you print.
+
+<Shot src={sim} alt="DIW print simulation in progress" />
+
+## Running the simulation
+
+1. Generate a scaffold or open a G-code file.
+2. Click **Start simulation**. The playback bar <span class="n">2</span> appears at the bottom of the viewport.
+3. Press play. The filament is laid down behind the nozzle as it moves.
+4. Click **Exit simulation** to return to the full model.
+
+## <span class="n">3</span> Playback speed
+
+**Speed multiplier** 1.0× is real time, based on the print speeds set on the [Build](/tabs/build/#skirt-and-print-settings) tab. The preset buttons on the playback bar — 0.25×, 0.5×, 1×, 2×, 5×, 10× — switch quickly.
+
+## Path info
+
+The number of layers and segments of the loaded model, how many segments extrude and how many are travel moves.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| Space | Play / pause |
+| Click the bar | Seek to that position |
+| Drag the bar | Scrub through the path |
+| ×N buttons | Change speed |
+| ↺ | Return to the start |
+
+## Color legend
+
+Feature types are coloured as in slicers: perimeter, inner wall, bridge, infill, solid fill, support, skirt, brim, raft, other, and overlap.

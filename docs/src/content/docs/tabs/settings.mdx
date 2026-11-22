@@ -1,0 +1,48 @@
+---
+title: Settings
+description: Language, printer profile, theme, number format and viewport rendering.
+sidebar:
+  order: 12
+---
+
+import Shot from '../../../components/Shot.astro';
+import printer from '../../../assets/shots/en/settings-printer.png';
+import view from '../../../assets/shots/en/settings-view.png';
+
+<span class="n">1</span> **Settings** is at the bottom of the activity bar. Settings apply to the whole app, not to one project.
+
+## Language and DIW printer
+
+<Shot src={printer} alt="Language and DIW printer settings" side />
+
+**Language** — **EN**, **RU** or **ZH**. The interface switches at once.
+
+### DIW printer
+
+The printer profile used for [G-code export](/tabs/export/#preparing-g-code).
+
+- <span class="n">2</span> **Profile name** — shown on the Export tab.
+- <span class="n">3</span> **Usable work envelope** — the usable X, Y and Z travel of the printer, in mm.
+- **Work offset** — shifts the whole print in X, Y and Z.
+- **Logical axis → physical drive** — maps each logical axis to a controller axis, and says whether it moves the *toolhead / nozzle* or the *bed*. A moving-bed axis is reversed automatically; **Additional direction inversion** corrects controller or wiring orientation.
+- **Start of print** — how the printer reaches the first point. With homing, G28 runs the printer's own homing sequence, which is not simulated.
+- **Disable motors after print (M84)**.
+
+**Reset printer profile** restores the defaults.
+
+<div class="clear"></div>
+
+## Appearance and viewport
+
+<Shot src={view} alt="Theme, decimal precision and environment" side />
+
+- <span class="n">1</span> **Theme** — light or dark.
+- <span class="n">2</span> **Decimal Precision** — how many decimals the interface shows: 1 to 4.
+- <span class="n">3</span> **Environment** — lighting of the viewport: Studio, Softbox, Neutral, Warm, Cool or none, or **Load HDRI** from a file; **Exposure** and **HDR intensity**.
+- **Shadows** — on or off, quality from Low to Ultra, strength and softness.
+- **Grid** — the reference grid on the Z = 0 bed, and its spacing.
+- **Display** — CAD edge lines (opacity, colour and crease angle), **B-Rep preview** without spherical joint blobs, and travel moves.
+- **Tube mesh** — number of sides of the rendered filament tubes.
+- **Performance** — FPS counter and render scale; **Fast** and **Quality** presets.
+
+<div class="clear"></div>

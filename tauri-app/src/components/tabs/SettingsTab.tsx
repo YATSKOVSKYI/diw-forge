@@ -246,7 +246,7 @@ export function SettingsTab() {
                 title={t(p.tipKey)}
                 onClick={() => { setHdriName(null); setRender({ environment: p.key }); }}
                 className={cn(
-                  "h-9 rounded-lg text-[12px] font-medium transition-all border",
+                  "h-9 px-1 min-w-0 truncate rounded-lg text-[11px] font-medium transition-all border",
                   active
                     ? "bg-primary text-primary-foreground border-primary shadow-sm"
                     : "bg-card/40 border-border/60 text-muted-foreground hover:text-foreground hover:bg-accent/40",
@@ -351,7 +351,7 @@ export function SettingsTab() {
             className="w-8 h-8 rounded-lg border border-border bg-transparent cursor-pointer disabled:opacity-50"
           />
         </div>
-        <Slider label={t("settings.crease_angle")} unit="deg" value={render.cad_edge_threshold} min={1} max={45} step={1} digits={0} disabled={!render.cad_edges} onChange={(v) => setRender({ cad_edge_threshold: v })} />
+        <Slider label={t("settings.crease_angle")} unit={t("common.deg")} value={render.cad_edge_threshold} min={1} max={45} step={1} digits={0} disabled={!render.cad_edges} onChange={(v) => setRender({ cad_edge_threshold: v })} />
         <Switch
           label={t("settings.brep_preview")}
           hint={t("settings.brep_preview_hint")}

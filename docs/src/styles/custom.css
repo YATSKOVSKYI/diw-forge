@@ -1,0 +1,46 @@
+/* Scientific, restrained look: matches the light theme of DIW Forge. */
+:root {
+  --sl-color-accent-low: #dbe7ff;
+  --sl-color-accent: #2563eb;
+  --sl-color-accent-high: #1e3a8a;
+}
+:root[data-theme='dark'] {
+  --sl-color-accent-low: #172554;
+  --sl-color-accent: #60a5fa;
+  --sl-color-accent-high: #dbeafe;
+}
+/* Screenshots: thin frame and soft shadow so the app window reads as a window. */
+.sl-markdown-content img.shot,
+.sl-markdown-content .shot,
+.sl-markdown-content p > img {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgb(15 23 42 / 0.08);
+}
+/* Numbered callout markers used in step lists: ① ② ③ match the screenshot. */
+.sl-markdown-content .n {
+  display: inline-grid; place-items: center;
+  width: 1.35em; height: 1.35em; border-radius: 50%;
+  background: #e11d48; color: #fff; font-size: 0.8em; font-weight: 700;
+  vertical-align: 0.08em; margin-right: 0.15em;
+}
+/* Side-by-side screenshots stack under the text on narrow screens. */
+@media (max-width: 50rem) {
+  .sl-markdown-content img[style*='float'] {
+    float: none !important;
+    display: block;
+    margin: 1rem auto !important;
+  }
+}
+
+/* Panel screenshots beside the steps they illustrate (see Shot.astro). */
+.sl-markdown-content .shot-side {
+  float: right;
+  margin: 0 0 1rem 1.5rem;
+  max-width: 48%;
+  height: auto;
+}
+.sl-markdown-content .clear { clear: both; }
+@media (max-width: 50rem) {
+  .sl-markdown-content .shot-side { float: none; display: block; margin: 1rem auto; max-width: 100%; }
+}

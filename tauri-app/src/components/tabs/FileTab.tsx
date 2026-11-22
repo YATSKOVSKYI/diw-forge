@@ -19,7 +19,7 @@ import { fmtCount } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
 function tagFor(p: PShapeScaffoldParams): string {
-  return `Scaffold ${p.structure_length}Г—${p.structure_width} mm`;
+  return `Scaffold ${p.structure_length}×${p.structure_width} mm`;
 }
 
 export function FileTab() {
@@ -157,7 +157,7 @@ export function FileTab() {
           <button
             type="button"
             onClick={() => setShowProject((v) => !v)}
-            className="flex items-center justify-between w-full text-left"
+            className="flex items-center justify-between w-full text-left text-[10px] uppercase tracking-wider font-semibold text-muted-foreground hover:text-foreground transition-colors"
           >
             <span>{t("file.project_file")}</span>
             {showProject
@@ -189,12 +189,12 @@ export function FileTab() {
               </p>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
                 onClick={openProject}
                 disabled={busy !== null}
-                className="h-8 rounded-md border border-border/60 bg-card/50 text-[11px] font-medium text-foreground/85 hover:bg-accent/50 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                className="h-8 rounded-md border border-border/60 bg-card/50 text-[11px] font-medium text-foreground/85 hover:bg-accent/50 disabled:opacity-50 flex-auto px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 {t("file.open")}
@@ -203,7 +203,7 @@ export function FileTab() {
                 type="button"
                 onClick={() => saveCurrentProject("save")}
                 disabled={busy !== null}
-                className="h-8 rounded-md border border-primary/50 bg-primary/10 text-[11px] font-medium text-foreground hover:bg-primary/20 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                className="h-8 rounded-md border border-primary/50 bg-primary/10 text-[11px] font-medium text-foreground hover:bg-primary/20 disabled:opacity-50 flex-auto px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
                 {t("file.save")}
@@ -212,7 +212,7 @@ export function FileTab() {
                 type="button"
                 onClick={() => saveCurrentProject("saveAs")}
                 disabled={busy !== null}
-                className="h-8 rounded-md border border-border/60 bg-card/50 text-[11px] font-medium text-foreground/85 hover:bg-accent/50 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                className="h-8 rounded-md border border-border/60 bg-card/50 text-[11px] font-medium text-foreground/85 hover:bg-accent/50 disabled:opacity-50 flex-auto px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
                 {t("file.save_as")}
@@ -229,7 +229,7 @@ export function FileTab() {
               {t("file.autosave")}
             </label>
             {autosaveEnabled && (
-              <label className="flex items-center gap-2 text-[11px] text-muted-foreground pl-5.5">
+              <label className="flex items-center gap-2 text-[11px] text-muted-foreground pl-[22px]">
                 {t("file.autosave_every")}
                 <NumberField
                   min={1}
@@ -314,36 +314,36 @@ export function FileTab() {
 
             {/* Calculations Grid */}
             <div className="grid grid-cols-2 gap-2 bg-card/30 p-2.5 rounded-xl border border-border/40">
-              <div className="space-y-0.5">
-                <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                  <Ruler className="w-3.5 h-3.5 text-primary/80" /> {t("file.path_length")}
+              <div className="flex flex-col justify-between gap-0.5 min-w-0">
+                <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
+                  <Ruler className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("file.path_length")}
                 </p>
                 <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
                   {totalLengthM.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.m")}</span>
                 </p>
               </div>
 
-              <div className="space-y-0.5">
-                <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                  <Activity className="w-3.5 h-3.5 text-primary/80" /> {t("file.surface_area")}
+              <div className="flex flex-col justify-between gap-0.5 min-w-0">
+                <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
+                  <Activity className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("file.surface_area")}
                 </p>
                 <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
                   {surfaceAreaCm2.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm2")}</span>
                 </p>
               </div>
 
-              <div className="space-y-0.5">
-                <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                  <Scale className="w-3.5 h-3.5 text-primary/80" /> {t("file.volume")}
+              <div className="flex flex-col justify-between gap-0.5 min-w-0">
+                <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
+                  <Scale className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("file.volume")}
                 </p>
                 <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
                   {volumeCm3.toFixed(3)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm3")}</span>
                 </p>
               </div>
 
-              <div className="space-y-0.5">
-                <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                  <Scale className="w-3.5 h-3.5 text-primary/80" /> {t("file.est_weight")}
+              <div className="flex flex-col justify-between gap-0.5 min-w-0">
+                <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
+                  <Scale className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("file.est_weight")}
                 </p>
                 <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
                   {massGrams.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.g")}</span>

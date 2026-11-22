@@ -1,0 +1,31 @@
+---
+title: DIW Forge
+description: Проектирование, расчёт и экспорт решётчатых скаффолдов для DIW-печати.
+template: splash
+hero:
+  tagline: Проектируйте решётчатые скаффолды для DIW-печати, оценивайте их электропроводность и экспортируйте точную CAD-геометрию и G-code — в одном настольном приложении.
+  actions:
+    - text: Первый скаффолд
+      link: /ru/start/first-scaffold/
+      icon: right-arrow
+    - text: Обзор интерфейса
+      link: /ru/start/interface/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <Card title="Построение" icon="puzzle">
+    Ортогональные, ромбовидные и сотовые решётки по измеренным размерам: длине, ширине, диаметру филамента, шагу и числу слоёв.
+  </Card>
+  <Card title="Экспорт" icon="document">
+    Точный B-Rep STEP (цилиндры, торы, плоскости) со сваренными филаментами и серебряными электродами, а также STL, OBJ и G-code для принтера.
+  </Card>
+  <Card title="Анализ" icon="setting">
+    Эффективная проводимость σ<sub>eff</sub>/σ<sub>s</sub> прямо во время правки, воксельный FEM-решатель и просмотр результатов ANSYS.
+  </Card>
+  <Card title="Публикация" icon="pencil">
+    Чертежи с размерами и таблицы параметров, готовые для статьи или диссертации.
+  </Card>
+</CardGrid>

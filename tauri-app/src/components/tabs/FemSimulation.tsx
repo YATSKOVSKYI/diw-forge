@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MathText } from "@/lib/mathText";
 import { useTranslation } from "react-i18next";
 import { save, open } from "@tauri-apps/plugin-dialog";
 import { Section } from "@/components/ui/Section";
@@ -71,15 +72,15 @@ function NumField({
 }) {
   return (
     <label className="flex items-center justify-between gap-2">
-      <span className="text-[11px] text-muted-foreground">{label}</span>
-      <span className="flex items-center gap-1">
+      <MathText className="text-[11px] text-muted-foreground min-w-0">{label}</MathText>
+      <span className="flex shrink-0 items-center gap-1">
         <NumberField
           value={value}
           step={step}
           onChange={onChange}
           className="w-24 h-7 px-2 text-right text-[12px] rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
         />
-        {unit && <span className="text-[10px] text-muted-foreground/70 w-8">{unit}</span>}
+        {unit && <span className="text-[10px] text-muted-foreground/70 w-8 whitespace-nowrap">{unit}</span>}
       </span>
     </label>
   );
@@ -98,7 +99,7 @@ function Segmented<T extends string>({
 }) {
   return (
     <div className="space-y-1.5">
-      <span className="text-[11px] text-muted-foreground leading-none">{label}</span>
+      <MathText className="text-[11px] text-muted-foreground leading-none">{label}</MathText>
       <div
         className="grid gap-1 p-0.5 rounded-lg border border-border/40 bg-muted/10"
         style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
@@ -110,8 +111,9 @@ function Segmented<T extends string>({
               key={o.value}
               type="button"
               onClick={() => onChange(o.value)}
+              title={o.label}
               className={cn(
-                "py-1 px-1.5 text-[10px] font-semibold rounded-md transition-all text-center focus:outline-none",
+                "min-w-0 truncate py-1 px-1.5 text-[10px] font-semibold rounded-md transition-all text-center focus:outline-none",
                 active
                   ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground hover:bg-secondary/40",
@@ -1278,25 +1280,27 @@ export function FemSimulation() {
           />
 
           {/* Controls */}
-          <div className="grid grid-cols-2 gap-2 pt-1">
-            <Button
-              variant="outline"
-              size="md"
-              disabled={noGeometry || busy !== null}
-              onClick={onGenerateMesh}
-            >
-              {busy === "mesh" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Boxes className="w-3.5 h-3.5" />}
-              {t("fem_sim.generate_mesh")}
-            </Button>
+          <div className="flex flex-col gap-1.5 pt-1">
             <Button
               variant="primary"
               size="md"
+              full
               className="font-semibold"
               disabled={noGeometry || busy !== null}
               onClick={onRun}
             >
               {busy === "solve" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
               {t("fem_sim.run_simulation")}
+            </Button>
+            <Button
+              variant="outline"
+              size="md"
+              full
+              disabled={noGeometry || busy !== null}
+              onClick={onGenerateMesh}
+            >
+              {busy === "mesh" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Boxes className="w-3.5 h-3.5" />}
+              {t("fem_sim.generate_mesh")}
             </Button>
           </div>
           <div className="grid grid-cols-3 gap-2">

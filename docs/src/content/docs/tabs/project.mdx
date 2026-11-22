@@ -1,0 +1,32 @@
+---
+title: Project
+description: Compare all structures of a project in one parameter table and copy it into a spreadsheet or a paper.
+sidebar:
+  order: 2
+---
+
+import Shot from '../../../components/Shot.astro';
+import projectTab from '../../../assets/shots/en/project-tab.png';
+
+A project can hold several structures — for example, the same lattice at three different pitches. The <span class="n">1</span> **Project** tab puts all of them side by side.
+
+<Shot src={projectTab} alt="Project tab with the parameter table" />
+
+## <span class="n">3</span> Parameter table
+
+The main view shows one column per structure. Rows are the input parameters — source, pattern, *L*, *W*, *H*, *d*, *h*<sub>p</sub>, *h*<sub>ℓ</sub>, *N*, path radius *R*<sub>p</sub> — followed by derived geometry: volume, surface area, path length and mass.
+
+Click a column header to make that structure active. The copy icon in a header copies that structure alone.
+
+## <span class="n">2</span> Copy parameters
+
+- **Copy all (Excel / TSV)** — tab-separated values; paste straight into Excel, Origin or Google Sheets.
+- **Copy all (Markdown)** — a Markdown table for notes, README files or a manuscript draft.
+
+Copied tables always use English labels and plain units, so they paste cleanly into any document regardless of the interface language.
+
+## Overview and structures
+
+The inspector shows the number of structures and their total volume Σ*V*. The **Structures** list below it selects a structure with one click.
+
+To add a structure, click **Add** in the structure bar at the top of the window.

@@ -1,0 +1,131 @@
+---
+title: 构建
+description: 根据尺寸生成正交、菱形和蜂窝点阵，并在编辑时查看其有效电导率。
+sidebar:
+  order: 6
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../../components/Shot.astro';
+import buildTab from '../../../../assets/shots/zh/build-tab.png';
+import structure from '../../../../assets/shots/zh/build-structure.png';
+import cond from '../../../../assets/shots/zh/build-conductivity.png';
+import advice from '../../../../assets/shots/zh/build-conductivity-advice.png';
+import layers from '../../../../assets/shots/zh/build-layers.png';
+import mass from '../../../../assets/shots/zh/build-mass.png';
+import generate from '../../../../assets/shots/zh/build-generate.png';
+
+<span class="n">1</span> **构建** 选项卡是支架生成器。每层是一条连续的 U 形蛇形路径，相邻层方向交替，构成点阵。快速入门请参见 [第一个支架](/zh/start/first-scaffold/)。
+
+## 拓扑结构
+
+<Shot src={buildTab} alt="拓扑结构选择" side />
+
+<span class="n">2</span> **拓扑结构** 选择图案：
+
+| 拓扑结构 | 说明 |
+|---|---|
+| 正交网格 | 直丝材，相邻层以 90° 交叉。 |
+| 菱形网格 | 倾斜的蛇形路径以 90° 交叉（旋转 ±45°）。 |
+| 蜂窝结构 | 六边形单元：折线行与直连筋相接。 |
+
+下方参数随拓扑结构而变化。蜂窝结构额外提供行间距、倾斜壁长度和单元角度，以及 **图案旋转 90°**，用于将其刚性轴对准电极。
+
+<div class="clear"></div>
+
+## 有效电导率
+
+<Shot src={cond} alt="有效电导率卡片" side />
+
+<span class="n">1</span> 该卡片在编辑时估算点阵的电导率，采用基于打印路径中心线的电阻网络模型。卡片标题中的开关可关闭估算。
+
+- **σ<sub>eff</sub>/σ<sub>s</sub>**——点阵电导率与 [材质](/zh/tabs/material/) 选项卡中设置的实心墨水电导率 σ<sub>s</sub> 之比；**σ<sub>eff</sub>**——以 S/m 表示的同一数值。
+- ***R***——电极间电阻；***η***——与 Wiener 上限之比；***L***、***A***——有效电极间距和包络截面积。
+
+<span class="n">2</span> **分解** 将结果拆分为三个因子，σ<sub>eff</sub>/σ<sub>s</sub> = φ · *S* · Ψ：
+
+- **φ**——材料体积分数；
+- ***S*** = *U*/τ²——路径形状因子，由体积利用率 *U* 和曲折度 τ 得出；
+- **Ψ** = *K*<sub>f</sub> · β——层间耦合，由熔合增益 *K*<sub>f</sub> 和接触外功率份额 β 得出。
+
+*层间接触与电流路径* 列出 Ψ 背后的各量：层间重叠 δ/*d*、颈部面积、接触印迹、并联路径数 *N*<sub>eff</sub>，以及对缺陷接触的敏感度。将鼠标悬停在带下划线的名称上可查看其定义。
+
+<div class="clear"></div>
+
+<Shot src={advice} alt="电流方向、已计算的参数调整与拓扑比较" side />
+
+<span class="n">1</span> **电流方向**——电极轴。各按钮显示沿 X、Y 或 Z 通电时的 σ<sub>ii</sub>/σ<sub>s</sub>；点击即可使用该轴。
+
+<span class="n">2</span> **已计算的参数调整**——能够提高 σ<sub>eff</sub> 的方案，均用同一模型求解：调整内容、相对效果以及所违反的约束（例如孔隙率降低或有喷嘴碰撞风险）。**应用** 设置新值。
+
+<span class="n">3</span> **拓扑比较**——在相同体积分数、丝材直径、层高和包络下的其他拓扑结构。**切换** 更改拓扑结构。
+
+**显示电流场** 沿流线在丝材内部绘制电流箭头，同时将零件设为半透明。**模型与假设** 说明该模型及其适用范围。
+
+<div class="clear"></div>
+
+<Aside>
+该估算已用 FEM 校准，误差约 ±7 %。可用于快速比较设计方案；最终设计请用 [FEM](/zh/tabs/fem/) 或 ANSYS 确认。
+</Aside>
+
+## 结构与丝材
+
+<Shot src={structure} alt="结构与丝材部分" side />
+
+<span class="n">1</span> **结构**——零件的长度 *L* 和宽度 *W*，以及使点阵相对轮廓内缩的 **边缘偏移**。
+
+**边缘贴合** 决定间距不能整除尺寸时如何处理：
+
+- **居中** 保持输入的间距，将余量平均分配到两侧边距。除非零件为正方形，否则其中一个方向会内缩，侧壁呈凸棱状。
+- **齐平** 将每个方向的间距调整为最接近的值，使最外侧丝材正好落在边界上。四边全部齐平，但两个方向的间距不再完全相同。
+
+<span class="n">2</span> **丝材**——直径 *d* 和丝材间距 *h*<sub>p</sub>。间距下方一行显示实际构建的间距。**线路径半径** 以半径 *R*<sub>p</sub> 对 U 形转弯倒圆；提示中给出 CAD 导出的安全范围。
+
+**臂长** 可适配到结构，也可手动设置。
+
+<div class="clear"></div>
+
+<Aside type="tip">
+参数旁的锁图标可将其固定。体积求解器和 **建议** 只调整未锁定的参数。
+</Aside>
+
+## 图层
+
+<Shot src={layers} alt="图层部分" side />
+
+<span class="n">1</span> **图层**：
+
+- 层数 ***N***、层高 ***h*<sub>ℓ</sub>** 和总高度 ***H*** 满足 *H* = (*N* − 1) · *h*<sub>ℓ</sub> + *d*。输入 *H* 时层高随之调整。
+- **交替方向（90°）** 每隔一层旋转一次；**交替走向（180°）** 反转打印方向。
+- **U 形转弯位置**——*自动* 选择空移最少的一端；*同一端* 将转弯叠成一列；*交替* 使转弯交错排列。
+- **端盖延伸至边缘** 和 **整洁的层起点**——后者让每层从上一层结束处开始，使层间空移最少。
+
+下方的 **实时预览** 汇总每种层类型：丝材数量、臂长和整体范围。
+
+<div class="clear"></div>
+
+## 质量与几何
+
+<Shot src={mass} alt="质量与几何属性及目标体积求解器" side />
+
+<span class="n">1</span> **质量与几何属性**——按所选墨水密度计算的路径长度、表面积、体积和估算重量。
+
+**目标体积设计** 反向求解：输入目标体积（cm³），在 **求解目标** 中选择要求解的未锁定参数（间距、直径、长度、宽度或层数），然后按 <span class="n">2</span> **求解**。从求得的间距中选择一个即可应用。
+
+<div class="clear"></div>
+
+## 裙边与打印设置
+
+**裙边** 在零件周围添加轮廓环以预挤出喷嘴：设置环数及其与零件的间隙。
+
+**打印设置** 写入导出的 G-code：填充、裙边、空移和 Z 轴速度（mm/min），首层速度（%），挤出系数和供料直径（注射器或丝材）。
+
+## 生成
+
+<Shot src={generate} alt="生成、建议和重置按钮" side />
+
+<span class="n">1</span> **生成** 构建打印路径和模型。按钮下方的状态行报告路径段数和层数。
+
+<span class="n">2</span> **建议** 将间距调整为恰好铺满结构的最接近值。**重置** 恢复默认参数。**导出 G-code** 打开 [G-code 准备对话框](/zh/tabs/export/#准备-g-code)。
+
+<div class="clear"></div>

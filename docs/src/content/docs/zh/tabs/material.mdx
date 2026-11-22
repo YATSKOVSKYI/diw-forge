@@ -1,0 +1,50 @@
+---
+title: 材质
+description: 选择零件在视口中的外观，并设置墨水的电导率。
+sidebar:
+  order: 3
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../../components/Shot.astro';
+import presets from '../../../../assets/shots/zh/material-presets.png';
+import physical from '../../../../assets/shots/zh/material-physical.png';
+
+<span class="n">1</span> **材质** 选项卡有两项作用：设置模型在视口中的外观，以及设置求解器所需的唯一物理属性——电导率。
+
+## 外观
+
+<Shot src={presets} alt="材质预设与微调" side />
+
+<span class="n">2</span> **预设** 分为 *陶瓷*（陶土、瓷、釉面、哑光）和 *通用*（缎面、亮光、金属、抛光）两组。点击预设即可应用，也可以将其拖到视口中的模型或基板上。
+
+<span class="n">3</span> **微调** 打开完整的材质编辑器：
+
+| 控件 | 效果 |
+|---|---|
+| 覆盖颜色 | 使用自定义基础色代替预设颜色。 |
+| 粗糙度 | 0 = 镜面，1 = 完全漫反射。 |
+| 金属感 | 0 = 电介质，1 = 金属。 |
+| 清漆 | 表面上的一层薄光泽层。 |
+| 光泽、光泽颜色 | 柔和的边缘光，常见于湿浆料。 |
+| 表面纹理 | 程序化浮雕（粗糙、噪波、细胞、波纹、划痕、拉丝、织物），或通过 **加载高度图** 从图像加载。 |
+
+外观只影响视口。发表用图有独立的外观设置，参见 [图表](/zh/tabs/figures/)。
+
+<div class="clear"></div>
+
+## 物理属性
+
+<Shot src={physical} alt="电导率与保存预设" side />
+
+<span class="n">1</span> 墨水的 **电导率 σ**，单位 S/mm。它用于 [有效电导率估算](/zh/tabs/build/#有效电导率) 和 [FEM](/zh/tabs/fem/) 求解器。
+
+导电陶瓷复合材料（石墨烯、SiC）的电导率通常在 0.1 至 100 S/mm 之间，取决于填料含量。
+
+<span class="n">2</span> **将当前设置保存为预设** 将当前设置添加到预设列表。
+
+<div class="clear"></div>
+
+<Aside>
+点阵的有效电导率 σ<sub>eff</sub> 与 σ 成正比，电极间电阻与 σ 成反比。为获得最准确的预测，请在同一墨水制成的实心棒上测量 σ。
+</Aside>
