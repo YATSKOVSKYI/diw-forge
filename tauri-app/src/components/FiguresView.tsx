@@ -27,6 +27,7 @@ const MAX_ZOOM = 24;
 export function FiguresView() {
   const { t } = useTranslation();
   const figure = useApp((s) => s.figure);
+  const hasModel = useApp((s) => s.parsed !== null);
   const selectedDimIds = useApp((s) => s.selectedDimIds);
   const setSelectedDimIds = useApp((s) => s.setSelectedDimIds);
 
@@ -185,6 +186,7 @@ export function FiguresView() {
 
   return (
     <div
+      data-doc="figuresview"
       ref={hostRef}
       className="absolute inset-0 z-10 bg-background overflow-hidden"
       style={{ paddingLeft: PANEL_W }}
@@ -209,7 +211,7 @@ export function FiguresView() {
 
       <div
         className={cn(
-          "w-full h-full flex items-center justify-center",
+          "w-full h-full flex items-center justify-center pl-6 pr-16",
           figure && "cursor-grab active:cursor-grabbing",
         )}
         onPointerDown={onPointerDown}
@@ -234,7 +236,7 @@ export function FiguresView() {
         ) : (
           <div className="flex flex-col items-center gap-3 text-muted-foreground">
             <Images className="w-9 h-9 opacity-40" />
-            <p className="text-[13px]">{t("figures.empty_hint")}</p>
+            <p className="text-[13px]">{hasModel ? t("figures.building_hint") : t("figures.empty_hint")}</p>
           </div>
         )}
       </div>

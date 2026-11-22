@@ -28,7 +28,7 @@ export function Inspector() {
   const tab  = useApp((s) => s.tab);
 
   return (
-    <div className="w-[320px] h-full flex flex-col glass-panel">
+    <div data-doc="inspector" className="w-[320px] h-full flex flex-col glass-panel">
 
       {/* ── Panel header — crossfades title on tab switch ─────────────────── */}
       <div

@@ -1,0 +1,31 @@
+---
+title: DIW Forge
+description: Design, simulate and export direct-ink-written lattice scaffolds.
+template: splash
+hero:
+  tagline: Design lattice scaffolds for direct ink writing, estimate their conductivity, and export exact CAD geometry and G-code — in one desktop app.
+  actions:
+    - text: Build your first scaffold
+      link: /start/first-scaffold/
+      icon: right-arrow
+    - text: Tour the interface
+      link: /start/interface/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <Card title="Generate" icon="puzzle">
+    Orthogonal, diamond and honeycomb lattices from measured dimensions: length, width, filament diameter, pitch and layer count.
+  </Card>
+  <Card title="Export" icon="document">
+    Exact B-Rep STEP (cylinders, tori, planes) with fused filaments and silver electrodes, plus STL, OBJ and printer-ready G-code.
+  </Card>
+  <Card title="Analyse" icon="setting">
+    Effective conductivity σ<sub>eff</sub>/σ<sub>s</sub> while you edit, a voxel FEM solver, and a viewer for ANSYS results.
+  </Card>
+  <Card title="Publish" icon="pencil">
+    Dimensioned figures and parameter tables, ready for a paper or a thesis.
+  </Card>
+</CardGrid>

@@ -1,0 +1,50 @@
+---
+title: Material
+description: Choose how the part looks in the viewport and set the electrical conductivity of the ink.
+sidebar:
+  order: 3
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../components/Shot.astro';
+import presets from '../../../assets/shots/en/material-presets.png';
+import physical from '../../../assets/shots/en/material-physical.png';
+
+The <span class="n">1</span> **Material** tab has two jobs: the appearance of the model in the viewport, and the one physical property the solvers need — electrical conductivity.
+
+## Appearance
+
+<Shot src={presets} alt="Material presets and fine-tune" side />
+
+<span class="n">2</span> **Presets** are grouped into *Ceramics* (Clay, Porcelain, Glazed, Matte) and *General* (Satin, Gloss, Metal, Polish). Click a preset to apply it, or drag it onto the model or the substrate in the viewport.
+
+<span class="n">3</span> **Fine-tune** opens the full material editor:
+
+| Control | Effect |
+|---|---|
+| Override color | Use your own base colour instead of the preset's. |
+| Roughness | 0 = mirror, 1 = fully diffuse. |
+| Metallic | 0 = dielectric, 1 = metal. |
+| Clearcoat | A thin glossy layer over the surface. |
+| Sheen, Sheen color | Soft rim light, typical of wet paste. |
+| Surface texture | Procedural relief (Rough, Noise, Cells, Ripple, Scratches, Brushed, Fabric) or **Load height map** from an image. |
+
+Appearance affects only the viewport. Publication figures use their own look — see [Figures](/tabs/figures/).
+
+<div class="clear"></div>
+
+## Physical properties
+
+<Shot src={physical} alt="Electrical conductivity and Save preset" side />
+
+<span class="n">1</span> **Electrical conductivity σ** of the ink, in S/mm. It is used by the [effective-conductivity estimate](/tabs/build/#effective-conductivity) and by the [FEM](/tabs/fem/) solver.
+
+Conductive ceramic composites (graphene, SiC) typically fall between 0.1 and 100 S/mm, depending on filler loading.
+
+<span class="n">2</span> **Save current as preset** adds your settings to the preset list.
+
+<div class="clear"></div>
+
+<Aside>
+The effective conductivity σ<sub>eff</sub> of a lattice is proportional to σ, and the resistance between the electrodes is inversely proportional to it. Measure σ on a solid bar of the same ink for the most accurate prediction.
+</Aside>

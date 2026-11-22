@@ -166,7 +166,7 @@ export function GcodeTab() {
           </p>
         </Section>
       ) : (
-        <Section>
+        <Section title={t("layers.layer_range")}>
           <p className="text-[12px] text-muted-foreground">
             {t("layers.no_file")}
           </p>
@@ -174,6 +174,7 @@ export function GcodeTab() {
       )}
 
       {/* ── Section filters ─────────────────────────────────────────────── */}
+      {parsed && (
       <Section
         title={t("layers.section_filters")}
         action={
@@ -204,6 +205,7 @@ export function GcodeTab() {
           </p>
         )}
       </Section>
+      )}
     </>
   );
 }

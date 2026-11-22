@@ -752,11 +752,11 @@ export function getDefaultDimensionConfigs(): Record<string, DimensionConfig> {
     dim_H: { gap: 27, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">H</tspan>", targetLayer: 1, side: "left", targetIndex: 1 },
     dim_hl: { gap: 18, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "<tspan font-style=\"italic\">h</tspan><tspan baseline-shift=\"sub\" font-size=\"0.66em\">ℓ</tspan>", targetLayer: 1, side: "right", targetIndex: 1 },
     dim_d: { gap: 25, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 0, labelText: "⌀<tspan font-style=\"italic\">d</tspan>", targetLayer: 2, side: "right", targetIndex: 1 },
-    ptr_core: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -30, ptrY: -35, labelText: i18n.t("dimensions.core_scaffold"), targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_core: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: -30, ptrY: -35, labelText: i18n.t("dimensions.ptr_core"), targetLayer: 1, side: "right", targetIndex: 1 },
     // Assembly figure: one label for each pair, below the drawing (ptrY = drop
     // below the drawing's lowest point), leaders rising to the two objects.
     ptr_border: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 8, labelText: "sacrificial terminal units", targetLayer: 1, side: "right", targetIndex: 1, textPos: "below" },
-    ptr_trimmed: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -45, labelText: i18n.t("dimensions.trimmed_scaffold"), targetLayer: 1, side: "right", targetIndex: 1 },
+    ptr_trimmed: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -45, labelText: i18n.t("dimensions.ptr_trimmed"), targetLayer: 1, side: "right", targetIndex: 1 },
     ptr_electrode: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: 8, labelText: "silver plates", targetLayer: 1, side: "right", targetIndex: 1, textPos: "below" },
     // Boundary-condition figure (offsets from the anchor, figure units).
     ptr_dom_scaffold: { gap: 0, arrowSize: 1.0, lineW: 1.0, fontPt: 12.0, arrowsOutside: "auto", ptrX: 0, ptrY: -160, labelText: "Scaffold", targetLayer: 1, side: "right", targetIndex: 1, textPos: "above" },

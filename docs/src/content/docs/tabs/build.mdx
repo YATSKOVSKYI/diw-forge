@@ -1,0 +1,131 @@
+---
+title: Build
+description: Generate orthogonal, diamond and honeycomb lattices from their dimensions and see their effective conductivity while you edit.
+sidebar:
+  order: 6
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../components/Shot.astro';
+import buildTab from '../../../assets/shots/en/build-tab.png';
+import structure from '../../../assets/shots/en/build-structure.png';
+import cond from '../../../assets/shots/en/build-conductivity.png';
+import advice from '../../../assets/shots/en/build-conductivity-advice.png';
+import layers from '../../../assets/shots/en/build-layers.png';
+import mass from '../../../assets/shots/en/build-mass.png';
+import generate from '../../../assets/shots/en/build-generate.png';
+
+The <span class="n">1</span> **Build** tab is the scaffold generator. Each layer is one continuous U-shaped meander; layers alternate in direction to form the lattice. For a quick walk-through see [Your first scaffold](/start/first-scaffold/).
+
+## Topology
+
+<Shot src={buildTab} alt="Topology selector" side />
+
+<span class="n">2</span> **Topology** chooses the pattern:
+
+| Topology | Description |
+|---|---|
+| Orthogonal Grid | Straight filaments, adjacent layers crossing at 90°. |
+| Diamond Grid | Inclined meanders crossing at 90° (rotated ±45°). |
+| Honeycomb | Hexagonal cells: zigzag rows joined by straight bonds. |
+
+The parameters below change with the topology. Honeycomb adds the row pitch, the inclined wall length and the cell angle, and **Turn the pattern 90°** to aim its stiff axis at the electrodes.
+
+<div class="clear"></div>
+
+## Effective conductivity
+
+<Shot src={cond} alt="Effective conductivity card" side />
+
+<span class="n">1</span> This card estimates the conductivity of the lattice while you edit, with a resistor-network model on the centre lines of the print path. The switch in its header turns the estimate off.
+
+- **σ<sub>eff</sub>/σ<sub>s</sub>** — the lattice conductivity as a fraction of the solid ink conductivity σ<sub>s</sub> set on the [Material](/tabs/material/) tab; **σ<sub>eff</sub>** — the same in S/m.
+- ***R*** — resistance between the electrodes; ***η*** — ratio to the Wiener upper bound; ***L***, ***A*** — effective electrode separation and envelope cross-section.
+
+<span class="n">2</span> **Decomposition** splits the result into three factors, σ<sub>eff</sub>/σ<sub>s</sub> = φ · *S* · Ψ:
+
+- **φ** — volume fraction of material;
+- ***S*** = *U*/τ² — path-shape factor, from volume utilisation *U* and tortuosity τ;
+- **Ψ** = *K*<sub>f</sub> · β — interlayer coupling, from fusion gain *K*<sub>f</sub> and the power share outside the contacts β.
+
+*Interlayer contacts and current paths* lists the quantities behind Ψ: layer overlap δ/*d*, neck area, contact footprint, number of parallel paths *N*<sub>eff</sub>, and the sensitivity to defective contacts. Hover over any underlined name for its definition.
+
+<div class="clear"></div>
+
+<Shot src={advice} alt="Current direction, evaluated changes and topology comparison" side />
+
+<span class="n">1</span> **Current direction** — the electrode axis. Each button shows σ<sub>ii</sub>/σ<sub>s</sub> for current along X, Y or Z; click one to use that axis.
+
+<span class="n">2</span> **Evaluated parameter changes** — variants that raise σ<sub>eff</sub>, each solved with the same model: the change, its relative effect, and the constraints it violates (for example, lower porosity or a risk of nozzle contact). **Apply** sets the new value.
+
+<span class="n">3</span> **Topology comparison** — the other topologies at the same volume fraction, filament diameter, layer height and envelope. **Switch** changes the topology.
+
+**Show current field** draws current arrows inside the filaments along the flow lines, with the part made translucent. **Model and assumptions** explains the model and its limits.
+
+<div class="clear"></div>
+
+<Aside>
+The estimate is calibrated against FEM to within about ±7 %. Use it to compare designs quickly; confirm the final design with [FEM](/tabs/fem/) or ANSYS.
+</Aside>
+
+## Structure and filament
+
+<Shot src={structure} alt="Structure and Filament sections" side />
+
+<span class="n">1</span> **Structure** — length *L* and width *W* of the part, and an **Edge offset** that insets the lattice from the outline.
+
+**Edge fit** decides what happens when the pitch does not divide the size exactly:
+
+- **Centred** keeps the entered pitch and splits the leftover into equal margins. Unless the part is square, one orientation ends up inset and the side walls come out ribbed.
+- **Flush** moves each orientation's pitch to the nearest value that puts its outer filaments on the boundary. All four sides are flush; the two orientations no longer share exactly the same pitch.
+
+<span class="n">2</span> **Filament** — diameter *d* and filament spacing (pitch) *h*<sub>p</sub>. The line under the pitch reports the pitch actually built. **Line path radius** rounds the U-turns with radius *R*<sub>p</sub>; the hint gives the range that is safe for CAD export.
+
+**Leg length** either fits the legs to the structure or sets them manually.
+
+<div class="clear"></div>
+
+<Aside type="tip">
+The lock next to a parameter fixes it. The volume solver and **Suggest** change only unlocked parameters.
+</Aside>
+
+## Layers
+
+<Shot src={layers} alt="Layers section" side />
+
+<span class="n">1</span> **Layers**:
+
+- ***N*** layer count, ***h*<sub>ℓ</sub>** layer height and ***H*** total height are linked by *H* = (*N* − 1) · *h*<sub>ℓ</sub> + *d*. Entering *H* sets the layer height to match.
+- **Alternate orientation (90°)** turns every second layer; **Alternate direction (180°)** reverses the print direction.
+- **U-turn placement** — *Auto* picks whichever end minimises travel; *Same end* stacks the turns in a column; *Alternate* interleaves them.
+- **Extend end-caps to edge** and **Clean layer start** — the latter starts each layer where the previous one ended, to minimise travel between layers.
+
+**Live preview** below summarises each layer type: number of filaments, leg length and overall bounds.
+
+<div class="clear"></div>
+
+## Mass and geometry
+
+<Shot src={mass} alt="Mass and geometry with the volumetric target solver" side />
+
+<span class="n">1</span> **Mass & Geometry Properties** — path length, surface area, volume and estimated weight for the chosen ink density.
+
+**Volumetric Target Design** works backwards: enter a target volume in cm³, choose which unlocked parameter to **Solve for** (spacing, diameter, length, width or layers), and press <span class="n">2</span> **Solve**. Pick one of the solved pitches to apply it.
+
+<div class="clear"></div>
+
+## Skirt and print settings
+
+**Skirt** adds outline loops around the part to prime the nozzle: number of loops and gap from the part.
+
+**Print settings** go into the exported G-code: infill, skirt, travel and Z speeds in mm/min, first-layer speed in %, extrusion multiplier and feed diameter (syringe or filament).
+
+## Generate
+
+<Shot src={generate} alt="Generate, Suggest and Reset buttons" side />
+
+<span class="n">1</span> **Generate** builds the toolpath and the model. The status line under the buttons reports the number of segments and layers.
+
+<span class="n">2</span> **Suggest** snaps the pitch to the nearest value that tiles the structure exactly. **Reset** restores the default parameters. **Export G-code** opens the [G-code preparation dialog](/tabs/export/#preparing-g-code).
+
+<div class="clear"></div>

@@ -1,0 +1,32 @@
+---
+title: 项目
+description: 在一张参数表中比较项目的所有结构，并复制到电子表格或论文中。
+sidebar:
+  order: 2
+---
+
+import Shot from '../../../../components/Shot.astro';
+import projectTab from '../../../../assets/shots/zh/project-tab.png';
+
+一个项目可以包含多个结构，例如同一点阵的三种不同间距。<span class="n">1</span> **项目** 选项卡将它们并排列出。
+
+<Shot src={projectTab} alt="项目选项卡及参数表" />
+
+## <span class="n">3</span> 参数表
+
+主视图中每个结构占一列。各行依次为输入参数——来源、图案、*L*、*W*、*H*、*d*、*h*<sub>p</sub>、*h*<sub>ℓ</sub>、*N*、路径半径 *R*<sub>p</sub>——以及推导出的几何量：体积、表面积、路径长度和质量。
+
+点击列标题即可将该结构设为当前结构。列标题中的复制图标仅复制该结构。
+
+## <span class="n">2</span> 复制参数
+
+- **复制全部（Excel / TSV）**——制表符分隔的数据，可直接粘贴到 Excel、Origin 或 Google Sheets。
+- **复制全部（Markdown）**——Markdown 表格，适用于笔记、README 文件或论文草稿。
+
+无论界面语言如何，复制的表格始终使用英文标签和纯文本单位，因此可以干净地粘贴到任何文档中。
+
+## 概览与结构
+
+检查器显示结构数量及其总体积 Σ*V*。下方的 **结构** 列表中单击即可选中结构。
+
+要添加结构，请点击窗口顶部结构栏中的 **添加**。

@@ -216,7 +216,7 @@ export function MaterialTab() {
           <button
             type="button"
             onClick={() => setShowFine((v) => !v)}
-            className="flex items-center justify-between w-full text-left"
+            className="flex items-center justify-between w-full text-left text-[10px] uppercase tracking-wider font-semibold text-muted-foreground hover:text-foreground transition-colors"
           >
             <span>{t("material.fine_tune")}</span>
             {showFine
@@ -352,22 +352,22 @@ export function MaterialTab() {
 
       {/* ── Physical properties (FEM) ──────────────────────────────────── */}
       <Section title={t("material.physical_properties")}>
-        <label className="flex items-center justify-between gap-2">
-          <div className="flex flex-col">
-            <span className="text-[12px] text-foreground">{t("material.conductivity_label")}</span>
-            <span className="text-[10px] text-muted-foreground">{t("material.conductivity_hint")}</span>
-          </div>
-          <span className="flex items-center gap-1">
-            <NumberField
-              step={0.1}
-              min={0}
-              value={mat.conductivity ?? 1.0}
-              onChange={(v) => setMaterial({ conductivity: v })}
-              className="w-24 h-7 px-2 text-right text-[12px] rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
-            />
-            <span className="text-[10px] text-muted-foreground/70 w-10">{t("material.conductivity_unit")}</span>
-          </span>
-        </label>
+        <div className="space-y-1">
+          <label className="flex items-center justify-between gap-2">
+            <span className="text-[12px] text-foreground min-w-0">{t("material.conductivity_label")}</span>
+            <span className="flex items-center gap-1 shrink-0">
+              <NumberField
+                step={0.1}
+                min={0}
+                value={mat.conductivity ?? 1.0}
+                onChange={(v) => setMaterial({ conductivity: v })}
+                className="w-20 h-7 px-2 text-right text-[12px] rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
+              />
+              <span className="text-[10px] text-muted-foreground/70 whitespace-nowrap">{t("material.conductivity_unit")}</span>
+            </span>
+          </label>
+          <p className="text-[10px] text-muted-foreground">{t("material.conductivity_hint")}</p>
+        </div>
         <p className="text-[10px] text-muted-foreground/70 leading-normal">
           {t("material.conductivity_note")}
         </p>
