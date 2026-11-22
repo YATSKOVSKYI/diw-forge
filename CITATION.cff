@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+message: "If you use DIW Forge in your research, please cite it as below."
+type: software
+title: "DIW Forge: design, conductivity prediction and exact CAD export of direct-ink-written lattice scaffolds"
+abstract: >-
+  DIW Forge is a desktop application for researchers who print lattice
+  scaffolds by direct ink writing (robocasting), in particular conductive
+  ceramic composites such as graphene and silicon carbide. It generates
+  orthogonal, diamond and honeycomb lattices from their measured dimensions as
+  continuous print paths, estimates their effective electrical conductivity
+  with a resistor-network model, exports exact B-Rep STEP solids (fused
+  filaments, trimmed terminals, silver electrodes) for CAD and FEM, solves DC
+  conduction, and produces dimensioned publication figures.
+authors:
+  - family-names: Yatskovskyi
+    given-names: Dmytro
+version: 0.1.0
+repository-code: "https://github.com/YATSKOVSKYI/diw-forge"
+keywords:
+  - direct ink writing
+  - robocasting
+  - additive manufacturing
+  - lattice scaffold
+  - ceramics
+  - graphene
+  - silicon carbide
+  - effective conductivity
+  - finite element method
+  - B-Rep
+  - STEP
