@@ -14,6 +14,7 @@
   <img alt="Rust" src="https://img.shields.io/badge/core-Rust-14161B?style=flat-square&logo=rust">
   <img alt="Tauri" src="https://img.shields.io/badge/app-Tauri%202-14161B?style=flat-square&logo=tauri">
   <img alt="Languages" src="https://img.shields.io/badge/UI-EN%20%C2%B7%20RU%20%C2%B7%20ZH-14161B?style=flat-square">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-14161B?style=flat-square">
 </p>
 
 <p align="center">
@@ -164,4 +165,4 @@ Bug reports and feature requests are welcome in [Issues](../../issues). When rep
 
 ## License
 
-DIW Forge will be released under the MIT License.
+DIW Forge is released under the [MIT License](LICENSE).
