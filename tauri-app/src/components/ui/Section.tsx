@@ -22,11 +22,11 @@ export function Section({ title, action, className, children }: SectionProps) {
       )}
     >
       {(title || action) && (
-        <div className="flex items-center justify-between -mb-1">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 -mb-1">
           {title && (
             typeof title === "string"
               ? <h3 className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">{title}</h3>
-              : <div className="flex-1">{title}</div>
+              : <div className="flex-1 min-w-0 text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">{title}</div>
           )}
           {action}
         </div>

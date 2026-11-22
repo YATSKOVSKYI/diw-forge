@@ -20,6 +20,9 @@ export interface TableRow {
   plain: string;
   /** Unit string, or "" for none. */
   unit: string;
+  /** i18n key for the on-screen label when `sym` is a word, not a symbol.
+   *  The clipboard formats keep `plain` (English, for papers). */
+  labelKey?: string;
   /** Formatted value for a structure. */
   get: (s: Structure) => string;
 }
@@ -40,11 +43,11 @@ function prec(min = 0): number {
 }
 
 export const PROJECT_ROWS: TableRow[] = [
-  { sym: "Source", plain: "Source", unit: "",
+  { sym: "Source", plain: "Source", labelKey: "project.row_source", unit: "",
     get: (s) => (structureSource(s) === "imported"
       ? (s.fileName ?? "Imported G-code")
       : "Generated") },
-  { sym: "Pattern", plain: "Pattern", unit: "",
+  { sym: "Pattern", plain: "Pattern", labelKey: "project.row_pattern", unit: "",
     get: (s) => structureMetrics(s).pattern ?? NONE },
   { sym: SYM.L, plain: SYM_PLAIN.L, unit: "mm",
     get: (s) => fmt(structureMetrics(s).L, 1) },
@@ -62,13 +65,13 @@ export const PROJECT_ROWS: TableRow[] = [
     get: (s) => fmt(structureMetrics(s).N, 0) },
   { sym: SYM.Rp, plain: SYM_PLAIN.Rp, unit: "mm",
     get: (s) => fmt(structureMetrics(s).Rp, prec(2)) },
-  { sym: "Volume", plain: "Volume", unit: "cm³",
+  { sym: "Volume", plain: "Volume", labelKey: "project.row_volume", unit: "cm³",
     get: (s) => structureMetrics(s).volumeCm3.toFixed(3) },
-  { sym: "Surface", plain: "Surface area", unit: "cm²",
+  { sym: "Surface", plain: "Surface area", labelKey: "project.row_surface", unit: "cm²",
     get: (s) => structureMetrics(s).surfaceCm2.toFixed(2) },
-  { sym: "Length", plain: "Path length", unit: "m",
+  { sym: "Length", plain: "Path length", labelKey: "project.row_length", unit: "m",
     get: (s) => (structureMetrics(s).lengthMm / 1000).toFixed(2) },
-  { sym: "Mass", plain: "Mass (clay 1.8)", unit: "g",
+  { sym: "Mass", plain: "Mass (clay 1.8)", labelKey: "project.row_mass", unit: "g",
     get: (s) => structureMetrics(s).massG.toFixed(2) },
 ];
 

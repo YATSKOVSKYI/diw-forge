@@ -12,3 +12,10 @@ export function fmtCount(n: number): string {
   if (n >= 1_000)     return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
 }
+
+/** Display form of a structure's `fileName`.  Generated geometry is tagged
+ *  `Scaffold L×W mm` — that tag is an internal key (see store.ts), so only the
+ *  word is localised here, never in the stored name. */
+export function displayFileName(name: string, t: (k: string) => string): string {
+  return name.startsWith("Scaffold ") ? `${t("structure.scaffold_word")} ${name.slice(9)}` : name;
+}

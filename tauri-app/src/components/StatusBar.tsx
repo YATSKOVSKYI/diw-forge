@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Cpu, Circle } from "lucide-react";
 import { useApp } from "@/store";
-import { fmtCount, cn } from "@/lib/utils";
+import { fmtCount, cn, displayFileName } from "@/lib/utils";
 
 export function StatusBar() {
   const { t } = useTranslation();
@@ -12,6 +12,7 @@ export function StatusBar() {
 
   return (
     <div
+      data-doc="statusbar"
       className={cn(
         "h-7 px-4 flex items-center text-[11px] gap-2",
         "glass border-t border-border/50 text-muted-foreground select-none",
@@ -25,7 +26,7 @@ export function StatusBar() {
       />
       {fileName ? (
         <>
-          <span className="text-foreground font-medium">{fileName}</span>
+          <span className="text-foreground font-medium">{displayFileName(fileName, t)}</span>
           {parsed && (
             <>
               <Dot />

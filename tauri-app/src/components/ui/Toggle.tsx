@@ -34,9 +34,9 @@ export function Switch({ label, hint, checked, onChange, disabled }: SwitchProps
           "data-[state=checked]:translate-x-[16px]",
         )} />
       </RSwitch.Root>
-      <div className="flex-1 -mt-0.5">
-        <div className="text-[13px] text-foreground">{label}</div>
-        {hint && <div className="text-[11px] text-muted-foreground mt-0.5">{hint}</div>}
+      <div className="flex-1 min-w-0 mt-px">
+        <div className="text-[12px] leading-snug text-foreground">{label}</div>
+        {hint && <div className="text-[11px] leading-snug text-muted-foreground mt-0.5">{hint}</div>}
       </div>
     </label>
   );

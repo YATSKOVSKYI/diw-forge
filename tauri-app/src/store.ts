@@ -3,6 +3,7 @@
 
 import { structureSource } from "@/lib/structureMetrics";
 import { create } from "zustand";
+import i18n from "@/i18n/config";
 import {
   type Tab, type Theme, type ParseResult, type PShapeScaffoldParams,
   type MaterialState, type TubeState, type TransformState,
@@ -423,7 +424,7 @@ if (savedPrinterProfile) {
   }
 }
 
-const _initialStructure = makeStructure("Structure 1");
+const _initialStructure = makeStructure(i18n.t("structure.default_name", { n: 1 }));
 
 export const useApp = create<AppState>((set, get) => ({
   tab:   "file",
@@ -654,7 +655,7 @@ export const useApp = create<AppState>((set, get) => ({
   })),
 
   // ── Project: structures ─────────────────────────────────────────────────────
-  projectName: "untitled",
+  projectName: i18n.t("project.untitled"),
   projectPath: null,
   projectDirty: false,
   autosaveEnabled: true,
@@ -676,7 +677,7 @@ export const useApp = create<AppState>((set, get) => ({
   addStructure: () => set((s) => {
     const base = s.structures.find((st) => st.id === s.activeId);
     const ns = makeStructure(
-      `Structure ${s.structures.length + 1}`,
+      i18n.t("structure.default_name", { n: s.structures.length + 1 }),
       { ...(base?.scaffold ?? SCAFFOLD_DEFAULTS) },
       base?.tubeDiameter ?? DEFAULT_TUBE.diameter,
       cloneMaterial(base?.material ?? s.material),
@@ -743,7 +744,7 @@ export const useApp = create<AppState>((set, get) => ({
 
   removeStructure: (id) => set((s) => {
     if (s.structures.length <= 1) {
-      const fresh = makeStructure("Structure 1");
+      const fresh = makeStructure(i18n.t("structure.default_name", { n: 1 }));
       return {
         structures: [fresh],
         activeId:   fresh.id,

@@ -67,8 +67,8 @@ function buildFacets(): Facet[] {
     { n: [0, 0, -1], u: [1, 0, 0],  v: [0, -1, 0], label: "BOTTOM" },
     { n: [0, -1, 0], u: [1, 0, 0],  v: [0, 0, 1],  label: "FRONT" },
     { n: [0, 1, 0],  u: [-1, 0, 0], v: [0, 0, 1],  label: "BACK" },
-    { n: [1, 0, 0],  u: [0, -1, 0], v: [0, 0, 1],  label: "RIGHT" },
-    { n: [-1, 0, 0], u: [0, 1, 0],  v: [0, 0, 1],  label: "LEFT" },
+    { n: [1, 0, 0],  u: [0, 1, 0],  v: [0, 0, 1],  label: "RIGHT" },
+    { n: [-1, 0, 0], u: [0, -1, 0], v: [0, 0, 1],  label: "LEFT" },
   ];
   for (const f of faces) {
     out.push({
@@ -132,9 +132,11 @@ interface Props {
   axisRefs: MutableRefObject<Array<HTMLElement | null>>;
   lineRefs: MutableRefObject<Array<SVGLineElement | null>>;
   onSnapTo: (dir: V3) => void;
+  /** Distance from the viewport bottom (px) — raised above a bottom toolbar. */
+  bottom?: number;
 }
 
-export function ViewCube({ cubeRef, axisRefs, lineRefs, onSnapTo }: Props) {
+export function ViewCube({ cubeRef, axisRefs, lineRefs, onSnapTo, bottom = 16 }: Props) {
   const theme = useApp((s) => s.theme);
   const [hover, setHover] = useState<string | null>(null);
   const light = theme === "light";
@@ -146,8 +148,9 @@ export function ViewCube({ cubeRef, axisRefs, lineRefs, onSnapTo }: Props) {
 
   return (
     <div
+      data-doc="viewcube"
       className="absolute z-30 select-none"
-      style={{ left: 392, bottom: 16, width: BOX, height: BOX, perspective: 620 }}
+      style={{ left: 392, bottom, width: BOX, height: BOX, perspective: 620, transition: "bottom 180ms ease-out" }}
       aria-label="View cube"
     >
       {/* Rotating cube (ThreeScene writes its matrix3d each frame) */}

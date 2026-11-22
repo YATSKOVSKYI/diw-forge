@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from "react";
+import { MathText } from "@/lib/mathText";
 import {
   Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
   Layers, Scissors, Waves, Presentation, Zap, Cuboid, FlaskConical,
@@ -2192,7 +2193,7 @@ export function FiguresTab() {
               >
                 <ft.Icon className="w-4 h-4 shrink-0 text-primary" />
                 <div className="flex flex-col">
-                  <span>{t(`figures.type_${ft.key}`)}</span>
+                  <MathText>{t(`figures.type_${ft.key}`)}</MathText>
                   {isDisabled && <span className="text-[10px] text-destructive">{t("figures.requires_electrodes")}</span>}
                 </div>
               </button>
@@ -2283,16 +2284,18 @@ export function FiguresTab() {
                   type="button"
                   onClick={() => setPaletteName(pn)}
                   className={cn(
-                    "h-8 rounded-md text-[12px] font-medium border transition-colors flex items-center justify-center gap-1.5",
+                    "h-8 px-2 min-w-0 rounded-md text-[11px] font-medium border transition-colors flex items-center justify-center gap-1.5",
                     paletteName === pn
                       ? "border-primary bg-primary/10 text-foreground"
                       : "border-border/50 bg-card/40 text-muted-foreground hover:bg-card/70",
                   )}
                 >
-                  {[pal.alongX, pal.alongY, pal.sacrificial, pal.silver].map((c) => (
-                    <span key={c} className="w-2.5 h-2.5 rounded-sm border border-black/10" style={{ background: c }} />
-                  ))}
-                  <span>{t(`figures.palette_${pn}`)}</span>
+                  <span className="flex shrink-0 overflow-hidden rounded-sm border border-black/10">
+                    {[pal.alongX, pal.alongY, pal.sacrificial, pal.silver].map((c) => (
+                      <span key={c} className="w-1.5 h-2.5" style={{ background: c }} />
+                    ))}
+                  </span>
+                  <span className="truncate">{t(`figures.palette_${pn}`)}</span>
                 </button>
               );
             })}
@@ -2487,7 +2490,7 @@ export function FiguresTab() {
                       : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
                   )}
                 >
-                  {label.split(" ")[0]}
+                  <MathText>{label.split(" ")[0]}</MathText>
                 </button>
               );
             })}
