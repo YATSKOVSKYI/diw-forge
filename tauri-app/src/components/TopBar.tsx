@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
-import { Hexagon, Maximize2 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Maximize2 } from "lucide-react";
+import { BrandMark } from "@/components/ui/BrandMark";
+import { cn, displayFileName } from "@/lib/utils";
 import { useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
 
@@ -12,6 +13,7 @@ export function TopBar() {
 
   return (
     <div
+      data-doc="topbar"
       data-tauri-drag-region
       className={cn(
         "h-11 flex items-center gap-3 px-4 select-none",
@@ -20,7 +22,7 @@ export function TopBar() {
     >
       {/* Brand */}
       <div className="flex items-center gap-2 pointer-events-none">
-        <Hexagon className="w-4 h-4 text-primary" strokeWidth={2.25} fill="currentColor" />
+        <BrandMark className="w-[18px] h-[18px]" />
         <span className="font-semibold text-[13px] tracking-tight">
           {t("topbar.brand")}
         </span>
@@ -37,7 +39,7 @@ export function TopBar() {
             "max-w-[280px] truncate"
           )}
         >
-          {fileName}
+          {displayFileName(fileName, t)}
         </motion.div>
       )}
 
