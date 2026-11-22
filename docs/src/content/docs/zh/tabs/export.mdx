@@ -1,0 +1,64 @@
+---
+title: 导出
+description: 将模型写出为精确的 B-Rep STEP 实体、三角网格或可直接打印的 G-code。
+sidebar:
+  order: 5
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../../components/Shot.astro';
+import step from '../../../../assets/shots/zh/export-step.png';
+import gcode from '../../../../assets/shots/zh/export-gcode.png';
+import dialog from '../../../../assets/shots/zh/gcode-dialog.png';
+
+<span class="n">1</span> **导出** 选项卡提供三类输出。
+
+| 输出 | 格式 | 用途 |
+|---|---|---|
+| CAD B-Rep | STEP | SolidWorks、SpaceClaim、FreeCAD、Rhino、ANSYS——用于 CAD 和仿真的精确几何。 |
+| 网格 | STL、OBJ、STEP（面片化） | 渲染、3D 打印、快速检查。 |
+| 打印路径 | G-code | 在 DIW 打印机上打印支架。 |
+
+## CAD B-Rep · STEP
+
+<Shot src={step} alt="CAD B-Rep STEP 部分" side />
+
+STEP 文件由精确的解析曲面——圆柱面、环面和平面——构成，而不是三角形，因此 CAD 软件和网格划分工具无需修复即可读取。
+
+<span class="n">2</span> **合并丝材（布尔并集）** 将所有交叉的丝材融合为一个封闭实体，之后在 SpaceClaim 或 SolidWorks 中无需再做布尔运算。关闭时每根丝材是一个独立实体，各实体相互重叠。
+
+**添加银电极** 在零件两端添加银接触板。它们保持为独立实体，可直接指定为激励边界。
+
+**修剪端子** 在零件两端内侧用平面切割融合后的零件，使电极贴合在干净的平面上。需要先开启 **合并丝材**。
+
+<span class="n">3</span> **导出 B-Rep STEP** 写出文件。
+
+<div class="clear"></div>
+
+<Aside type="tip">
+在 ANSYS 中进行导电仿真时，请打开全部三个开关：一个融合实体、平整的修剪端面和两块银电极。
+</Aside>
+
+## 网格与 G-code 导出
+
+<Shot src={gcode} alt="网格导出与 G-code 导出部分" side />
+
+**网格导出** 将视口中所见内容写出为三角网格——**STL**、**OBJ** 或面片化的 **STEP**。它使用 [G-code](/zh/tabs/gcode/) 选项卡中的管径和图层过滤设置。
+
+<span class="n">1</span> **G-code 导出** 显示当前打印机配置及其轴映射（在 [设置](/zh/tabs/settings/#diw-打印机) 中设定）。**导出 G-code** 打开准备对话框。
+
+<div class="clear"></div>
+
+### 准备 G-code
+
+<Shot src={dialog} alt="准备 G-code 对话框" />
+
+对话框显示的正是将要保存的文件：
+
+- **打印起始方式**——*已手动设置工作间隙*（手动将喷嘴置于玻璃上方，不归零）、*使用控制器坐标* 或 *所有轴归零*（G28）。
+- **喷嘴当前位于**——手动模式下为打印区域中心或第一条线的起点。
+- **结束后关闭电机**——在最后一次移动后添加 M84。
+- 中间的 **预览** 以俯视（XY）或侧视（XZ）显示打印路径。可用 *首次移动*、*开始供料* 和 *首层* 逐步查看，也可以播放。
+- 右侧的 **完整文件** 即 G-code 本身，当前移动以高亮显示。
+
+**保存此 G-code** 写出文件。预览和保存的文件由同一段代码生成，因此所查看的就是所打印的。

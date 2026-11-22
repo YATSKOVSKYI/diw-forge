@@ -1,0 +1,81 @@
+---
+title: Your first scaffold
+description: Generate a 20 × 20 mm orthogonal lattice and export it as a STEP solid in about five minutes.
+sidebar:
+  order: 2
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+import { Image } from 'astro:assets';
+import buildTab from '../../../assets/shots/en/build-tab.png';
+import buildStructure from '../../../assets/shots/en/build-structure.png';
+import buildGenerate from '../../../assets/shots/en/build-generate.png';
+import generated from '../../../assets/shots/en/generated-model.png';
+import exportStep from '../../../assets/shots/en/export-step.png';
+
+In this tutorial you generate the default scaffold — a 20 × 20 mm orthogonal grid of six layers — and export it as a solid that opens in SolidWorks, SpaceClaim, FreeCAD or ANSYS.
+
+## 1. Choose a topology
+
+<Image src={buildTab} alt="Build tab with the topology selector" width={388} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
+
+<Steps>
+1. Click <span class="n">1</span> **Build** in the activity bar.
+2. In <span class="n">2</span> **Topology**, keep **Orthogonal Grid**.
+   **Diamond Grid** and **Honeycomb** work the same way.
+</Steps>
+
+The **Effective conductivity** card below it updates as you change parameters. You can leave it for now.
+
+<div style="clear:both"></div>
+
+## 2. Set the dimensions
+
+<Image src={buildStructure} alt="Structure and Filament sections of the Build tab" width={336} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
+
+<Steps>
+1. In <span class="n">1</span> **Structure**, enter the length *L* and width *W* of the part.
+2. In <span class="n">2</span> **Filament**, enter the filament diameter *d* and the filament spacing *h*<sub>p</sub>.
+3. Further down, **Layers** sets the number of layers and the layer height *h*<sub>ℓ</sub>.
+</Steps>
+
+<Aside>
+The lock icon next to a parameter keeps it fixed when the volume solver or **Suggest** adjusts the others.
+</Aside>
+
+<div style="clear:both"></div>
+
+## 3. Generate
+
+<Image src={buildGenerate} alt="Generate and Suggest buttons at the bottom of the Build tab" width={336} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
+
+<Steps>
+1. Scroll the inspector to the bottom.
+2. Click <span class="n">1</span> **Generate**.
+3. If the status line warns that the layers do not tile cleanly, click <span class="n">2</span> **Suggest**: it snaps the pitch to the nearest value that fits the part exactly, then generate again.
+</Steps>
+
+<div style="clear:both"></div>
+
+The model appears in the viewport <span class="n">1</span>. The structure card <span class="n">2</span> and the status bar <span class="n">3</span> now show its size, layer count and number of path segments.
+
+<Image src={generated} alt="Generated orthogonal scaffold in the viewport" />
+
+## 4. Export a STEP solid
+
+<Image src={exportStep} alt="Export tab with the B-Rep STEP section" width={388} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
+
+<Steps>
+1. Click <span class="n">1</span> **Export**.
+2. Turn on <span class="n">2</span> **Combine filaments (union)** to fuse all filaments into one watertight solid. Leave it off to get separate overlapping tubes.
+3. Click <span class="n">3</span> **Export B-Rep STEP** and choose where to save the file.
+</Steps>
+
+The file contains exact cylinders, tori and planes, not a triangle mesh, so CAD tools and solvers read it without repair.
+
+<div style="clear:both"></div>
+
+## Next steps
+
+- Add silver electrodes and trim the terminals for a conduction simulation — in the same **CAD B-Rep · STEP** section.
+- Save the project from the **File** tab so that every parameter can be restored later.

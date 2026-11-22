@@ -1,0 +1,44 @@
+---
+title: File
+description: Open G-code, save and reopen projects, and read the statistics of the loaded part.
+sidebar:
+  order: 1
+---
+
+import Shot from '../../../components/Shot.astro';
+import fileTab from '../../../assets/shots/en/file-tab.png';
+
+<Shot src={fileTab} alt="File tab" side />
+
+The <span class="n">1</span> **File** tab manages the project file and the G-code you open.
+
+### <span class="n">2</span> Project file
+
+A project file keeps every structure of the project with all its parameters, so the work can be reopened exactly as it was left.
+
+- **Open** — open a saved project.
+- **Save** — write the project to its current file.
+- **Save As** — choose a new file name. Use it for the first save: until then the panel says *No file path yet*.
+- **Autosave to current project file** — save automatically every *N* minutes, but only when there are unsaved changes.
+
+The status at the top right of the card reads **Unsaved** while there are changes that are not on disk yet.
+
+### <span class="n">3</span> Open
+
+**Open G-code…** loads a toolpath from your slicer or printer. You can also drag a `.gcode` file onto the window.
+
+An imported file becomes a structure of the project, like a generated scaffold. Inspect it on the [G-code](/tabs/gcode/) tab.
+
+### <span class="n">4</span> Statistics
+
+The number of layers and path segments of the active structure, and its extent along X, Y and Z in millimetres.
+
+<div class="clear"></div>
+
+### Mass & geometry properties
+
+Further down, the same card as on the [Build](/tabs/build/#mass-and-geometry) tab: path length, surface area, volume and estimated weight. **All Extrusions** counts every extruded segment, **Infill Only** counts infill segments only. Choose the ink density from the presets or enter it under **Custom**.
+
+### Mouse
+
+A reminder of the viewport controls: left drag orbits, middle drag pans, the wheel zooms.

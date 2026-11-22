@@ -1,0 +1,13 @@
+---
+// A documentation screenshot. Shots are captured at 2× scale, so a panel
+// shot is shown at half its pixel width (sharp on high-DPI screens).
+// `side` floats a narrow panel shot to the right of the text that follows.
+import { Image } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+interface Props { src: ImageMetadata; alt: string; side?: boolean }
+const { src, alt, side = false } = Astro.props;
+---
+{side
+  ? <Image src={src} alt={alt} width={Math.round(src.width / 2)} densities={[1, 2]} class="shot shot-side" />
+  : <Image src={src} alt={alt} class="shot" />}

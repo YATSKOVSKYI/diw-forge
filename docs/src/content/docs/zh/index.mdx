@@ -1,0 +1,31 @@
+---
+title: DIW Forge
+description: 设计、仿真并导出直写成型（DIW）点阵支架。
+template: splash
+hero:
+  tagline: 在一个桌面应用中设计 DIW 点阵支架、估算其电导率，并导出精确的 CAD 几何体和 G-code。
+  actions:
+    - text: 创建第一个支架
+      link: /zh/start/first-scaffold/
+      icon: right-arrow
+    - text: 界面概览
+      link: /zh/start/interface/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <Card title="生成" icon="puzzle">
+    根据实测尺寸（长度、宽度、丝材直径、间距和层数）生成正交、菱形和蜂窝点阵。
+  </Card>
+  <Card title="导出" icon="document">
+    精确的 B-Rep STEP（圆柱面、环面、平面），可融合丝材并添加银电极；另可导出 STL、OBJ 和可直接打印的 G-code。
+  </Card>
+  <Card title="分析" icon="setting">
+    编辑参数时实时显示有效电导率 σ<sub>eff</sub>/σ<sub>s</sub>，内置体素 FEM 求解器，并可查看 ANSYS 结果。
+  </Card>
+  <Card title="发表" icon="pencil">
+    带尺寸标注的图表和参数表，可直接用于论文。
+  </Card>
+</CardGrid>

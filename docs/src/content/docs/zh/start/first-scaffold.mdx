@@ -1,0 +1,81 @@
+---
+title: 第一个支架
+description: 约五分钟内生成 20 × 20 mm 正交点阵并导出为 STEP 实体。
+sidebar:
+  order: 2
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+import { Image } from 'astro:assets';
+import buildTab from '../../../../assets/shots/zh/build-tab.png';
+import buildStructure from '../../../../assets/shots/zh/build-structure.png';
+import buildGenerate from '../../../../assets/shots/zh/build-generate.png';
+import generated from '../../../../assets/shots/zh/generated-model.png';
+import exportStep from '../../../../assets/shots/zh/export-step.png';
+
+本教程将生成默认支架——六层、20 × 20 mm 的正交网格——并将其导出为可在 SolidWorks、SpaceClaim、FreeCAD 和 ANSYS 中打开的实体。
+
+## 1. 选择拓扑结构
+
+<Image src={buildTab} alt="构建选项卡中的拓扑结构选择" width={388} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
+
+<Steps>
+1. 在活动栏中点击 <span class="n">1</span> **构建**。
+2. 在 <span class="n">2</span> **拓扑结构** 中保留 **正交网格**。
+   **菱形网格** 和 **蜂窝结构** 的设置方式相同。
+</Steps>
+
+下方的 **有效电导率** 卡片会随参数变化实时更新，目前可以不用理会。
+
+<div style="clear:both"></div>
+
+## 2. 设置尺寸
+
+<Image src={buildStructure} alt="构建选项卡中的结构和丝材部分" width={336} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
+
+<Steps>
+1. 在 <span class="n">1</span> **结构** 中输入零件的长度 *L* 和宽度 *W*。
+2. 在 <span class="n">2</span> **丝材** 中输入丝材直径 *d* 和丝材间距 *h*<sub>p</sub>。
+3. 再往下，**图层** 部分设置层数和层高 *h*<sub>ℓ</sub>。
+</Steps>
+
+<Aside>
+参数旁的锁图标可将其固定：体积求解器和 **建议** 只调整未锁定的参数。
+</Aside>
+
+<div style="clear:both"></div>
+
+## 3. 生成
+
+<Image src={buildGenerate} alt="构建选项卡底部的生成和建议按钮" width={336} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
+
+<Steps>
+1. 将检查器滚动到底部。
+2. 点击 <span class="n">1</span> **生成**。
+3. 如果状态行提示各层无法整齐排布，点击 <span class="n">2</span> **建议**：间距会调整为恰好适合零件的最接近值，然后再次生成。
+</Steps>
+
+<div style="clear:both"></div>
+
+模型显示在视口 <span class="n">1</span> 中。结构卡片 <span class="n">2</span> 和状态栏 <span class="n">3</span> 会显示其尺寸、层数和路径段数。
+
+<Image src={generated} alt="视口中生成的正交支架" />
+
+## 4. 导出 STEP 实体
+
+<Image src={exportStep} alt="导出选项卡中的 B-Rep STEP 部分" width={388} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
+
+<Steps>
+1. 点击 <span class="n">1</span> **导出**。
+2. 打开 <span class="n">2</span> **合并丝材（布尔并集）**，将所有丝材融合为一个封闭实体。关闭时得到相互重叠的独立管体。
+3. 点击 <span class="n">3</span> **导出 B-Rep STEP**，选择保存位置。
+</Steps>
+
+文件中是精确的圆柱面、环面和平面，而不是三角网格，因此 CAD 软件和求解器无需修复即可读取。
+
+<div style="clear:both"></div>
+
+## 下一步
+
+- 在同一 **CAD B-Rep · STEP** 部分中，可以添加银电极并修剪端部，用于导电仿真。
+- 在 **文件** 选项卡中保存项目，以便日后恢复所有参数。
