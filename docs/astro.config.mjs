@@ -5,6 +5,7 @@ import starlight from '@astrojs/starlight';
 const t = (en, ru, zh) => ({ label: en, translations: { ru, 'zh-CN': zh } });
 
 export default defineConfig({
+  site: 'https://diw-forge.pages.dev',
   integrations: [
     starlight({
       title: 'DIW Forge',
