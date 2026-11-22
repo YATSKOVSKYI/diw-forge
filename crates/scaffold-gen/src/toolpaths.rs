@@ -2715,7 +2715,7 @@ mod tests {
 
     // ── Honeycomb ───────────────────────────────────────────────────────────
     //
-    // The reference is `HoneyCumb1.0-Gcode.gcode`: the structure that was
+    // The reference is `examples/gcode/honeycomb-1.0.gcode`: the structure that was
     // printed, then meshed and solved in Maxwell.  Measured off its layer 1 and
     // layer 2 (medial-axis traces, so vertex rounding makes every length read
     // ~1 % short of the ideal centre line):

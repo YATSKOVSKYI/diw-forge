@@ -1,3 +1,15 @@
+# Rust
 /target
 
+# Local scratch and generated diagnostics
+/repro/
+/scratch/
 diag_full_fuse.step
+*.log
+__pycache__/
+*.pyc
+
+# Editor / assistant tooling
+/.claude/
+.vscode/
+.idea/
