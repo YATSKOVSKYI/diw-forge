@@ -14,7 +14,9 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "DIW Forge",
+        "visible": false,
         "width": 1440,
         "height": 900,
         "minWidth": 1024,
@@ -28,6 +30,22 @@
           "effects": ["mica"],
           "state": "active"
         }
+      },
+      {
+        "label": "splash",
+        "title": "DIW Forge",
+        "url": "splash.html",
+        "width": 960,
+        "height": 480,
+        "center": true,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "decorations": false,
+        "shadow": true,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force_high_performance_gpu --ignore-gpu-blocklist --use-angle=d3d11 --enable-gpu-rasterization --enable-oop-rasterization --enable-zero-copy"
       }
     ],
     "security": {

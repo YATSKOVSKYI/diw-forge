@@ -177,30 +177,40 @@ def ceramic(name, glow=0.0):
     nt.links.new(big.outputs['Fac'], rgh.inputs['Value'])
     nt.links.new(rgh.outputs['Result'], bsdf.inputs['Roughness'])
     if glow > 0:
-        # streaks of current: long noise along the filaments, thresholded
-        streak = nt.nodes.new('ShaderNodeTexNoise')
-        streak.inputs['Scale'].default_value = 0.22
-        streak.inputs['Detail'].default_value = 2.0
-        nt.links.new(tc.outputs['Object'], streak.inputs['Vector'])
-        mask = nt.nodes.new('ShaderNodeMapRange')
-        mask.inputs['From Min'].default_value = 0.58
-        mask.inputs['From Max'].default_value = 0.72
-        nt.links.new(streak.outputs['Fac'], mask.inputs['Value'])
-        # glow only on the sides/underside facing the neighbouring layer
-        geo = nt.nodes.new('ShaderNodeNewGeometry')
+        # Current flowing along Y: saw-tooth pulses travel along the legs that
+        # run parallel to the current; each leg carries a different share
+        # (1-D noise across Y), like the current distribution in the lattice.
         sep = nt.nodes.new('ShaderNodeSeparateXYZ')
-        nt.links.new(geo.outputs['Normal'], sep.inputs['Vector'])
-        side = nt.nodes.new('ShaderNodeMapRange')
-        side.inputs['From Min'].default_value = 0.6
-        side.inputs['From Max'].default_value = -0.2
-        nt.links.new(sep.outputs['Z'], side.inputs['Value'])
+        nt.links.new(tc.outputs['Object'], sep.inputs['Vector'])
+        wave = nt.nodes.new('ShaderNodeTexWave')
+        wave.wave_type = 'BANDS'
+        wave.bands_direction = 'Y'
+        wave.wave_profile = 'SAW'
+        wave.inputs['Scale'].default_value = 0.045
+        wave.inputs['Distortion'].default_value = 0.6
+        wave.inputs['Detail'].default_value = 0.0
+        nt.links.new(tc.outputs['Object'], wave.inputs['Vector'])
+        pulse = nt.nodes.new('ShaderNodeMath'); pulse.operation = 'POWER'
+        pulse.inputs[1].default_value = 2.2
+        nt.links.new(wave.outputs['Fac'], pulse.inputs[0])
+        # per-leg share: noise sampled on (x, 0, 0)
+        comb = nt.nodes.new('ShaderNodeCombineXYZ')
+        nt.links.new(sep.outputs['X'], comb.inputs['X'])
+        legn = nt.nodes.new('ShaderNodeTexNoise')
+        legn.inputs['Scale'].default_value = 0.35
+        nt.links.new(comb.outputs['Vector'], legn.inputs['Vector'])
+        share = nt.nodes.new('ShaderNodeMapRange')
+        share.inputs['From Min'].default_value = 0.5
+        share.inputs['From Max'].default_value = 0.64
+        share.inputs['To Min'].default_value = 0.0
+        nt.links.new(legn.outputs['Fac'], share.inputs['Value'])
         mul = nt.nodes.new('ShaderNodeMath'); mul.operation = 'MULTIPLY'
-        nt.links.new(mask.outputs['Result'], mul.inputs[0])
-        nt.links.new(side.outputs['Result'], mul.inputs[1])
+        nt.links.new(pulse.outputs['Value'], mul.inputs[0])
+        nt.links.new(share.outputs['Result'], mul.inputs[1])
         strength = nt.nodes.new('ShaderNodeMath'); strength.operation = 'MULTIPLY'
         strength.inputs[1].default_value = glow
         nt.links.new(mul.outputs['Value'], strength.inputs[0])
-        bsdf.inputs['Emission Color'].default_value = (1.0, 0.55, 0.08, 1)
+        bsdf.inputs['Emission Color'].default_value = (1.0, 0.42, 0.04, 1)
         nt.links.new(strength.outputs['Value'], bsdf.inputs['Emission Strength'])
     nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])
     return m
@@ -220,10 +230,10 @@ def glass_mat():
     smudge.inputs['Roughness'].default_value = 0.65
     nt.links.new(tc.outputs['Object'], smudge.inputs['Vector'])
     rr = nt.nodes.new('ShaderNodeMapRange')
-    rr.inputs['From Min'].default_value = 0.45
-    rr.inputs['From Max'].default_value = 0.75
+    rr.inputs['From Min'].default_value = 0.55
+    rr.inputs['From Max'].default_value = 0.8
     rr.inputs['To Min'].default_value = 0.015
-    rr.inputs['To Max'].default_value = 0.45
+    rr.inputs['To Max'].default_value = 0.22
     nt.links.new(smudge.outputs['Fac'], rr.inputs['Value'])
     # fingerprint whorls: fine wave rings modulating roughness locally
     wave = nt.nodes.new('ShaderNodeTexWave')
@@ -297,15 +307,19 @@ def plastic(name, color, rough=0.25, transmission=0.0):
     return m
 
 M_CER = ceramic('Ceramic')
-M_CER_GLOW = ceramic('CeramicCurrent', glow=9.0)
+_glow_cache = {}
+def current_mat(level):
+    level = round(level, 1)
+    if level not in _glow_cache:
+        _glow_cache[level] = ceramic(f'CeramicCurrent{level}', glow=level)
+    return _glow_cache[level]
 M_GLASS = glass_mat()
 M_STEEL = metal('Steel', (0.74, 0.74, 0.76, 1), 0.3)
-M_BRASS = metal('Hub', (0.42, 0.43, 0.45, 1), 0.34)
+M_BRASS = metal('Hub', (0.48, 0.5, 0.54, 1), 0.3)
 M_BARREL = plastic('Barrel', (0.9, 0.92, 0.94, 1), rough=0.12, transmission=0.85)
 M_FLOOR = plastic('Floor', (0.003, 0.003, 0.0035, 1), rough=0.38)
 
 # ── Lattice ────────────────────────────────────────────────────────────────────
-glow_layers = {1, 3, 4}
 tip = None
 for k in range(LAYERS):
     z = Z0 + k * HL
@@ -316,7 +330,11 @@ for k in range(LAYERS):
         tip = pts[-1]
         # fresh filament bends up into the nozzle orifice
         tail = [tip + Vector((0, 0, 0.12)), tip + Vector((0, 0, 0.34))]
-    make_tube(f'Layer{k + 1}', pts, D / 2, M_CER_GLOW if k in glow_layers else M_CER, tail)
+    # legs along Y carry the current (electrodes on the ±Y faces); the
+    # freshly printed top layer is not yet part of the conducting network
+    carries = (k % 2 == 1) and not last
+    mat = current_mat(4.2) if carries else M_CER
+    make_tube(f'Layer{k + 1}', pts, D / 2, mat, tail)
 
 # ── Glass plate ───────────────────────────────────────────────────────────────
 bpy.ops.mesh.primitive_cube_add(size=1, location=(1.5, 0, -0.55))
@@ -392,11 +410,11 @@ def aim(ob, target):
 
 key = area('Key', (-30, -26, 38), (0, 0, 0), 26, 1.1e4, (1.0, 0.96, 0.9), size_y=12); aim(key, (0, 0, 0))
 key.data.spread = math.radians(38)   # pool of light on the part, the floor falls off to black
-rim = area('Rim', (22, 34, 14), (0, 0, 0), 30, 2.2e4, (0.75, 0.85, 1.0), size_y=4); aim(rim, (0, 0, 2))
-warm = area('Warm', (26, -16, 3), (0, 0, 0), 14, 3.0e3, (1.0, 0.6, 0.2)); aim(warm, (0, 0, 1))
+rim = area('Rim', (22, 34, 30), (0, 0, 0), 30, 1.4e4, (0.75, 0.85, 1.0), size_y=4); aim(rim, (0, 0, 2))
+warm = area('Warm', (26, -16, 3), (0, 0, 0), 14, 1.6e3, (1.0, 0.6, 0.2)); aim(warm, (0, 0, 1))
 # big soft panel behind the part, at the mirror angle of the camera: its
 # reflection in the glass is what reveals smudges and fingerprints
-back = area('Back', (60, 74, 30), (0, 0, 0), 60, 9.0e3, (0.92, 0.94, 1.0), size_y=26); aim(back, (0, 0, -0.5))
+back = area('Back', (60, 74, 46), (0, 0, 0), 60, 5.0e3, (0.92, 0.94, 1.0), size_y=26); aim(back, (0, 0, -0.5))
 strip = area('NozzleStrip', (-12, 10, 30), (0, 0, 0), 2, 2.0e3, (1, 1, 1), size_y=40); aim(strip, (nx, ny, nz + 15))
 
 world = bpy.data.worlds.new('World'); scene.world = world
@@ -418,7 +436,7 @@ haze.data.materials.append(hm)
 
 # ── Camera: low 3/4 view, lattice on the right two-thirds ──────────────────────
 cam_data = bpy.data.cameras.new('Camera')
-CAM_LENS, CAM_DIST, CAM_AZ, CAM_EL = 85, 118.0, -126.0, 21.0
+CAM_LENS, CAM_DIST, CAM_AZ, CAM_EL = 85, 132.0, -124.0, 30.0
 cam_data.lens = CAM_LENS
 cam_data.dof.use_dof = True
 cam_data.dof.aperture_fstop = 1.8
@@ -428,7 +446,7 @@ az, el = math.radians(CAM_AZ), math.radians(CAM_EL)
 cam.location = focus + CAM_DIST * Vector((math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)))
 # aim left of the part along the image's horizontal, so the part sits in the right half
 right = Vector((-math.sin(az), math.cos(az), 0))
-aim(cam, focus - right * 9.5 + Vector((0, 0, 5.5)))
+aim(cam, focus - right * 11.0 + Vector((0, 0, 6.0)))
 cam_data.dof.focus_distance = (cam.location - focus).length
 scene.camera = cam
 
