@@ -1,5 +1,5 @@
 //! Export the honeycomb reference structure as G-code, for comparison against
-//! the imprint it was reverse-engineered from (`HoneyCumb1.0-Gcode.gcode` in the
+//! the imprint it was reverse-engineered from (`examples/gcode/honeycomb-1.0.gcode` in the
 //! repository root — the structure that was printed and solved in Maxwell).
 //!
 //! ```text

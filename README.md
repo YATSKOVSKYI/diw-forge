@@ -110,7 +110,7 @@ npx tauri build    # build an installer
 2. Click **Generate**.
 3. Open **Export**, turn on **Combine filaments (union)** and click **Export B-Rep STEP**.
 
-The full walk-through, with screenshots, is in the [documentation](docs/).
+The full walk-through, with screenshots, is in the [documentation](docs/). Sample toolpaths to open are in [`examples/gcode`](examples/gcode).
 
 ## Documentation
 
@@ -148,6 +148,7 @@ All screenshots in the guide are generated from the app by `npm run shots`, so t
 | `crates/mesh-gen`, `crates/mesh-export` | Tube meshes, STL / OBJ / faceted STEP |
 | `tauri-app` | Desktop app: React + Three.js front end, Tauri 2 back end |
 | `docs` | User guide (Starlight) and brand assets |
+| `examples/gcode` | Sample toolpaths |
 
 ## Citing
 
