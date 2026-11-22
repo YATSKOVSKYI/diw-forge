@@ -72,7 +72,8 @@ export function ProjectView() {
               {projectName}
             </h1>
             <p className="text-[12px] text-muted-foreground mt-0.5">
-              {t("project.structures_count", { count: structures.length })} ·
+              {t("project.structures_count", { count: structures.length })}
+              {" · "}
               {t("project.params_and_geometry")}
             </p>
           </div>
@@ -100,7 +101,7 @@ export function ProjectView() {
         {/* ── Comparison table ───────────────────────────────────────────── */}
         <div className="rounded-xl border border-border/60 overflow-hidden bg-card/40 shadow-sm">
           <div className="overflow-x-auto thin-scroll">
-            <table className="w-full border-collapse text-[12px]">
+            <table data-doc="projecttable" className="w-full border-collapse text-[12px]">
               <thead>
                 <tr className="bg-secondary/40">
                   <th className="sticky left-0 z-10 bg-secondary/60 backdrop-blur-sm text-left font-medium text-muted-foreground px-3 py-2.5 min-w-[150px] border-b border-border/60">
@@ -159,9 +160,11 @@ export function ProjectView() {
                   >
                     <td className="sticky left-0 z-10 bg-card/80 backdrop-blur-sm px-3 py-1.5 font-medium text-foreground/85 whitespace-nowrap">
                       <span className="inline-flex items-baseline gap-1.5">
-                        <span>{row.sym}</span>
+                        <span>{row.labelKey ? t(row.labelKey) : row.sym}</span>
                         {row.unit && (
-                          <span className="text-[10px] text-muted-foreground/70">{row.unit}</span>
+                          <span className="text-[10px] text-muted-foreground/70">
+                            {row.unit === "layers" ? t("project.unit_layers") : row.unit}
+                          </span>
                         )}
                       </span>
                     </td>
@@ -173,7 +176,9 @@ export function ProjectView() {
                           s.id === activeId ? "bg-primary/[0.06]" : "",
                         )}
                       >
-                        {row.get(s)}
+                        {row.labelKey === "project.row_source" || row.labelKey === "project.row_pattern"
+                          ? t(`project.val_${row.get(s).toLowerCase()}`, { defaultValue: row.get(s) })
+                          : row.get(s)}
                       </td>
                     ))}
                   </tr>

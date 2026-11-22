@@ -107,7 +107,7 @@ export function StructureBar() {
   }
 
   return (
-    <div className="h-[80px] shrink-0 flex items-stretch gap-2 px-3 glass border-b border-border/50 select-none">
+    <div data-doc="structurebar" className="h-[80px] shrink-0 flex items-stretch gap-2 px-3 glass border-b border-border/50 select-none">
       {/* ── Project cluster ───────────────────────────────────────────────── */}
       <button
         type="button"
@@ -173,7 +173,7 @@ export function StructureBar() {
                 onClick={() => handleSelect(s.id)}
                 className={cn(
                   "group relative flex items-center gap-2 h-[54px] pl-1 pr-2 rounded-xl border cursor-pointer shrink-0",
-                  "transition-colors duration-150 w-[190px] border-border/50 bg-card/40",
+                  "transition-colors duration-150 w-[224px] border-border/50 bg-card/40",
                   "hover:bg-card/70 hover:border-border",
                   dragOverId === s.id && dragId.current && dragId.current !== s.id
                     ? "ring-2 ring-primary/50"
@@ -211,7 +211,7 @@ export function StructureBar() {
                 </div>
 
                 {/* Name + params */}
-                <div className="relative z-[1] flex-1 min-w-0 pr-6">
+                <div className="relative z-[1] flex-1 min-w-0 pr-4 flex flex-col justify-center">
                   {editingId === s.id ? (
                     <input
                       autoFocus
@@ -243,7 +243,7 @@ export function StructureBar() {
                     <span>⌀{p.filament_diameter.toFixed(2)}</span>
                   </p>
                   {!s.parsed && (
-                    <span className="text-[8.5px] text-muted-foreground/60 uppercase tracking-wide">
+                    <span className="block text-[9px] leading-tight text-muted-foreground/70 uppercase tracking-wide whitespace-nowrap truncate">
                       {t("structure.not_generated")}
                     </span>
                   )}

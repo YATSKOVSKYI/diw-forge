@@ -608,7 +608,7 @@ export function ScaffoldTab() {
       // Sync the viewport tube diameter to the scaffold's filament diameter so
       // the user doesn't have to manually match it in the Render tab.
       setTube({ diameter: params.filament_diameter });
-      setStatus({ ok: true, msg: `Generated · ${result.segments.length} segments · ${result.layer_count} layers` });
+      setStatus({ ok: true, msg: t("scaffold.generated_status", { segments: result.segments.length, layers: result.layer_count }) });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
     }
@@ -624,7 +624,7 @@ export function ScaffoldTab() {
       rememberGenerated(result, latest);
       setLoaded(`Scaffold ${latest.structure_length}×${latest.structure_width} mm`, result);
       setTube({ diameter: latest.filament_diameter });
-      setStatus({ ok: true, msg: `Generated · ${result.segments.length} segments · ${result.layer_count} layers` });
+      setStatus({ ok: true, msg: t("scaffold.generated_status", { segments: result.segments.length, layers: result.layer_count }) });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
     }
@@ -640,12 +640,12 @@ export function ScaffoldTab() {
       const unlocked = SOLVE_KEYS.filter((key) => !lockedParams[key]);
       if (Number.isFinite(targetVolume) && targetVolume > 0 && unlocked.length > 0) {
         solveForTargetVolume(targetVolume);
-        setStatus({ ok: true, msg: `Suggested ${solveVariable} for ${targetVolume.toFixed(3)} cm³ target volume` });
+        setStatus({ ok: true, msg: t("scaffold.suggested_status", { variable: solveVariable, volume: targetVolume.toFixed(3) }) });
         return;
       }
 
       if (lockedParams.spacing) {
-        setStatus({ ok: false, msg: "Spacing is locked, so Suggest cannot change the clean-tile pitch. Unlock Spacing or use target volume solving." });
+        setStatus({ ok: false, msg: t("scaffold.suggest_locked") });
         return;
       }
 
@@ -1166,36 +1166,36 @@ export function ScaffoldTab() {
 
           {/* Calculations Grid */}
           <div className="grid grid-cols-2 gap-2 bg-card/30 p-2.5 rounded-xl border border-border/40">
-            <div className="space-y-0.5">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                <Ruler className="w-3.5 h-3.5 text-primary/80" /> {t("scaffold.path_length")}
+            <div className="flex flex-col justify-between gap-0.5 min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
+                <Ruler className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("scaffold.path_length")}
               </p>
               <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
                 {totalLengthM.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.m")}</span>
               </p>
             </div>
 
-            <div className="space-y-0.5">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                <Activity className="w-3.5 h-3.5 text-primary/80" /> {t("scaffold.surface_area")}
+            <div className="flex flex-col justify-between gap-0.5 min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
+                <Activity className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("scaffold.surface_area")}
               </p>
               <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
                 {surfaceAreaCm2.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm2")}</span>
               </p>
             </div>
 
-            <div className="space-y-0.5">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                <Scale className="w-3.5 h-3.5 text-primary/80" /> {t("scaffold.volume")}
+            <div className="flex flex-col justify-between gap-0.5 min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
+                <Scale className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("scaffold.volume")}
               </p>
               <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
                 {volumeCm3.toFixed(3)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm3")}</span>
               </p>
             </div>
 
-            <div className="space-y-0.5">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                <Scale className="w-3.5 h-3.5 text-primary/80" /> {t("scaffold.est_weight")}
+            <div className="flex flex-col justify-between gap-0.5 min-w-0">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
+                <Scale className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("scaffold.est_weight")}
               </p>
               <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
                 {massGrams.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.g")}</span>
@@ -1512,10 +1512,10 @@ export function ScaffoldTab() {
 
       {/* ── Actions ─────────────────────────────────────────────────────────── */}
       <Section>
-        <div className="grid grid-cols-3 gap-1.5">
-          <Button variant="primary" size="md" icon={<Play className="w-3.5 h-3.5" />} onClick={generate} disabled={isRadiusInvalid}>
-            {t("scaffold.generate")}
-          </Button>
+        <Button variant="primary" size="md" full icon={<Play className="w-3.5 h-3.5" />} onClick={generate} disabled={isRadiusInvalid}>
+          {t("scaffold.generate")}
+        </Button>
+        <div className="grid grid-cols-2 gap-1.5 mt-1.5">
           <Button
             variant="outline" size="md"
             icon={<Sparkles className="w-3.5 h-3.5" />}
@@ -1557,11 +1557,13 @@ export function ScaffoldTab() {
 function PreviewLine({ ok, text }: { ok: boolean; text: string }) {
   return (
     <p className={cn(
-      "text-[12px] font-mono flex items-center gap-1.5",
+      "text-[11px] tabular-nums flex items-start gap-1.5 leading-snug",
       ok ? "text-foreground/85" : "text-warning",
     )}>
-      <span className="text-[10px]">{ok ? "✓" : "⚠"}</span>
-      {text}
+      {ok
+        ? <CheckCircle2 className="w-3 h-3 mt-[2px] shrink-0 text-success" />
+        : <AlertCircle className="w-3 h-3 mt-[2px] shrink-0" />}
+      <span className="min-w-0">{text}</span>
     </p>
   );
 }

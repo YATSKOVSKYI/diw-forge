@@ -64,7 +64,7 @@ export function Segmented<T extends string>({
               aria-pressed={active}
               onClick={() => onChange(opt.value)}
               className={cn(
-                "rounded-md px-1.5 py-1 text-center text-[9px] font-semibold leading-snug transition-all focus:outline-none",
+                "min-w-0 rounded-md px-1.5 py-1 text-center text-[9px] font-semibold leading-snug transition-all focus:outline-none [overflow-wrap:anywhere]",
                 opt.disabled && "cursor-not-allowed opacity-40",
                 active
                   ? "bg-primary text-primary-foreground shadow-sm"

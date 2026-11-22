@@ -548,7 +548,6 @@ export function FemTab() {
   const [expandErrors, setExpandErrors] = useState(false);
   const [copied, setCopied] = useState(false);
   const trimControlsAvailable = true;
-  const fuseControlsAvailable = false;
   const trimActive = trimControlsAvailable && scaffold.trim_enabled && scaffold.trim_applied;
 
   const handleCopyDump = () => {
@@ -995,13 +994,6 @@ export function FemTab() {
             )}
           </>
         )}
-        <Switch
-          label={t("fem.fuse_layers")}
-          hint={t("fem.fuse_layers_hint")}
-          checked={false}
-          onChange={() => setScaffold({ fuse_layers: false })}
-          disabled={!fuseControlsAvailable}
-        />
       </Section>
 
       {/* ── Trimming Diagnostics Panel ────────────────────────────────────────── */}
