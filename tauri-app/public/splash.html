@@ -1,0 +1,50 @@
+<!doctype html>
+<!--
+  Splash screen shown while DIW Forge starts (window "splash" in tauri.conf.json).
+  The picture is rendered in Blender (docs/brand/blender) and set by
+  docs/brand/banner.py; the status line and progress bar are live.
+  The main window calls `splash_done` once its first frame is painted.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>DIW Forge</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0e0f13; user-select: none; cursor: default; }
+    body { font: 12px/1.4 Inter, "Segoe UI", system-ui, sans-serif; color: #c9ccd3; }
+    .art { position: fixed; inset: 0; background: #0e0f13 url("splash/splash.jpg") center / cover no-repeat; }
+    .bar { position: fixed; left: 0; right: 0; bottom: 0; height: 44px; padding: 0 26px;
+           display: flex; align-items: center; justify-content: space-between; gap: 16px;
+           background: linear-gradient(to top, rgba(10, 11, 14, .92), rgba(10, 11, 14, .55)); }
+    .status { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .status span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .meta { color: #7d828d; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .track { position: fixed; left: 0; right: 0; bottom: 44px; height: 2px; background: rgba(255, 255, 255, .06); overflow: hidden; }
+    .track i { position: absolute; top: 0; bottom: 0; width: 28%; left: -28%;
+               background: linear-gradient(90deg, transparent, #f6b400 40%, #ffd040 60%, transparent);
+               animation: run 1.6s cubic-bezier(.45, 0, .25, 1) infinite; }
+    @keyframes run { to { left: 100%; } }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #f6b400; flex: none;
+           box-shadow: 0 0 8px #f6b400; animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: .35; } }
+    @media (prefers-reduced-motion: reduce) { .track i, .dot { animation: none; } .track i { left: 0; width: 100%; opacity: .5; } }
+  </style>
+</head>
+<body data-tauri-drag-region>
+  <div class="art" data-tauri-drag-region></div>
+  <div class="track"><i></i></div>
+  <div class="bar" data-tauri-drag-region>
+    <div class="status"><b class="dot"></b><span id="status">Loading workspace…</span></div>
+    <div class="meta"><span id="version">DIW Forge</span> · © 2026 Dmytro Yatskovskyi</div>
+  </div>
+  <script>
+    // Version from the backend; the splash works without it (e.g. in a browser).
+    const invoke = window.__TAURI_INTERNALS__?.invoke;
+    if (invoke) invoke('app_version').then((v) => { document.getElementById('version').textContent = 'Version ' + v; }).catch(() => {});
+    // Honest, coarse stages: the window cannot see the real progress of the
+    // main webview, so it only says what is generally happening by now.
+    const stages = [[0, 'Loading workspace…'], [1800, 'Preparing the 3D viewport…'], [4500, 'Almost ready…']];
+    for (const [ms, text] of stages) setTimeout(() => { document.getElementById('status').textContent = text; }, ms);
+  </script>
+</body>
+</html>
