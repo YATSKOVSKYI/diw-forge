@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/brand/banner.png" alt="DIW Forge — design, predict and export direct-ink-written lattice scaffolds" width="100%">
+  <img src="docs/brand/banner.jpg" alt="DIW Forge — design, predict and export direct-ink-written lattice scaffolds" width="100%">
 </p>
 
 <p align="center">
@@ -36,7 +36,8 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 
 - **From measurements to model** — enter *L*, *W*, *d*, *h*<sub>p</sub>, *h*<sub>ℓ</sub> and the layer count; get the toolpath, the solid and its mass properties.
 - **Predict before you print** — the effective conductivity σ<sub>eff</sub>/σ<sub>s</sub> updates as you edit, with an explanation of *why*.
-- **Exact geometry, no CAD clean-up** — B-Rep STEP made of true cylinders, tori and planes, fused into one solid and trimmed for electrodes.
+- **FEM-ready model for ANSYS** — one fused, watertight STEP solid with flat trimmed terminals and silver electrodes as separate bodies: import it into ANSYS, SpaceClaim or SolidWorks and assign boundary conditions, with no CAD clean-up.
+- **Exact geometry** — true cylinders, tori and planes, not a triangle mesh.
 - **Ready for the paper** — dimensioned vector figures and parameter tables in the journal's style.
 
 ## Features
