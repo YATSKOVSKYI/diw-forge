@@ -16,3 +16,8 @@ dist-ssr
 # Tauri build artefacts
 src-tauri/target
 src-tauri/gen
+
+# TypeScript build info and files emitted from vite.config.ts
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
