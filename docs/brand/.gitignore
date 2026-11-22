@@ -1,0 +1,3 @@
+# raw Cycles output; regenerate with banner_scene.py, post.py turns it into render.png
+blender/render_raw.png
+blender/*.blend1
