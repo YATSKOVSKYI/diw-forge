@@ -1,0 +1,165 @@
+<p align="center">
+  <img src="docs/brand/banner.png" alt="DIW Forge — design, predict and export direct-ink-written lattice scaffolds" width="100%">
+</p>
+
+<p align="center">
+  <b>Design, predict and export direct-ink-written lattice scaffolds.</b><br>
+  A desktop workbench for researchers who print conductive ceramic lattices — graphene, SiC and other pastes —<br>
+  from measured dimensions to exact CAD geometry, conductivity estimates, FEM and publication figures.
+</p>
+
+<p align="center">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-F6B400?style=flat-square">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-14161B?style=flat-square">
+  <img alt="Rust" src="https://img.shields.io/badge/core-Rust-14161B?style=flat-square&logo=rust">
+  <img alt="Tauri" src="https://img.shields.io/badge/app-Tauri%202-14161B?style=flat-square&logo=tauri">
+  <img alt="Languages" src="https://img.shields.io/badge/UI-EN%20%C2%B7%20RU%20%C2%B7%20ZH-14161B?style=flat-square">
+</p>
+
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="docs/">Documentation</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#citing">Citing</a>
+</p>
+
+---
+
+<p align="center">
+  <img src="docs/src/assets/shots/en/generated-model.png" alt="DIW Forge main window with a generated orthogonal scaffold" width="92%">
+</p>
+
+## Why DIW Forge
+
+Modelling a direct-ink-written lattice for simulation usually means drawing hundreds of filaments by hand in CAD, waiting minutes for boolean unions that often fail on thin overlaps, and repeating everything when the pitch changes. DIW Forge builds the lattice **from the print path itself** — the same continuous U-meanders the printer lays down — and turns it into an exact, watertight solid in seconds.
+
+- **From measurements to model** — enter *L*, *W*, *d*, *h*<sub>p</sub>, *h*<sub>ℓ</sub> and the layer count; get the toolpath, the solid and its mass properties.
+- **Predict before you print** — the effective conductivity σ<sub>eff</sub>/σ<sub>s</sub> updates as you edit, with an explanation of *why*.
+- **Exact geometry, no CAD clean-up** — B-Rep STEP made of true cylinders, tori and planes, fused into one solid and trimmed for electrodes.
+- **Ready for the paper** — dimensioned vector figures and parameter tables in the journal's style.
+
+## Features
+
+### Lattice generator
+- **Orthogonal, diamond (±45°) and honeycomb** topologies, each layer one continuous meander as it is actually printed.
+- **Edge fit** — *centred* (keep the pitch) or *flush* (outer filaments on the boundary on all four sides).
+- Linked layer parameters: *H* = (*N* − 1)·*h*<sub>ℓ</sub> + *d*; U-turn placement, alternating orientation and direction, clean layer starts.
+- **Volumetric target design** — solve for spacing, diameter, size or layer count to hit a target volume, with lockable parameters.
+- G-code import with layer and feature filters, and **printer-ready G-code export** with a motion-by-motion preview.
+
+### Effective conductivity, live
+- Resistor-network model on the print-path centre lines, solved on every edit.
+- Exact decomposition **σ<sub>eff</sub>/σ<sub>s</sub> = φ · S · Ψ** — volume fraction, path-shape factor *S* = *U*/τ² and interlayer coupling Ψ = *K*<sub>f</sub>·β — so you see which parameter limits conduction.
+- Evaluated design changes (pitch, layer height, topology), each solved by the same model, with the constraints they violate.
+- Calibrated against FEM to within about **±7 %** across orthogonal, diamond and honeycomb lattices.
+
+### CAD export
+- **Native B-Rep STEP** (AP214) from [cadcore](https://crates.io/crates/cadcore), a boolean kernel written in Rust for these geometries — no OpenCascade.
+- **Fused union** of all filaments into one watertight solid, **trimmed terminals** with flat contact faces, and **silver electrodes** as separate bodies.
+- Opens cleanly in SolidWorks, SpaceClaim, FreeCAD, Rhino and ANSYS; STL, OBJ and faceted STEP for meshes.
+
+| Fuse + trim, 15 × 15 mm, 12 layers | DIW Forge | SolidWorks | SpaceClaim | FreeCAD 1.1 |
+|---|---:|---:|---:|---|
+| Orthogonal | **2.8 s** | 14.6 s | 208 s | no single solid |
+| Diamond | **4.7 s** | 19.7 s | 321 s | no single solid |
+| Honeycomb | **8.0 s** | 107 s | 362 s | no single solid |
+
+<sub>Time to a written STEP solid on the same workstation; volumes agree to 0.1 mm³. SolidWorks and SpaceClaim: one run each.</sub>
+
+### Simulation
+- Built-in **DC conduction FEM** (voxel-hex or tetrahedral mesh): resistance, total current, σ<sub>eff</sub>, potential and current-density fields, streamlines and cut planes.
+- **ANSYS results viewer** for Maxwell DC Conduction field exports: arrows, streamlines and slices on the native export grid, with charge-conservation checks — nothing interpolated into air.
+- **DIW print playback** with an animated syringe to check move order and travel before printing.
+
+### Publication figures
+- Top, front, isometric, layer-by-layer, assembly sequence, boundary-condition and current-field figures with *L*, *W*, *h*<sub>p</sub>, *H*, *h*<sub>ℓ</sub>, *d* dimensions.
+- One consistent publication look; export to **editable SVG**, transparent **PNG** up to 1200 dpi, or **PowerPoint** with native shapes.
+- Parameter tables for all structures of a project, copied as TSV or Markdown.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/src/assets/shots/en/figures-overview.png" alt="Figures tab: combined top and front view with dimensions"></td>
+    <td width="50%"><img src="docs/src/assets/shots/en/diw-simulation.png" alt="DIW print simulation with an animated syringe"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Dimensioned publication figure, exported as editable SVG</sub></td>
+    <td align="center"><sub>Print playback of the generated toolpath</sub></td>
+  </tr>
+</table>
+
+## Getting started
+
+### Install
+A Windows installer will be published on the [Releases](../../releases) page. On macOS and Linux, build from source — the app is cross-platform Tauri, but those builds are not yet tested.
+
+### Build from source
+Requirements: [Rust](https://rustup.rs) (stable), [Node.js](https://nodejs.org) 20+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+
+```bash
+git clone https://github.com/YATSKOVSKYI/diw-forge.git
+cd diw-forge/tauri-app
+npm install
+npx tauri dev      # run in development
+npx tauri build    # build an installer
+```
+
+### Your first scaffold
+1. Open **Build**, keep **Orthogonal Grid**, and set *L*, *W*, *d* and *h*<sub>p</sub>.
+2. Click **Generate**.
+3. Open **Export**, turn on **Combine filaments (union)** and click **Export B-Rep STEP**.
+
+The full walk-through, with screenshots, is in the [documentation](docs/).
+
+## Documentation
+
+The user guide covers every tab of the app in **English, Russian and Chinese**. Its sources are in [`docs/`](docs/); run it locally:
+
+```bash
+cd docs
+npm install
+npm run dev        # http://127.0.0.1:4321
+```
+
+All screenshots in the guide are generated from the app by `npm run shots`, so they always match the current interface in every language.
+
+## How it works
+
+```
+ measured dimensions ──► scaffold-gen ──► print path (continuous U-meanders)
+                                             │
+              ┌──────────────────────────────┼──────────────────────────────┐
+              ▼                              ▼                              ▼
+     conduction model               brep + cadcore                    gcode export
+   σeff/σs = φ·S·Ψ, live      cylinders · tori · planes,          printer profile,
+                               fuse → trim → electrodes            motion preview
+                                             │
+                                             ▼
+                              STEP ──► SolidWorks / SpaceClaim / ANSYS
+```
+
+| Crate | Role |
+|---|---|
+| `crates/scaffold-gen` | Lattice generator and the effective-conductivity model |
+| `crates/brep` | Exact B-Rep construction and STEP export on top of `cadcore` |
+| `crates/fem-solver` | Voxel and tetrahedral DC conduction solver |
+| `crates/gcode-parser` | G-code import |
+| `crates/mesh-gen`, `crates/mesh-export` | Tube meshes, STL / OBJ / faceted STEP |
+| `tauri-app` | Desktop app: React + Three.js front end, Tauri 2 back end |
+| `docs` | User guide (Starlight) and brand assets |
+
+## Citing
+
+If DIW Forge helps your research, please cite it. Machine-readable metadata is in [`CITATION.cff`](CITATION.cff); GitHub shows a **Cite this repository** button for it.
+
+## Contributing
+
+Bug reports and feature requests are welcome in [Issues](../../issues). When reporting a geometry or export problem, attach the project file (**File → Save As**) and the exported STEP if possible.
+
+## Author
+
+**Dmytro Yatskovskyi** — [@YATSKOVSKYI](https://github.com/YATSKOVSKYI)
+
+## License
+
+DIW Forge will be released under the MIT License.
