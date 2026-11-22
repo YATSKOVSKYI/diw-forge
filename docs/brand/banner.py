@@ -1,6 +1,6 @@
 """Composes the GitHub banner and social preview from the AI-generated art.
 
-src/banner-art.png  — background art (ChatGPT, no text), 2:1
+blender/render.png  — background art rendered by blender/banner_scene.py, 2:1
 src/mark-400.png    — the DIW Forge mark rendered from diw-forge-mark.svg
 Text is set here with Inter, never generated, so it is always crisp.
 
@@ -21,7 +21,7 @@ def font(size, weight):
     return f
 
 def compose(W, H, crop_box, out, scale):
-    art = Image.open('src/banner-art.png').convert('RGB').crop(crop_box).resize((W, H), Image.LANCZOS)
+    art = Image.open(ART).convert('RGB').crop(crop_box).resize((W, H), Image.LANCZOS)
     # darken the left side smoothly so the title reads on any part of the art
     shade = Image.new('L', (W, H))
     px = shade.load()
@@ -62,9 +62,10 @@ def compose(W, H, crop_box, out, scale):
     img.save(out, optimize=True)
     print(out, img.size)
 
-ART_W, ART_H = 1774, 887
+ART = 'blender/render.png'
+ART_W, ART_H = Image.open(ART).size
 # README banner 2.5:1 — crop a band out of the 2:1 art, keeping nozzle and scaffold
 bh = int(ART_W / 2.5)
-compose(1600, 640, (0, 60, ART_W, 60 + bh), 'banner.png', 1.0)
+compose(1600, 640, (0, int(ART_H * 0.12), ART_W, int(ART_H * 0.12) + bh), 'banner.png', 1.0)
 # GitHub social preview 1280×640 (2:1), full art
 compose(1280, 640, (0, 0, ART_W, ART_H), 'social-preview.png', 0.86)
