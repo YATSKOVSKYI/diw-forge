@@ -53,7 +53,8 @@ if (!(await cdpTargets())) {
 }
 let page = null;
 for (let i = 0; i < 60; i++) {
-  page = (await cdpTargets())?.find((t) => t.type === 'page' && /^https?:/.test(t.url));
+  // the main window, not the splash screen that is shown while it loads
+  page = (await cdpTargets())?.find((t) => t.type === 'page' && /^https?:/.test(t.url) && !/splash\.html/.test(t.url));
   if (page) break;
   await sleep(500);
 }
@@ -296,6 +297,7 @@ try {
     await sleep(800);
     for (const shot of shots) {
       if (only.length && !only.includes(shot.id)) continue;
+      if (shot.langs && !shot.langs.includes(lang)) continue;
       await capture(shot, lang, strings);
     }
   }
