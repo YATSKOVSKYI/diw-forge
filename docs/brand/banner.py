@@ -20,7 +20,10 @@ def font(size, weight):
         pass
     return f
 
-def compose(W, H, crop_box, out, scale):
+SUBTITLE = ('Generate lattice scaffolds and predict', 'their electrical conductivity')
+CHIPS = ['Lattice generation', 'Conductivity prediction', 'Exact CAD export', 'Publication figures']
+
+def compose(W, H, crop_box, out, scale, chips=True, lift=0):
     art = Image.open(ART).convert('RGB').crop(crop_box).resize((W, H), Image.LANCZOS)
     # darken the left side smoothly so the title reads on any part of the art
     shade = Image.new('L', (W, H))
@@ -41,15 +44,17 @@ def compose(W, H, crop_box, out, scale):
     small = font(int(21 * s), 500)
     # vertical layout centred on the image
     block_h = int(92 * s) + int(30 * s) + int(40 * s) * 2 + int(26 * s) + int(36 * s) * 2 + int(10 * s)
-    y = (H - block_h) // 2
+    if not chips:
+        block_h -= int(26 * s) + int(36 * s) * 2 + int(10 * s)
+    y = (H - block_h) // 2 - int(lift * s)
     img.paste(mark, (x0, y + int(4 * s)), mark)
     d.text((x0 + int(118 * s), y - int(6 * s)), 'DIW Forge', font=title, fill=(245, 246, 248))
     y += int(92 * s) + int(30 * s)
-    for line in ('Design, predict and export', 'direct-ink-written lattice scaffolds'):
+    for line in SUBTITLE:
         d.text((x0, y), line, font=sub, fill=(214, 218, 226))
         y += int(40 * s)
     y += int(26 * s)
-    tags = ['Exact STEP solids', 'Live conductivity', 'DC conduction FEM', 'Paper-ready figures']
+    tags = CHIPS if chips else []
     max_x = int(W * 0.40)          # stay on the dark left side, clear of the scaffold
     tx, pad_x, h, gap = x0, int(14 * s), int(36 * s), int(10 * s)
     for t in tags:
@@ -59,7 +64,10 @@ def compose(W, H, crop_box, out, scale):
         d.rounded_rectangle((tx, y, tx + w, y + h), radius=h // 2, fill=(20, 21, 26), outline=AMBER, width=max(1, int(2 * s)))
         d.text((tx + pad_x, y + int(6 * s)), t, font=small, fill=AMBER)
         tx += int(w + gap)
-    img.save(out, optimize=True)
+    if out.endswith('.jpg'):
+        img.save(out, quality=90, optimize=True, progressive=True)
+    else:
+        img.save(out, optimize=True)
     print(out, img.size)
 
 ART = 'blender/render.png'
@@ -69,3 +77,6 @@ bh = int(ART_W / 2.5)
 compose(1600, 640, (0, int(ART_H * 0.12), ART_W, int(ART_H * 0.12) + bh), 'banner.png', 1.0)
 # GitHub social preview 1280×640 (2:1), full art
 compose(1280, 640, (0, 0, ART_W, ART_H), 'social-preview.png', 0.86)
+# App splash screen (shown while DIW Forge starts): 2× of a 960×480 window,
+# title and subtitle only — status line and progress bar are live HTML on top.
+compose(1920, 960, (0, 0, ART_W, ART_H), '../../tauri-app/public/splash/splash.jpg', 1.5, chips=False, lift=30)
