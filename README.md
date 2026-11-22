@@ -27,7 +27,7 @@
 ---
 
 <p align="center">
-  <img src="docs/src/assets/shots/en/generated-model.png" alt="DIW Forge main window with a generated orthogonal scaffold" width="92%">
+  <img src="docs/src/assets/shots/en/readme-model.png" alt="DIW Forge main window with a generated orthogonal scaffold" width="92%">
 </p>
 
 ## Why DIW Forge
@@ -80,8 +80,8 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/src/assets/shots/en/figures-overview.png" alt="Figures tab: combined top and front view with dimensions"></td>
-    <td width="50%"><img src="docs/src/assets/shots/en/diw-simulation.png" alt="DIW print simulation with an animated syringe"></td>
+    <td width="50%"><img src="docs/src/assets/shots/en/readme-figures.png" alt="Figures tab: combined top and front view with dimensions"></td>
+    <td width="50%"><img src="docs/src/assets/shots/en/readme-simulation.png" alt="DIW print simulation with an animated syringe"></td>
   </tr>
   <tr>
     <td align="center"><sub>Dimensioned publication figure, exported as editable SVG</sub></td>
