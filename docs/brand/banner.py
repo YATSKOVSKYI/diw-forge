@@ -74,7 +74,7 @@ ART = 'blender/render.png'
 ART_W, ART_H = Image.open(ART).size
 # README banner 2.5:1 — crop a band out of the 2:1 art, keeping nozzle and scaffold
 bh = int(ART_W / 2.5)
-compose(1600, 640, (0, int(ART_H * 0.12), ART_W, int(ART_H * 0.12) + bh), 'banner.png', 1.0)
+compose(1600, 640, (0, ART_H - bh, ART_W, ART_H - bh + bh), 'banner.png', 1.0)
 # GitHub social preview 1280×640 (2:1), full art
 compose(1280, 640, (0, 0, ART_W, ART_H), 'social-preview.png', 0.86)
 # App splash screen (shown while DIW Forge starts): 2× of a 960×480 window,
