@@ -1,0 +1,41 @@
+---
+title: 结果
+description: 加载从 ANSYS 导出的电流密度场，并叠加在支架几何上查看。
+sidebar:
+  order: 11
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../../components/Shot.astro';
+import results from '../../../../assets/shots/zh/results-tab.png';
+
+<Shot src={results} alt="尚未加载结果时的结果选项卡" side />
+
+<span class="n">1</span> **结果** 选项卡用于查看从 ANSYS Electronics Desktop（Maxwell DC Conduction）导出的场。
+
+## 加载结果
+
+1. 点击 <span class="n">2</span> **关联 ANSYS 文件夹**，选择保存 AEDT 场导出文件的文件夹。
+2. 该文件夹中的所有导出文件都会列出。点击其中一个即可加载。
+3. 在 ANSYS 中重新求解后，按 **重新扫描** 读取新文件。
+
+**打开单个文件…** 无需关联文件夹即可加载单个导出文件。
+
+<div class="clear"></div>
+
+## 可显示的内容
+
+- *J* 的 **箭头**，可按幅值、方向或选定的场着色，并可调整间距、长度和箭头数量上限。
+- 沿电流追踪的 **流线**，可从每个种子点双向追踪，并可动画显示（脉冲只表示方向，不表示速度）。
+- 穿过零件的 **切片**。
+- **统计信息**——导体体积内 |*J*| 的分布，以及通过多个截面的电流，用于检验电荷守恒。
+
+## 如何解读
+
+- 整个导出文件以完整分辨率加载。百分位数、体积和电流在所有求解节点上计算，而不是在子样本上。
+- 导体边界在各处采用同一定义：箭头、流线和切片都终止于同一表面，因此不会在空气中绘制任何内容。
+- 采样方式始终会注明。当箭头每 *N*³ 个节点显示一个时，面板会明确说明。
+
+<Aside type="caution">
+ANSYS 网格导出中还包含实体外部的点。这些点在导入时被丢弃，绝不会被当作零电流处理。
+</Aside>

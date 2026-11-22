@@ -1,0 +1,64 @@
+---
+title: Export
+description: Write the model as an exact B-Rep STEP solid, a triangle mesh, or printer-ready G-code.
+sidebar:
+  order: 5
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../components/Shot.astro';
+import step from '../../../assets/shots/en/export-step.png';
+import gcode from '../../../assets/shots/en/export-gcode.png';
+import dialog from '../../../assets/shots/en/gcode-dialog.png';
+
+The <span class="n">1</span> **Export** tab offers three kinds of output.
+
+| Output | Format | Use it for |
+|---|---|---|
+| CAD B-Rep | STEP | SolidWorks, SpaceClaim, FreeCAD, Rhino, ANSYS — exact geometry for CAD and simulation. |
+| Mesh | STL, OBJ, STEP (faceted) | Rendering, 3D printing, quick checks. |
+| Toolpath | G-code | Printing the scaffold on a DIW printer. |
+
+## CAD B-Rep · STEP
+
+<Shot src={step} alt="CAD B-Rep STEP section" side />
+
+The STEP file is built from exact analytic surfaces — cylinders, tori and planes — not from triangles, so CAD tools and meshers read it without repair.
+
+<span class="n">2</span> **Combine filaments (union)** fuses all crossing filaments into one watertight solid. No boolean operation is needed afterwards in SpaceClaim or SolidWorks. When it is off, each filament is a separate solid and the solids overlap.
+
+**Add silver electrodes** attaches silver contact plates at both ends of the part. They stay separate bodies, ready to be assigned as excitation boundaries.
+
+**Trim terminals** cuts the fused part with flat planes inside each end, so the electrodes sit on clean flat faces. It needs **Combine filaments** to be on.
+
+<span class="n">3</span> **Export B-Rep STEP** writes the file.
+
+<div class="clear"></div>
+
+<Aside type="tip">
+For a conduction simulation in ANSYS, turn on all three switches: one fused solid, flat trimmed ends and two silver electrodes.
+</Aside>
+
+## Mesh and G-code export
+
+<Shot src={gcode} alt="Mesh export and G-code export sections" side />
+
+**Mesh export** writes what you see in the viewport as triangles — **STL**, **OBJ** or a faceted **STEP**. It uses the tube diameter and the layer filter from the [G-code](/tabs/gcode/) tab.
+
+<span class="n">1</span> **G-code export** shows the active printer profile and its axis mapping (set in [Settings](/tabs/settings/#diw-printer)). **Export G-code** opens the preparation dialog.
+
+<div class="clear"></div>
+
+### Preparing G-code
+
+<Shot src={dialog} alt="Prepare G-code dialog" />
+
+The dialog shows exactly the file that will be saved:
+
+- **Start of print** — *Manual working gap* (you place the nozzle above the glass; no homing), *Use controller coordinates*, or *Home all axes* (G28).
+- **The nozzle is currently above** — the centre of the print area or the start of the first line, for the manual mode.
+- **Disable motors at the end** — adds M84 after the last move.
+- The **preview** in the middle plots the toolpath in top (XY) or side (XZ) view. Step through it with *First movement*, *Start of feed* and *First layer*, or play it.
+- **Exact file** on the right is the G-code itself, with the current movement highlighted.
+
+**Save this G-code** writes the file. The preview and the saved file are produced by the same code, so what you inspect is what you print.

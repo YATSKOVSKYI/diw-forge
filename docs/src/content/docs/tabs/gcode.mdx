@@ -1,0 +1,33 @@
+---
+title: G-code
+description: Inspect an imported or generated toolpath layer by layer and filter it by feature type.
+sidebar:
+  order: 4
+---
+
+import Shot from '../../../components/Shot.astro';
+import gcodeTab from '../../../assets/shots/en/gcode-tab.png';
+
+<Shot src={gcodeTab} alt="G-code tab" side />
+
+The <span class="n">1</span> **G-code** tab controls what part of the toolpath is shown and how an imported file is turned into solid geometry.
+
+### <span class="n">2</span> Imported part & filament
+
+Turn **Imported part** on when the model comes from an imported G-code file rather than the [Build](/tabs/build/) generator. Continuous closed-loop paths are then welded into seamless tubes without end caps, which gives clean STEP solids.
+
+It switches on by itself when you open a G-code file and stays off for generated scaffolds. When it is on, the filament diameter for the imported part is set here.
+
+### <span class="n">3</span> Layer range
+
+**From** and **To** limit the visible layers, for example to look inside a part or show only the first layer. The line below counts the visible layers.
+
+The layer filter also applies to mesh export: STL and OBJ contain only what is visible.
+
+### <span class="n">4</span> Section filters
+
+Each feature type found in the file — infill, perimeter, skirt and so on — has a chip. Click a chip to hide or show that feature. **All**, **None** and **Invert** change all chips at once.
+
+<div class="clear"></div>
+
+Colours of the feature types are listed in the [DIW](/tabs/diw/#color-legend) tab legend.

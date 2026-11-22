@@ -1,0 +1,69 @@
+---
+title: FEM
+description: 对支架划分网格并求解直流导电问题，得到其电阻和有效电导率。
+sidebar:
+  order: 10
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Shot from '../../../../components/Shot.astro';
+import setup from '../../../../assets/shots/zh/fem-setup.png';
+import mesh from '../../../../assets/shots/zh/fem-mesh.png';
+
+<span class="n">1</span> **FEM** 选项卡在两个电极之间的打印零件中求解稳态直流导电问题 div(σ·∇*V*) = 0。它给出电阻 *R*、总电流 *I* 和有效电导率 σ<sub>eff</sub>，并在视口中绘制电势场和电流场。
+
+## 问题设置
+
+<Shot src={setup} alt="FEM 问题设置" side />
+
+<span class="n">2</span> **仿真域**
+
+- **G-code 支架**——零件由生成或导入的丝材构建。
+- **CAD B-Rep STEP**——导入 STEP 文件，在视口中点击其面，将其标记为源电极（V+）和漏电极（接地）。
+
+**启用 FEM 仿真** 开启求解器。
+
+<span class="n">3</span> **驱动（输入激励）**——施加电压 Δ*V* 或电流 *I*。**支架电导率 σ** 取自 [材质](/zh/tabs/material/) 选项卡，也可在此处修改。
+
+<span class="n">4</span> **电极模式**
+
+- **Dirichlet 接触**——理想接触：零件端面保持固定电势。
+- **实心银**——具有自身电导率 σ<sub>Ag</sub> 的银板与零件一起划分网格。
+
+<span class="n">5</span> **电流轴** 和 **源电极（驱动）** 选择电流方向以及施加激励的一端；另一端接地（0 V）。
+
+**L<sub>eff</sub>** 和 **A<sub>eff</sub>** 设定将 *R* 换算为 σ<sub>eff</sub> = *L*<sub>eff</sub> / (*R* · *A*<sub>eff</sub>) 时所用的长度和截面积：完整长度或修剪后长度，包围盒截面或导电截面，也可输入自定义值。
+
+<div class="clear"></div>
+
+## 网格与求解器
+
+<Shot src={mesh} alt="网格与求解器设置以及运行仿真按钮" side />
+
+- **网格类型**——*体素（六面体）* 构建快速，表面呈块状；*四面体* 贴合丝材表面，与专业 FEM 软件相同，但计算量更大。
+- **网格分辨率（单元尺寸）**——单元尺寸，单位 mm。取丝材直径的约 ⅓ 或更小，以解析层间重叠。
+- **焊接丝材接触点**——为保持真实截面请保持关闭。仅在各层出现断开时开启；它会加粗丝材并使 σ<sub>eff</sub> 偏高。
+- **求解器容差**、**最大迭代次数**、**CPU 线程限制**、**CPU 内存限制**——求解器控制参数。
+
+<span class="n">1</span> **运行仿真** 划分网格并求解。<span class="n">2</span> **生成网格** 仅构建网格，便于先行检查。**CSV** 和 **JSON** 保存结果。
+
+<div class="clear"></div>
+
+## 结果与可视化
+
+求解完成后，选项卡报告 *R*、*I*、σ<sub>eff</sub>、节点数和单元数、迭代次数、残差和求解时间，以及附带建议的网格质量报告。
+
+**可视化** 在视口中绘制：
+
+- **电位场 *V***——表面上的彩色云图；
+- **电流密度 *J***——*J* = σ·*E* 的箭头符号；
+- **流线**——电流流线，可选动画显示；
+- **切面**——内部切片上的 *V* 和 *J*。
+
+## 仿真准备
+
+**修剪端子** 和 **添加银电极** 为外部 FEM（ANSYS）准备 B-Rep：修剪掉外侧的牺牲段，使两端平整，银板则成为电边界条件。[导出](/zh/tabs/export/#cad-b-rep--step) 选项卡中有相同的选项。
+
+<Aside>
+论文中的最终数值，请导出带电极的修剪后 STEP 并在 ANSYS 中求解。内置求解器用于快速比较设计方案。
+</Aside>
