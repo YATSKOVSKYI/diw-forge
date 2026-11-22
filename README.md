@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-F6B400?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.0.0-F6B400?style=flat-square">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-14161B?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/core-Rust-14161B?style=flat-square&logo=rust">
   <img alt="Tauri" src="https://img.shields.io/badge/app-Tauri%202-14161B?style=flat-square&logo=tauri">
