@@ -14,13 +14,14 @@
   <img alt="Rust" src="https://img.shields.io/badge/core-Rust-14161B?style=flat-square&logo=rust">
   <img alt="Tauri" src="https://img.shields.io/badge/app-Tauri%202-14161B?style=flat-square&logo=tauri">
   <img alt="Languages" src="https://img.shields.io/badge/UI-EN%20%C2%B7%20RU%20%C2%B7%20ZH-14161B?style=flat-square">
+  <a href="https://diw-forge.pages.dev"><img alt="Docs" src="https://img.shields.io/badge/docs-diw--forge.pages.dev-F6B400?style=flat-square"></a>
   <img alt="License" src="https://img.shields.io/badge/license-MIT-14161B?style=flat-square">
 </p>
 
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#getting-started">Getting started</a> ·
-  <a href="docs/">Documentation</a> ·
+  <a href="https://diw-forge.pages.dev">Documentation</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#citing">Citing</a>
 </p>
@@ -111,11 +112,15 @@ npx tauri build    # build an installer
 2. Click **Generate**.
 3. Open **Export**, turn on **Combine filaments (union)** and click **Export B-Rep STEP**.
 
-The full walk-through, with screenshots, is in the [documentation](docs/). Sample toolpaths to open are in [`examples/gcode`](examples/gcode).
+The full walk-through, with screenshots, is in the [documentation](https://diw-forge.pages.dev/start/first-scaffold/). Sample toolpaths to open are in [`examples/gcode`](examples/gcode).
 
 ## Documentation
 
-The user guide covers every tab of the app in **English, Russian and Chinese**. Its sources are in [`docs/`](docs/); run it locally:
+The user guide covers every tab of the app in **English, Russian and Chinese**:
+
+**[diw-forge.pages.dev](https://diw-forge.pages.dev)** · [Русский](https://diw-forge.pages.dev/ru/) · [简体中文](https://diw-forge.pages.dev/zh/)
+
+Its sources are in [`docs/`](docs/); to run it locally:
 
 ```bash
 cd docs
