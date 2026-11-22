@@ -46,7 +46,7 @@
       "icons/icon.ico"
     ],
     "category": "DeveloperTool",
-    "shortDescription": "3D G-code viewer with PBR rendering and B-Rep CAD export",
-    "longDescription": "DIW Forge renders G-code files in 3D with physically-based shading and exports B-Rep solids for CAD/CAM workflows via OpenCascade."
+    "shortDescription": "Design, predict and export direct-ink-written lattice scaffolds",
+    "longDescription": "DIW Forge generates direct-ink-written lattice scaffolds from their measured dimensions, estimates their effective electrical conductivity, exports exact B-Rep STEP solids for CAD and FEM, solves DC conduction and produces publication figures."
   }
 }
