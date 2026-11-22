@@ -17,6 +17,7 @@ mod ansys_trace;
 #[cfg(test)]
 mod ansys_tests;
 mod commands;
+mod splash;
 mod conduction_cmd;
 mod fem;
 mod fem_prep;
@@ -58,9 +59,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .setup(|app| {
+            splash::init(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::ping,
             commands::app_version,
+            splash::splash_done,
             commands::parse_gcode_file,
             commands::parse_gcode_text,
             commands::generate_scaffold,
