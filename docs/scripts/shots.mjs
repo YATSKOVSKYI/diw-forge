@@ -289,7 +289,7 @@ export const shots = [
   },
 
   // ── Clean shots for the repository README: no callouts, English only ───────
-  { id: 'readme-model', langs: ['en'], steps: [{ tab: 'scaffold' }, { generate: true }, { scrollInspector: 0 }], callouts: [] },
+  { id: 'readme-model', steps: [{ tab: 'scaffold' }, { generate: true }, { scrollInspector: 0 }], callouts: [] },
   {
     id: 'readme-figures', langs: ['en'],
     steps: [{ tab: 'figures' }, { scrollInspector: 0 }, { waitGone: 'figures.look_building', wait: 2500 }],

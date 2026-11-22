@@ -16,7 +16,15 @@ export default defineConfig({
         ru: { label: 'Русский', lang: 'ru' },
         zh: { label: '简体中文', lang: 'zh-CN' },
       },
-      customCss: ['./src/styles/custom.css'],
+      customCss: [
+        '@fontsource/ibm-plex-sans/400.css',
+        '@fontsource/ibm-plex-sans/500.css',
+        '@fontsource/ibm-plex-sans/600.css',
+        '@fontsource/ibm-plex-mono/400.css',
+        '@fontsource/ibm-plex-mono/500.css',
+        '@fontsource/ibm-plex-serif/400-italic.css',
+        './src/styles/custom.css',
+      ],
       sidebar: [
         {
           ...t('Getting started', 'Начало работы', '快速入门'),
