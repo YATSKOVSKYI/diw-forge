@@ -14,7 +14,8 @@ abstract: >-
 authors:
   - family-names: Yatskovskyi
     given-names: Dmytro
-version: 0.1.0
+version: 1.0.0
+date-released: 2026-11-22
 license: MIT
 repository-code: "https://github.com/YATSKOVSKYI/diw-forge"
 keywords:
