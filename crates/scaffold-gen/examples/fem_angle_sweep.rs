@@ -71,13 +71,15 @@ fn main() {
     let h = env("H", 0.035);
     let base = PShapeScaffoldParams {
         pattern: ScaffoldPattern::Diamond,
-        structure_length: 14.06,
-        structure_width: 13.94,
+        // L, W, HP override the measured specimen (e.g. its nominal design:
+        // L=15.55 W=15.55 HP=1.515 HLS=0.50)
+        structure_length: env("L", 14.06),
+        structure_width: env("W", 13.94),
         filament_diameter: 0.55,
         layer_spacing: 0.37,
         layer_count: 12,
-        filament_spacing: 1.4383838,
-        u_shape_width: 1.4383838,
+        filament_spacing: env("HP", 1.4383838),
+        u_shape_width: env("HP", 1.4383838),
         diamond_angle_1: 45.0,
         diamond_angle_2: 135.0,
         edge_fit: EdgeFit::Flush,
