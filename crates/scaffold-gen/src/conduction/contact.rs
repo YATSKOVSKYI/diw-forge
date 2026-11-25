@@ -145,10 +145,18 @@ pub(crate) fn parallel_shape(d: f64, dist: f64) -> ParallelShape {
 /// spaces, reduced by `(1 − a/r)^1.5` because the beads are only `r` wide: the
 /// current has less room to converge in, and a neck as wide as the bead is no
 /// constriction at all.
-pub(crate) fn constriction_resistance(d: f64, area: f64) -> f64 {
+///
+/// `width` — the neck's extent across the beads.  When given, the narrowing
+/// term sees a spot no wider than that: a long neck (a shallow crossing, a
+/// side-by-side seam) is not a constriction as wide as the bead.
+pub(crate) fn constriction_resistance(d: f64, area: f64, width: Option<f64>) -> f64 {
     let r = 0.5 * d;
     let a = (area.max(1e-12) / PI).sqrt();
-    let eps = (a / r).min(0.95);
+    let spot = match width {
+        Some(w) => (area.min(w * w).max(1e-12) / PI).sqrt(),
+        None => a,
+    };
+    let eps = (spot / r).min(0.95);
     (1.0 - eps).powf(1.5) / (2.0 * a)
 }
 
@@ -199,8 +207,8 @@ mod tests {
     #[test]
     fn constriction_vanishes_as_the_neck_opens() {
         let d = 0.55;
-        let tight = constriction_resistance(d, 0.005);
-        let loose = constriction_resistance(d, 0.2);
+        let tight = constriction_resistance(d, 0.005, None);
+        let loose = constriction_resistance(d, 0.2, None);
         assert!(tight > 5.0 * loose, "{tight} vs {loose}");
     }
 
