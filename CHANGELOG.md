@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.1 — 2026-11-24
+
+### Conductivity prediction
+- A fused filament that crosses its neighbour at an angle θ now receives the share 1 − |cos θ| of the fusion gain: where two filaments cross obliquely, the material they share carries both currents. No constant was added. Against voxel FEM on 18 diamond lattices (filaments at 20–45° to the current) the mean deviation fell from 5.5 % to 2.0 % and the largest from 16.8 % to 6.3 %; orthogonal lattices are unchanged
+- The neck of an interlayer contact is limited by its width as well as by its area
+
+### CAD export (cadcore 0.2.6)
+- Diamond lattices fuse and trim at any filament angle. At ±25° a diagonal leaves a run of 0.37 mm next to a corner of the box; that one run used to set the bend radius of every elbow of the layer below the filament radius, and the fused solid came out open. Two turns closer together than the filament can follow are now one bend, in the G-code and in the solid alike
+- Trimming both terminals no longer loses faces (±40°), and a trim plane passing a few microns from a junction no longer leaves a vertex off its edge (±30°)
+- Electrode plates and trim planes share one definition of the part's box and follow the placement: a part placed in the corner or the centre of the bed is exported with its plates on its cut faces (they were half a filament apart)
+- A terminal cut through the axis of a wall filament takes 2 s where it could take a minute
+
+### Interface
+- The structure card shows the filament diameter in full
+
 ## 1.0.0 — 2026-11-22
 
 First public release.

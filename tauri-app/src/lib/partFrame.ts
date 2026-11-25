@@ -268,6 +268,44 @@ export function placedStructureSpans(
   };
 }
 
+/**
+ * The part's envelope box as the **kernel** must read it for a body that has
+ * already been placed: its extent along world X and Y and the world position
+ * of its low corner.
+ *
+ * `place` is the map the placement applied to the toolpath
+ * (`toolpathPlacement` in `transform.ts`); the box is sent through the same
+ * map, so the trim planes and the electrode plates are anchored to where the
+ * part really is, for a corner, a centred or an untouched placement alike.
+ * A part turned off the quarter turns has no axis-aligned box: the spans come
+ * back as `0`, which the kernel documents as "measure the body instead".
+ */
+export function placedStructureBox(
+  t: TransformState,
+  spans: Record<PartAxis, number>,
+  place: (p: Vec3) => Vec3,
+): { length: number; width: number; origin: [number, number] } {
+  if (!isAxisAligned(t)) return { length: 0, width: 0, origin: [0, 0] };
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const x of [0, spans.L]) {
+    for (const y of [0, spans.W]) {
+      for (const z of [0, spans.H]) {
+        const q = place([x, y, z]);
+        for (let i = 0; i < 3; i += 1) {
+          min[i] = Math.min(min[i], q[i]);
+          max[i] = Math.max(max[i], q[i]);
+        }
+      }
+    }
+  }
+  return {
+    length: max[0] - min[0],
+    width: max[1] - min[1],
+    origin: [min[0], min[1]],
+  };
+}
+
 /** Part axis letter to the part axis it names: x→L, y→W, z→H. */
 const AXIS_LETTER_TO_PART: Record<ElectrodeAxis, PartAxis> = { x: "L", y: "W", z: "H" };
 const WORLD_INDEX_TO_LETTER: readonly ElectrodeAxis[] = ["x", "y", "z"];
