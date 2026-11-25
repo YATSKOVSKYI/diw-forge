@@ -16,6 +16,34 @@ export function applyTransformToParseResult(
   parsed: ParseResult,
   transform: TransformState,
 ): ParseResult {
+  const { rotatedSegments, offset } = resolvePlacement(parsed, transform);
+
+  const segments = rotatedSegments.map((segment) => ({
+    ...segment,
+    start: translatePoint(segment.start, offset),
+    end: translatePoint(segment.end, offset),
+  }));
+  const bounds = measureBounds(segments);
+
+  return {
+    ...parsed,
+    segments,
+    bounds_min: bounds.min,
+    bounds_max: bounds.max,
+    center: [
+      (bounds.min[0] + bounds.max[0]) * 0.5,
+      (bounds.min[1] + bounds.max[1]) * 0.5,
+      (bounds.min[2] + bounds.max[2]) * 0.5,
+    ],
+  };
+}
+
+/**
+ * The rotation and the offset a placement bakes into a toolpath.  The offset is
+ * measured off the rotated extrusion moves (see above), so it is only known
+ * once the segments have been turned.
+ */
+function resolvePlacement(parsed: ParseResult, transform: TransformState) {
   const center = parsed.center;
   const rotation = placementRotation(transform);
 
@@ -38,25 +66,25 @@ export function applyTransformToParseResult(
       : 0;
   const tz = transform.place_on_bed ? -rotatedBounds.min[2] : 0;
   const offset: Vec3 = [tx, ty, tz];
+  return { center, rotation, rotatedSegments, offset };
+}
 
-  const segments = rotatedSegments.map((segment) => ({
-    ...segment,
-    start: translatePoint(segment.start, offset),
-    end: translatePoint(segment.end, offset),
-  }));
-  const bounds = measureBounds(segments);
-
-  return {
-    ...parsed,
-    segments,
-    bounds_min: bounds.min,
-    bounds_max: bounds.max,
-    center: [
-      (bounds.min[0] + bounds.max[0]) * 0.5,
-      (bounds.min[1] + bounds.max[1]) * 0.5,
-      (bounds.min[2] + bounds.max[2]) * 0.5,
-    ],
-  };
+/**
+ * Where a placement puts a point of the part — the very map
+ * {@link applyTransformToParseResult} applies to the toolpath.
+ *
+ * Anything that has to be told where the *part* ended up (the kernel's trim
+ * planes and electrode plates are anchored to the part's envelope box, not to
+ * its centre lines) sends the box through this rather than guessing: a
+ * corner placement parks the outermost **centre line** at the origin, so the
+ * envelope of a part built flush to its box lands half a filament below it.
+ */
+export function toolpathPlacement(
+  parsed: ParseResult,
+  transform: TransformState,
+): (point: Vec3) => Vec3 {
+  const { center, rotation, offset } = resolvePlacement(parsed, transform);
+  return (point) => translatePoint(rotatePoint(point, center, rotation), offset);
 }
 
 function rotatePoint(point: Vec3, center: Vec3, rotation: Mat4): Vec3 {

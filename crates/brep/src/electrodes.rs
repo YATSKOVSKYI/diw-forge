@@ -212,7 +212,7 @@ impl Envelope {
 
 /// Centre-line bounding box of the swept filaments, skipping the sacrificial
 /// sections (skirt / brim / raft) that are never part of the exported part.
-fn centreline_bbox(tps: &[&Toolpath]) -> Option<([f64; 3], [f64; 3])> {
+pub(crate) fn centreline_bbox(tps: &[&Toolpath]) -> Option<([f64; 3], [f64; 3])> {
     let mut lo = [f64::MAX; 3];
     let mut hi = [f64::MIN; 3];
     for tp in tps {
@@ -234,88 +234,41 @@ fn centreline_bbox(tps: &[&Toolpath]) -> Option<([f64; 3], [f64; 3])> {
     }
 }
 
-/// Effective trim inset for one axis: the pipeline's base offset, capped
-/// so the two planes always leave at least one filament diameter of material.
-fn trim_inset(params: &BrepParams, span: f64) -> f64 {
-    let base = crate::pipeline::trim_base_offset(params);
-    let min_slab = params.radius * 2.0;
-    base.min((span - min_slab) * 0.5).max(0.0)
-}
-
-/// Contact faces along one axis, given the structural extent for that axis
-/// (`0` when unknown, e.g. imported G-code) and the centre-line span.
-///
-/// * **Structural extent known** — the face is the structural boundary,
-///   widened only where the centre-line genuinely runs past it.  Reading the
-///   overshoot off the *centre-line* rather than off the swept surface is
-///   deliberate: a serpentine's two free ends carry round caps that reach one
-///   filament radius beyond the boundary once `extend_leg_ends` is on, and an
-///   even leg count puts **both** of those ends on the same side.  A face that
-///   followed the surface bbox would be dragged out on that side alone and a
-///   centred plate would land half a radius off the grid.
-/// * **Unknown** — fall back to the filament *surface*, the centre-line span
-///   expanded by one tube radius.  Anchoring to the bare centre-line instead
-///   would bury the plate a full radius inside the outermost row; nothing
-///   downstream unions these solids (terminals are cut and the plate is placed
-///   by hand in SpaceClaim), so an overlap is simply wrong geometry.
-fn contact_faces(structural: f64, radius: f64, c_lo: f64, c_hi: f64) -> (f64, f64) {
-    if structural > 0.0 {
-        (c_lo.min(0.0), structural.max(c_hi))
-    } else {
-        (c_lo - radius, c_hi + radius)
-    }
-}
-
-/// Y positions of the electrode contact faces — [`contact_faces`] on the Y
-/// axis, moved inward by the trim inset when the terminals are cut.
+/// Y positions of the electrode contact faces: the part's reference faces, or
+/// the trim planes where the terminals are cut.
 pub fn electrode_y_bounds(params: &BrepParams, tps: &[&Toolpath]) -> (f64, f64) {
-    let (c_lo, c_hi) = match centreline_bbox(tps) {
-        Some((lo, hi)) => (lo[1], hi[1]),
-        None => (0.0, params.structure_width.max(20.0)),
-    };
-    let (y_lo, y_hi) = contact_faces(params.structure_width, params.radius, c_lo, c_hi);
-
-    if params.trim_enabled {
-        let eff_y = trim_inset(params, y_hi - y_lo);
-        (y_lo + eff_y, y_hi - eff_y)
-    } else {
-        (y_lo, y_hi)
+    match scaffold_envelope(params, tps) {
+        Some(env) => (env.lo[1], env.hi[1]),
+        None => (params.structure_origin[1], params.structure_origin[1] + params.structure_width.max(20.0)),
     }
 }
 
 /// Build the scaffold envelope the plates snap to.
+///
+/// In plan it is the pipeline's reference box (`reference_box`: the part's
+/// structural box where it is known, the swept surface otherwise) with every
+/// trimmed side replaced by its trim plane (`trim_plane_positions`).  Both
+/// come from the pipeline, so a plate cannot disagree with the cut it sits on.
 ///
 /// Returns `None` for a degenerate scaffold (no non-sacrificial points) — the
 /// caller then skips the electrodes instead of emitting a box with garbage
 /// `f64::MAX` extents.
 pub fn scaffold_envelope(params: &BrepParams, tps: &[&Toolpath]) -> Option<Envelope> {
     let (c_lo, c_hi) = centreline_bbox(tps)?;
+    let (ref_lo, ref_hi) = crate::pipeline::reference_box(params, tps)?;
+    let cuts = crate::pipeline::trim_plane_positions(params, tps);
     let r = params.radius;
 
     // Z has no structural extent to anchor to, so it is always the swept-tube
-    // surface; X and Y prefer the structural box (see `contact_faces`).
-    let mut lo = [0.0, 0.0, c_lo[2] - r];
-    let mut hi = [0.0, 0.0, c_hi[2] + r];
-    (lo[0], hi[0]) = contact_faces(params.structure_length, r, c_lo[0], c_hi[0]);
-
-    // Y keeps its dedicated solver — it is the axis the trim cuts by default.
-    let (y_lo, y_hi) = electrode_y_bounds(params, tps);
-    lo[1] = y_lo;
-    hi[1] = y_hi;
-
-    // X faces follow the X trim planes when those are active.
-    if params.trim_enabled {
-        let trim_side = params.trim_side.as_deref().unwrap_or("both");
-        let cuts_x_min = matches!(trim_side, "both_x" | "front" | "all");
-        let cuts_x_max = matches!(trim_side, "both_x" | "back" | "all");
-        if cuts_x_min || cuts_x_max {
-            let inset = trim_inset(params, c_hi[0] - c_lo[0]);
-            if cuts_x_min {
-                lo[0] = c_lo[0] + inset;
-            }
-            if cuts_x_max {
-                hi[0] = c_hi[0] - inset;
-            }
+    // surface.
+    let mut lo = [ref_lo[0], ref_lo[1], c_lo[2] - r];
+    let mut hi = [ref_hi[0], ref_hi[1], c_hi[2] + r];
+    for a in 0..2 {
+        if let Some(c) = cuts[a][0] {
+            lo[a] = c;
+        }
+        if let Some(c) = cuts[a][1] {
+            hi[a] = c;
         }
     }
 
