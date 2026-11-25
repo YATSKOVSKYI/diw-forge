@@ -1,11 +1,14 @@
 [package]
 name    = "scaffold-gen"
-version = "1.0.0"
+version = "1.0.1"
 license = "MIT"
 edition = "2021"
 
 [dependencies]
 gcode-parser = { path = "../gcode-parser" }
+# The kernel decides what a tube can follow: corners of the print path are
+# resolved by `cadcore::union::resolve_path`, the same call the B-Rep export uses.
+cadcore = "0.2.6"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

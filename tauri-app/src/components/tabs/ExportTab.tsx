@@ -17,8 +17,8 @@ import {
 } from "@/lib/types";
 import { electrodeBrepParams } from "@/lib/electrodes";
 import { overallHeight } from "@/lib/dimensionVars";
-import { placedElectrodeAxis, placedStructureSpans } from "@/lib/partFrame";
-import { rebuildAndSortParseResult } from "@/lib/transform";
+import { placedElectrodeAxis, placedStructureBox } from "@/lib/partFrame";
+import { rebuildAndSortParseResult, toolpathPlacement } from "@/lib/transform";
 import { PrintPreparation } from "@/components/PrintPreparation";
 import { cn } from "@/lib/utils";
 
@@ -47,14 +47,21 @@ export function ExportTab() {
   const fuseBandMm       = useApp((s) => s.importedFuseBandMm);
   const fuseOnlyCaps     = useApp((s) => s.importedFuseOnlyCaps);
 
-  // Structural spans as the kernel must read them for the *placed* body it is
-  // handed — see lib/partFrame.ts.  Unturned and corner-placed (the default)
-  // this is just L and W, which is why the common export is unchanged.
-  const placedSpans = placedStructureSpans(transform, {
-    L: scaffold.structure_length,
-    W: scaffold.structure_width,
-    H: overallHeight(scaffold),
-  });
+  // The part's envelope box as the kernel must read it for the *placed* body it
+  // is handed — see lib/partFrame.ts.  It goes through the same placement as
+  // the toolpath, so the trim planes and the plates land on the part wherever
+  // it was parked (a corner placement parks the outer centre line at the
+  // origin, i.e. the envelope half a filament below it).
+  const placedBox = () =>
+    placedStructureBox(
+      transform,
+      {
+        L: scaffold.structure_length,
+        W: scaffold.structure_width,
+        H: overallHeight(scaffold),
+      },
+      parsed ? toolpathPlacement(parsed, transform) : (p) => p,
+    );
 
   const [busy,   setBusy]   = useState<null | "mesh" | "brep">(null);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -129,6 +136,7 @@ export function ExportTab() {
     setStatus(null);
     setBrepProg({ stage: "Preparing", fraction: 0 });
     try {
+      const box = placedBox();
       const brepParams = {
         radius:              tube.diameter / 2,
         simplify_eps:        0.005,
@@ -146,8 +154,9 @@ export function ExportTab() {
         // world X and Y (`contact_faces` anchors the electrode faces off them),
         // so they go through the placement as well; off a corner-placed quarter
         // turn they come back as 0 and the kernel measures the body instead.
-        structure_length:    placedSpans.length,
-        structure_width:     placedSpans.width,
+        structure_length:    box.length,
+        structure_width:     box.width,
+        structure_origin:    box.origin,
         // The terminals are cut off the FUSED solid by the kernel (planar
         // half-space cut), so this only applies to a generated scaffold exported
         // as one fused part.

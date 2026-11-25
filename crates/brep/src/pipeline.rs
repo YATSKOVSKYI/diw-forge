@@ -116,6 +116,12 @@ pub struct BrepParams {
     /// Structure width (Y extent), mm.
     #[serde(default)]
     pub structure_width: f64,
+    /// World XY of the low corner of the part's envelope box — where the
+    /// placement has put the corner that the generator builds at the origin.
+    /// `structure_length` × `structure_width` is measured from here.  The
+    /// default `[0, 0]` is a part still in the generator's own frame.
+    #[serde(default)]
+    pub structure_origin: [f64; 2],
     /// Toggle to enable trimming of sacrificial outer zones.
     #[serde(default)]
     pub trim_enabled: bool,
@@ -261,6 +267,7 @@ impl Default for BrepParams {
             corner_mode: BrepCornerMode::Auto,
             structure_length: 20.0,
             structure_width: 20.0,
+            structure_origin: [0.0, 0.0],
             trim_enabled: false,
             trim_offset: 0.2,
             trim_side: None,
@@ -1118,126 +1125,102 @@ fn cut_terminals(
     Some((t.brep, t.shell, shifts))
 }
 
-/// avoids arc-tip segment bounds inflating the reference).
-fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
-    if !params.trim_enabled {
-        return vec![];
+/// The part's reference box in plan: the two faces per axis that a trim inset
+/// is measured from and that an electrode plate is pressed against.  There is
+/// ONE definition, for the cut planes, the plates and the diagnostics — they
+/// used to keep three, which agreed only for a part sitting exactly where the
+/// generator built it, so a placed part came out with its plates d/2 away from
+/// its cut faces.
+///
+/// * **Structural extent known** (`structure_length` / `structure_width` > 0) —
+///   the box is the part's envelope, `structure_origin` + extent, wherever the
+///   placement has put it.  It is widened only where the centre line genuinely
+///   runs past it.  Reading that overshoot off the *centre line* rather than
+///   off the swept surface is deliberate: a serpentine's free ends carry round
+///   caps that reach one radius beyond the boundary once `extend_leg_ends` is
+///   on, and an even leg count puts both ends on the same side — a face that
+///   followed the surface would be dragged out on that side alone.
+/// * **Unknown** (imported G-code, a part turned off the quarter turns) — the
+///   swept surface: the centre-line box grown by one tube radius.
+///
+/// `None` when there is nothing to measure (no non-sacrificial points).
+pub(crate) fn reference_box(params: &BrepParams, tps: &[&Toolpath]) -> Option<([f64; 2], [f64; 2])> {
+    let (c_lo, c_hi) = crate::electrodes::centreline_bbox(tps)?;
+    let spans = [params.structure_length, params.structure_width];
+    let (mut lo, mut hi) = ([0.0; 2], [0.0; 2]);
+    for a in 0..2 {
+        if spans[a] > 0.0 {
+            let o = params.structure_origin[a];
+            lo[a] = o.min(c_lo[a]);
+            hi[a] = (o + spans[a]).max(c_hi[a]);
+        } else {
+            lo[a] = c_lo[a] - params.radius;
+            hi[a] = c_hi[a] + params.radius;
+        }
     }
+    Some((lo, hi))
+}
+
+/// Where the part is cut: per plan axis (0 = X, 1 = Y) the coordinate of the
+/// trim plane on the low and on the high side, `None` for a side that is not
+/// cut.  Each plane is a face of [`reference_box`] moved inward by the trim
+/// inset.  The cut planes and the electrode plates both read this, so a plate
+/// always sits on the plane the part was actually cut at.
+pub(crate) fn trim_plane_positions(params: &BrepParams, tps: &[&Toolpath]) -> [[Option<f64>; 2]; 2] {
+    let mut cuts = [[None; 2]; 2];
+    if !params.trim_enabled {
+        return cuts;
+    }
+    let Some((lo, hi)) = reference_box(params, tps) else {
+        return cuts;
+    };
     let trim_side = params.trim_side.as_deref().unwrap_or("both");
-
-    // в”Ђв”Ђ Y reference bounds в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
-    let (y_lo, y_hi) = if params.structure_width > 0.0 {
-        let seg_y_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[1])
-            .fold(f64::MAX, f64::min);
-        (seg_y_min.min(0.0), params.structure_width)
-    } else {
-        let y_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[1])
-            .fold(f64::MAX, f64::min);
-        let y_max = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[1])
-            .fold(f64::MIN, f64::max);
-        (y_min, y_max)
-    };
-
-    // в”Ђв”Ђ X reference bounds в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
-    let (x_lo, x_hi) = if params.structure_length > 0.0 {
-        let seg_x_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[0])
-            .fold(f64::MAX, f64::min);
-        (seg_x_min.min(0.0), params.structure_length)
-    } else {
-        let x_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[0])
-            .fold(f64::MAX, f64::min);
-        let x_max = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[0])
-            .fold(f64::MIN, f64::max);
-        (x_min, x_max)
-    };
-
-    // в”Ђв”Ђ Effective offset computation в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
-    //
-    // Two corrections are applied:
-    //
-    // 1. **line_path_radius guard** (Bug: angled cap with path radius).
-    //    The U-turn arc occupies [structure_width в€’ line_path_radius, structure_width].
-    //    If offset < line_path_radius the cut lands *inside the arc*, where the
-    //    cylinder tangent is not aligned with Y в†’ `boundary_for_plane_cut` returns
-    //    an ellipse and the cap is angled.  Using max(offset, line_path_radius)
-    //    ensures the cut is always on the straight-leg portion where the tangent
-    //    IS aligned with Y в†’ circle cap в†’ perpendicular flat face.
-    //
-    // 2. **Inversion guard** (Bug: extreme offset drops everything).
-    //    If offset в‰Ґ half the extent both planes cross в†’ the "kept" slab is empty
-    //    в†’ all geometry disappears.  We clamp so the slab is always в‰Ґ 2Г—radius wide.
-    // The guard belongs to the legacy per-filament cut only.  The cut of the
-    // FUSED part handles elbows, so the plane goes exactly where it was asked
-    // for (d/2 = through the axes of the outermost filaments).
-    let base_offset = trim_base_offset(params);
-    let min_slab = params.radius * 2.0; // must keep at least 2r
-    let eff_y = base_offset.min(((y_hi - y_lo) - min_slab) * 0.5).max(0.0);
-    let eff_x = base_offset.min(((x_hi - x_lo) - min_slab) * 0.5).max(0.0);
-
-    let mut planes = Vec::new();
-
+    // The inset is capped so the two planes always leave at least one filament
+    // diameter of material between them.  (The legacy per-filament cut also
+    // raises it to the path radius — see `trim_base_offset`.)
+    let base = trim_base_offset(params);
+    let min_slab = params.radius * 2.0;
+    let eff = |a: usize| base.min(((hi[a] - lo[a]) - min_slab) * 0.5).max(0.0);
     if matches!(trim_side, "both" | "left" | "all") {
-        planes.push(ClipPlane {
-            origin: Point3::new(0.0, y_lo + eff_y, 0.0),
-            normal: UnitVec3::Y,
-        });
+        cuts[1][0] = Some(lo[1] + eff(1));
     }
     if matches!(trim_side, "both" | "right" | "all") {
-        planes.push(ClipPlane {
-            origin: Point3::new(0.0, y_hi - eff_y, 0.0),
-            normal: -UnitVec3::Y,
-        });
+        cuts[1][1] = Some(hi[1] - eff(1));
     }
     if matches!(trim_side, "both_x" | "front" | "all") {
-        planes.push(ClipPlane {
-            origin: Point3::new(x_lo + eff_x, 0.0, 0.0),
-            normal: UnitVec3::X,
-        });
+        cuts[0][0] = Some(lo[0] + eff(0));
     }
     if matches!(trim_side, "both_x" | "back" | "all") {
-        planes.push(ClipPlane {
-            origin: Point3::new(x_hi - eff_x, 0.0, 0.0),
-            normal: -UnitVec3::X,
-        });
+        cuts[0][1] = Some(hi[0] - eff(0));
     }
+    cuts
+}
 
-    eprintln!(
-        "[brep::trim] planes={} ref y=[{:.3},{:.3}] x=[{:.3},{:.3}]  \
-         offset_req={:.3} line_r={:.3} eff_y={:.3} eff_x={:.3}  \
-         cut y=[{:.3},{:.3}] x=[{:.3},{:.3}]",
-        planes.len(),
-        y_lo,
-        y_hi,
-        x_lo,
-        x_hi,
-        params.trim_offset,
-        params.line_path_radius,
-        eff_y,
-        eff_x,
-        y_lo + eff_y,
-        y_hi - eff_y,
-        x_lo + eff_x,
-        x_hi - eff_x,
-    );
-
+/// The trim planes of the part, from [`trim_plane_positions`]; each normal
+/// points into the kept half-space.
+fn build_trim_planes(params: &BrepParams, tps: &[&Toolpath]) -> Vec<ClipPlane> {
+    let cuts = trim_plane_positions(params, tps);
+    let mut planes = Vec::new();
+    if let Some(y) = cuts[1][0] {
+        planes.push(ClipPlane { origin: Point3::new(0.0, y, 0.0), normal: UnitVec3::Y });
+    }
+    if let Some(y) = cuts[1][1] {
+        planes.push(ClipPlane { origin: Point3::new(0.0, y, 0.0), normal: -UnitVec3::Y });
+    }
+    if let Some(x) = cuts[0][0] {
+        planes.push(ClipPlane { origin: Point3::new(x, 0.0, 0.0), normal: UnitVec3::X });
+    }
+    if let Some(x) = cuts[0][1] {
+        planes.push(ClipPlane { origin: Point3::new(x, 0.0, 0.0), normal: -UnitVec3::X });
+    }
+    if !planes.is_empty() {
+        if let Some((lo, hi)) = reference_box(params, tps) {
+            eprintln!(
+                "[brep::trim] planes={} ref x=[{:.3},{:.3}] y=[{:.3},{:.3}]  offset_req={:.3} line_r={:.3}  cut x={:?} y={:?}",
+                planes.len(), lo[0], hi[0], lo[1], hi[1], params.trim_offset, params.line_path_radius, cuts[0], cuts[1],
+            );
+        }
+    }
     planes
 }
 
@@ -1631,34 +1614,6 @@ fn max_fitting_corner_radius(points: &[Point3]) -> Option<f64> {
         best = best.min(incoming_len.min(outgoing_len) / tan_half);
     }
 
-    best.is_finite().then_some(best)
-}
-
-/// Largest constant bend radius whose fillets fit a serpentine's legs: each
-/// corner may use 0.45 of an interior leg and 0.9 of an end leg (one fillet
-/// only) for its tangent offset `R·tan(turn/2)`.
-fn max_serpentine_bend_radius(points: &[Point3]) -> Option<f64> {
-    let n = points.len();
-    let mut best = f64::INFINITY;
-    for i in 1..n.saturating_sub(1) {
-        let din = points[i] - points[i - 1];
-        let dout = points[i + 1] - points[i];
-        let (li, lo) = (din.length(), dout.length());
-        if li < 1.0e-12 || lo < 1.0e-12 {
-            continue;
-        }
-        let dot = (din.dot(dout) / (li * lo)).clamp(-1.0, 1.0);
-        if dot > 0.999_999 {
-            continue;
-        }
-        let tan_half = (dot.acos() * 0.5).tan();
-        if tan_half <= 1.0e-9 {
-            continue;
-        }
-        let fi = if i == 1 { 0.9 } else { 0.45 };
-        let fo = if i + 2 == n { 0.9 } else { 0.45 };
-        best = best.min((li * fi).min(lo * fo) / tan_half);
-    }
     best.is_finite().then_some(best)
 }
 
@@ -2102,69 +2057,34 @@ fn build_scaffold_filaments(
     // tangent length fixed on a leg at a corner: (corner, the leg's other end) → mm
     let mut wall_trims: std::collections::HashMap<((u64, u64), (u64, u64)), f64> = std::collections::HashMap::new();
     for (tp, verts) in tps.iter().zip(corners) {
-        let Some(mut verts) = verts else { continue };
+        let Some(verts) = verts else { continue };
         let _ = tp;
-        // Drop END STUBS that cannot host a real elbow.  A generator's zig-zag
-        // starts and ends with a lead-in a fraction of the bead wide (0.07–0.09
-        // mm on a honeycomb wall); the bend radius is resolved once per path,
-        // so that one stub would clamp EVERY elbow of the filament below the
-        // tube radius — a spindle torus, which is not a valid sweep.  The stub
-        // lies inside the bead of the leg it leads into, so removing it changes
-        // the part by less than the bead's own end rounding.
-        let min_bend = params.radius * 1.05;
-        let stub_too_short = |a: Point3, b: Point3, c: Point3| -> bool {
-            let (din, dout) = (b - a, c - b);
-            let (li, lo) = (din.length(), dout.length());
-            if li < 1.0e-9 || lo < 1.0e-9 {
-                return true;
+        // Corners are resolved by the kernel, one by one: each elbow gets the
+        // requested bend radius where its legs have room and the largest
+        // radius that fits elsewhere, never below the tube's own radius.  A
+        // stub too short for the elbows at its ends (the lead-in of a zig-zag,
+        // or the run a diagonal leaves next to a box corner) is not a leg the
+        // tube can follow: at a free end it is dropped, between two turns the
+        // two turns become one bend.  The radius used to be resolved once per
+        // path, so one such stub clamped EVERY elbow of the layer below the
+        // tube radius — spindle tori, and a fuse with tens of thousands of
+        // open edges (a ±25° diamond with a 0.37 mm run in the box corner).
+        let path = match cadcore::union::resolve_path(&verts, params.radius, params.line_path_radius) {
+            Ok(path) => path,
+            Err(e) => {
+                eprintln!("[brep] native fuse: path is not a clean sweep — {e}");
+                return None;
             }
-            let cos = (din.dot(dout) / (li * lo)).clamp(-1.0, 1.0);
-            let tan_half = (cos.acos() * 0.5).tan();
-            // the stub is an END leg: the whole of it is available to the fillet
-            tan_half > 1.0e-9 && min_bend * tan_half > li * 0.9
         };
-        let mut dropped = 0usize;
-        while verts.len() > 2 && stub_too_short(verts[0], verts[1], verts[2]) {
-            verts.remove(0);
-            dropped += 1;
-        }
-        while verts.len() > 2 {
-            let n = verts.len();
-            if stub_too_short(verts[n - 1], verts[n - 2], verts[n - 3]) {
-                verts.pop();
-                dropped += 1;
-            } else {
-                break;
-            }
-        }
-        if dropped > 0 {
-            eprintln!("[brep] native fuse: dropped {dropped} end stub(s) too short for an elbow of radius ≥ {min_bend:.3}");
-        }
-        if verts.len() < 2 {
-            continue; // degenerate / single-point path
-        }
-        // Clamp the bend radius so the fillets fit their legs.  An INTERIOR leg
-        // is filleted at both ends, so each fillet may take 0.45 of it
-        // (matching the generator's own `round_corners` clamp) and the leg
-        // stays positive-length — otherwise serpentine produces degenerate
-        // (≈0 mm) cylinder faces that OCC rejects.  An END leg has a fillet at
-        // one end only and may give it 0.9 of its length (the same allowance
-        // `stub_too_short` uses).  Treating the lead-in of a honeycomb row
-        // (0.34 mm before a 60° turn) as an interior leg clamped EVERY elbow of
-        // the row to 0.267 < r — spindle tori, and a fused honeycomb with
-        // ~47 000 open edges.
-        let mut fillet = params.line_path_radius;
-        if let Some(maxr) = max_serpentine_bend_radius(&verts) {
-            fillet = fillet.min(maxr);
-        }
-        if verts.len() > 2 && fillet <= 1.0e-4 {
-            return None; // cornered path with no room to fillet → not native-expressible
-        }
-        if verts.len() > 2 && fillet < params.radius {
+        if path.merged + path.dropped_ends > 0 {
             eprintln!(
-                "[brep] native fuse: bend radius {fillet:.3} < tube radius {:.3} — spindle elbows, the fuse may not be watertight",
-                params.radius
+                "[brep] native fuse: {} stub corner pair(s) merged into one bend, {} end stub(s) dropped",
+                path.merged, path.dropped_ends
             );
+        }
+        let verts = path.verts;
+        if verts.len() < 2 {
+            continue;
         }
         // Stacked walls must end at the same points.  The tangent length of a
         // fillet, R·tan(turn/2), follows the turn, and the turns of two layers
@@ -2174,10 +2094,9 @@ fn build_scaffold_filaments(
         // as a self-intersecting face.  The first layer through a corner fixes
         // the tangent length on each of its legs; a later layer whose leg lies
         // on one of them takes that length (its bend radius moves by ~0.05 %).
-        let fillet = fillet.max(1.0e-4);
         let n = verts.len();
         let bits = |p: Point3| (p.x.to_bits(), p.y.to_bits());
-        let mut fillets = vec![fillet; n.saturating_sub(2)];
+        let mut fillets = path.fillets;
         for k in 1..n.saturating_sub(1) {
             let (din, dout) = (verts[k] - verts[k - 1], verts[k + 1] - verts[k]);
             let (li, lo) = (din.length(), dout.length());
@@ -2188,7 +2107,7 @@ fn build_scaffold_filaments(
             if tan_half < 1.0e-6 {
                 continue;
             }
-            let own = fillet * tan_half;
+            let own = fillets[k - 1] * tan_half;
             let (kin, kout) = ((bits(verts[k]), bits(verts[k - 1])), (bits(verts[k]), bits(verts[k + 1])));
             let known = [kin, kout].iter().find_map(|key| wall_trims.get(key).copied().filter(|t: &f64| (t - own).abs() < 1.0e-3));
             let trim = known.unwrap_or(own);
@@ -2429,47 +2348,10 @@ fn compute_trim_planes_info(
         }
     }
 
-    // Reference bounds вЂ” mirrors build_trim_planes exactly.
-    let (ref_y_lo, ref_y_hi) = if params.structure_width > 0.0 {
-        let seg_y_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[1])
-            .fold(f64::MAX, f64::min);
-        (seg_y_min.min(0.0), params.structure_width)
-    } else {
-        let y_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[1])
-            .fold(f64::MAX, f64::min);
-        let y_max = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[1])
-            .fold(f64::MIN, f64::max);
-        (y_min, y_max)
-    };
-    let (ref_x_lo, ref_x_hi) = if params.structure_length > 0.0 {
-        let seg_x_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[0])
-            .fold(f64::MAX, f64::min);
-        (seg_x_min.min(0.0), params.structure_length)
-    } else {
-        let x_min = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[0])
-            .fold(f64::MAX, f64::min);
-        let x_max = tps
-            .iter()
-            .flat_map(|tp| tp.points.iter())
-            .map(|p| p[0])
-            .fold(f64::MIN, f64::max);
-        (x_min, x_max)
-    };
+    // Reference bounds — the one definition shared with `build_trim_planes`.
+    let (ref_lo, ref_hi) = reference_box(params, tps).unwrap_or(([0.0; 2], [0.0; 2]));
+    let (ref_x_lo, ref_x_hi) = (ref_lo[0], ref_hi[0]);
+    let (ref_y_lo, ref_y_hi) = (ref_lo[1], ref_hi[1]);
 
     let base = trim_base_offset(params);
     let min_slab = params.radius * 2.0;
