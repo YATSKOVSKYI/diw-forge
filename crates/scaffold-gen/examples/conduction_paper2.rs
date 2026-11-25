@@ -95,6 +95,8 @@ fn main() {
     let model = ModelConstants {
         fusion_gain: std::env::var("CF").ok().and_then(|v| v.parse().ok()).unwrap_or(defaults.fusion_gain),
         neck_gain: std::env::var("KC").ok().and_then(|v| v.parse().ok()).unwrap_or(defaults.neck_gain),
+        neck_width: std::env::var("LEGACY").is_err(),
+        fusion_angle: std::env::var("LEGACY").is_err(),
     };
     println!("model: fusion_gain {:.3}  neck_gain {:.3}\n", model.fusion_gain, model.neck_gain);
     let opts = |axis| AnalysisOptions { axis, junction_sensitivity: true, max_nodes: 2_000_000, model, ..Default::default() };

@@ -40,6 +40,17 @@ pub struct ModelConstants {
     /// Multiplier on the inter-layer junction resistance.
     #[serde(default = "default_neck_gain")]
     pub neck_gain: f64,
+    /// Constriction of a long neck seen through its width, not its area.
+    #[serde(default = "default_true")]
+    pub neck_width: bool,
+    /// Fusion gain shared between beads by the angle they cross at
+    /// (`1 − |cos θ|`); off = every fused bead gets the full gain.
+    #[serde(default = "default_true")]
+    pub fusion_angle: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub const DEFAULT_FUSION_GAIN: f64 = 0.18;
@@ -54,7 +65,7 @@ fn default_neck_gain() -> f64 {
 
 impl Default for ModelConstants {
     fn default() -> Self {
-        Self { fusion_gain: DEFAULT_FUSION_GAIN, neck_gain: DEFAULT_NECK_GAIN }
+        Self { fusion_gain: DEFAULT_FUSION_GAIN, neck_gain: DEFAULT_NECK_GAIN, neck_width: true, fusion_angle: true }
     }
 }
 

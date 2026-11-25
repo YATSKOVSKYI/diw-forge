@@ -183,6 +183,9 @@ struct Seg {
     planar: bool,
     /// Closest axis distance to a bead of another level (∞ = none).
     fused_dist: f64,
+    /// `w·(1 − |cos θ|)` of the fused neighbour that lends the most section
+    /// (`w = √(1 − (s/d)²)`) — what the fusion gain scales.
+    fusion_share: f64,
 }
 
 impl Seg {
@@ -217,6 +220,8 @@ struct Contact {
     footprint: f64,
     neck: f64,
     lens: f64,
+    /// |cos| of the plan angle between the two beads (1 = parallel).
+    cos_t: f64,
 }
 
 struct Dsu(Vec<u32>);
@@ -303,6 +308,10 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
     let r = 0.5 * d;
     let eps = (0.02 * d).max(1e-4);
     let same_level = 0.05 * d;
+    // Width of a neck across the beads it joins.  A crossing neck grows as
+    // 1 / sin θ along the beads but never wider than the strip the two beads
+    // share; the legacy model took the width of the equal-area circle.
+    let neck_width = |w: f64| if model.neck_width { Some(w) } else { None };
 
     // ── Vertices and segments ───────────────────────────────────────────────
     let mut nodes: Vec<[f64; 3]> = Vec::new();
@@ -337,6 +346,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                 free_b: k == last,
                 planar: planar && plan > 1e-12,
                 fused_dist: f64::INFINITY,
+                fusion_share: 0.0,
             });
             s += len;
         }
@@ -449,7 +459,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                 if level {
                     contacts.push(Contact {
                         seg_p: pi, u_p: u, seg_q: qi, u_q: v, kind: Kind::Merge,
-                        gap: 0.0, r_holm: 0.0, r_body: 0.0, footprint: 0.0, neck: 0.0, lens: 0.0,
+                        gap: 0.0, r_holm: 0.0, r_body: 0.0, footprint: 0.0, neck: 0.0, lens: 0.0, cos_t: 1.0,
                     });
                 } else {
                     let shape = crossing_shape(d, s, sin_t);
@@ -460,11 +470,12 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                         u_q: v,
                         kind: Kind::Crossing,
                         gap: s,
-                        r_holm: constriction_resistance(d, shape.neck),
+                        r_holm: constriction_resistance(d, shape.neck, neck_width((d * d - s * s).max(0.0).sqrt())),
                         r_body: body_resistance(d, s, 2.0 * shape.reach),
                         footprint: shape.footprint,
                         neck: shape.neck,
                         lens: shape.lens_volume,
+                        cos_t: (1.0 - sin_t * sin_t).max(0.0).sqrt(),
                     });
                 }
             } else {
@@ -500,7 +511,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                     if level && gap < 0.05 * d {
                         contacts.push(Contact {
                             seg_p: pi, u_p: u, seg_q: qi, u_q: v, kind: Kind::Merge,
-                            gap, r_holm: 0.0, r_body: 0.0, footprint: 0.0, neck: 0.0, lens: 0.0,
+                            gap, r_holm: 0.0, r_body: 0.0, footprint: 0.0, neck: 0.0, lens: 0.0, cos_t: 1.0,
                         });
                         continue;
                     }
@@ -512,25 +523,34 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
                         u_q: v,
                         kind: Kind::Parallel,
                         gap,
-                        r_holm: constriction_resistance(d, neck),
+                        r_holm: constriction_resistance(d, neck, neck_width(shape.chord)),
                         r_body: body_resistance(d, gap, piece),
                         footprint: shape.chord * piece,
                         neck,
                         lens: shape.lens_area * piece,
+                        cos_t: 1.0,
                     });
                 }
             }
         }
     }
 
-    // Fusion gain comes from the closest bead of another level.
+    // Fusion gain comes from the fused neighbour that lends the most section.
+    // The shared body carries both beads' currents; where they run at θ to
+    // each other the cross term 2·j₁·j₂·cos θ of the dissipation is the
+    // section the pair has to split, so a bead keeps the share (1 − |cos θ|)
+    // of the bonus: all of it across a perpendicular bead (the cross-ply of
+    // paper 1), none of it along a parallel one.
     for c in &contacts {
         if c.kind == Kind::Merge {
             continue;
         }
+        let w = (1.0 - (c.gap / d).powi(2)).max(0.0).sqrt();
+        let share = if model.fusion_angle { w * (1.0 - c.cos_t) } else { w };
         for si in [c.seg_p, c.seg_q] {
             let s = &mut segs[si as usize];
             s.fused_dist = s.fused_dist.min(c.gap);
+            s.fusion_share = s.fusion_share.max(share);
         }
     }
 
@@ -568,11 +588,7 @@ pub(crate) fn build_network(lat: &Lattice, model: &ModelConstants) -> Network {
         if chain.last().map_or(true, |&(_, n)| n != seg.node_b) {
             chain.push((seg.len, seg.node_b));
         }
-        let kf = if seg.fused_dist < d {
-            1.0 + model.fusion_gain * (1.0 - (seg.fused_dist / d).powi(2)).max(0.0).sqrt()
-        } else {
-            1.0
-        };
+        let kf = 1.0 + model.fusion_gain * seg.fusion_share;
         for w in chain.windows(2) {
             let len = w[1].0 - w[0].0;
             if len <= 1e-9 || w[0].1 == w[1].1 {
