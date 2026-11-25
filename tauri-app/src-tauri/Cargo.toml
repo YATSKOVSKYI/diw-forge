@@ -1,6 +1,6 @@
 [package]
 name        = "diw-forge"
-version     = "1.0.1"
+version     = "1.0.2"
 license = "MIT"
 description = "DIW Forge — 3D viewer and B-Rep exporter for direct ink writing"
 authors     = ["Dmytro Yatskovskiy"]

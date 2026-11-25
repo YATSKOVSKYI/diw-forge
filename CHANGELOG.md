@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2 — 2026-11-25
+
+### CAD export (cadcore 0.2.7)
+- New option in the Export tab: **Imprint contacts on the electrodes**. With the plates flush on the cut terminals (gap 0), each plate's contact face is split by the cut faces of the lattice — one face per contact patch — and the shared edges are written with the lattice's own curves. Ansys Maxwell then sees a conformal contact and needs no Imprint step: only materials and boundary conditions are set there
+- A plate sized to the part is tangent to the outer filaments; with the imprint on it grows by 1 µm on the touching sides so that every contact lies inside it
+- The export status reports the number of contact patches and their area
+
 ## 1.0.1 — 2026-11-24
 
 ### Conductivity prediction
