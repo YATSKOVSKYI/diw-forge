@@ -211,7 +211,7 @@ export function StructureBar() {
                 </div>
 
                 {/* Name + params */}
-                <div className="relative z-[1] flex-1 min-w-0 pr-4 flex flex-col justify-center">
+                <div className="relative z-[1] flex-1 min-w-0 pr-1 flex flex-col justify-center">
                   {editingId === s.id ? (
                     <input
                       autoFocus
@@ -234,7 +234,7 @@ export function StructureBar() {
                       {s.name}
                     </p>
                   )}
-                  <p className="text-[10px] text-muted-foreground font-mono tabular-nums truncate flex items-center gap-1 mt-0.5">
+                  <p className="text-[10px] text-muted-foreground font-mono tabular-nums truncate flex items-center gap-0.5 mt-0.5">
                     <span>{p.structure_length}×{p.structure_width}</span>
                     <span className="opacity-50">·</span>
                     <LayersIcon className="w-2.5 h-2.5 inline" />
