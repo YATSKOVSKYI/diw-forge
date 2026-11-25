@@ -663,6 +663,9 @@ pub struct BrepStats {
     /// number; it used to be dropped here, so the tab read `undefined` as 0 and
     /// reported a watertight part whatever the kernel had found.
     pub manifold_violations: u32,
+    /// Contact patches imprinted onto the plates and their area (mm²).
+    pub contact_patches: u32,
+    pub contact_area: f64,
 }
 
 #[derive(Serialize)]
@@ -705,6 +708,8 @@ impl From<ExportStats> for BrepStats {
                 shared_edge_curves: st.shared_edge_curves as u32,
             }),
             manifold_violations: s.manifold_violations.min(u32::MAX as usize) as u32,
+            contact_patches: s.contact_patches as u32,
+            contact_area: s.contact_area,
         }
     }
 }

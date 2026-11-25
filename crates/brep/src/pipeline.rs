@@ -248,6 +248,21 @@ pub struct BrepParams {
     /// `universal_patterns` integration tests (grid, diamond, honeycomb).
     #[serde(default)]
     pub cut_after_fuse: bool,
+
+    /// Imprint the lattice's cut faces onto the electrode plates.
+    ///
+    /// A plate pressed flat on a cut terminal only *touches* the lattice: a
+    /// FEM mesher meshes the two bodies apart and no current crosses (ANSYS
+    /// needs Modeler › Boolean › Imprint first).  With this set, every plate
+    /// face that lies on a terminal is split along the outlines of the
+    /// lattice faces in its plane (`cadcore::union::imprint_coplanar`), so both
+    /// bodies present the same faces at the contact.  Nothing moves.
+    ///
+    /// Needs the fused, cut part (`cut_after_fuse`), plates flush on the cut
+    /// faces (`electrode_gap` 0) and sharp plate corners; any other plate is
+    /// built as before, and `ExportStats::contact_patches` stays 0.
+    #[serde(default)]
+    pub electrode_imprint: bool,
 }
 
 impl Default for BrepParams {
@@ -300,6 +315,7 @@ impl Default for BrepParams {
             imported_fuse_sections: Vec::new(),
             closed_loop_tolerance: 0.0,
             cut_after_fuse: false,
+            electrode_imprint: false,
         }
     }
 }
@@ -328,6 +344,12 @@ pub struct ExportStats {
     /// solids.
     #[serde(default)]
     pub manifold_violations: usize,
+    /// Contact patches imprinted onto the electrode plates (0 = none).
+    #[serde(default)]
+    pub contact_patches: usize,
+    /// Their total area, mm².
+    #[serde(default)]
+    pub contact_area: f64,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -643,6 +665,9 @@ pub fn write_brep_step(
     let mut union_stats = None;
     // (wire, distance, manifold) violations from the native SpaceClaim gate.
     let mut native_validation: Option<(usize, usize, usize)> = None;
+    // the fused (and cut) lattice shell, for the contact imprint
+    let mut lattice_shell: Option<cadcore::topo::ShellId> = None;
+    let (mut contact_patches, mut contact_area) = (0usize, 0.0f64);
     if let Some(filaments) = native_filaments {
         // ── Native universal fuse (cadcore-union) ─────────────────────────────
         // BOP-clean: analytic CYLINDRICAL/TOROIDAL surfaces, smooth degree-3
@@ -827,6 +852,7 @@ pub fn write_brep_step(
                     );
                     eprintln!("[brep][time] cut stage incl. gate: {} ms", t_stage.elapsed().as_millis());
                     brep = nb;
+                    lattice_shell = Some(nsh);
                 }
                 None if !cut_planes.is_empty() => {
                     eprintln!(
@@ -836,6 +862,7 @@ pub fn write_brep_step(
                 None => {
                     // nothing to cut or weld: still fold the per-segment edges
                     let sh = native_shells[0];
+                    lattice_shell = Some(sh);
                     let merged = cadcore::union::merge_shell_edges(&mut brep, sh);
                     eprintln!("[brep][merge] {merged} step edges merged → {} edges", brep.edges.len());
                 }
@@ -850,7 +877,14 @@ pub fn write_brep_step(
         }
         // the electrodes, as separate solids pressed onto the (cut) terminals
         for plate in deferred_plates.drain(..) {
-            build_plate_solid(&mut brep, &plate);
+            match (params.electrode_imprint, lattice_shell) {
+                (true, Some(lattice)) => {
+                    let (n, a) = build_imprinted_plate(&mut brep, &plate, lattice);
+                    contact_patches += n;
+                    contact_area += a;
+                }
+                _ => build_plate_solid(&mut brep, &plate),
+            }
         }
     } else if params.fuse_layers {
         // ── Legacy fallback (cadcore-ops) ─────────────────────────────────────
@@ -989,6 +1023,8 @@ pub fn write_brep_step(
         union: union_stats,
         step: Some(step_stats),
         manifold_violations,
+        contact_patches,
+        contact_area,
     })
 }
 
@@ -1033,6 +1069,91 @@ pub fn scaffold_lattice(toolpaths: &[Toolpath], params: &BrepParams) -> Option<S
         .map(|p| cadcore::geom::Plane3::from_origin_normal(p.origin, p.normal))
         .collect();
     Some(ScaffoldLattice { filaments, keep })
+}
+
+/// Build a plate with real B-Rep topology and imprint onto it every face of
+/// the lattice that lies on one of its faces (see `BrepParams::electrode_imprint`).
+/// Returns the number of contact patches and their area.  A plate the imprint
+/// cannot serve (rounded corners, or a contact overhanging its outline) is
+/// built as before, with the reason on stderr.
+///
+/// A plate sized to the part (W x H) has the outermost filaments TANGENT to
+/// its outline: their round sections touch its edges at single points.  A face
+/// whose hole touches its own outline is not a valid face, so where a contact
+/// reaches within `CLEAR` of the outline the plate grows by `CLEAR` beyond the
+/// contact on that side: one micrometre of silver, far below any physical
+/// meaning, and the only geometry the imprint ever changes.  A contact that
+/// genuinely overhangs the plate (by more than `SLACK`) is left alone and that
+/// face gets no imprint.
+fn build_imprinted_plate(brep: &mut BRep, plate: &Plate, lattice: cadcore::topo::ShellId) -> (usize, f64) {
+    use cadcore::geom::Plane3;
+    if !matches!(plate.corners, CornerStyle::Sharp) {
+        eprintln!("[brep] electrode {}: contact imprint needs sharp plate corners - plate built without it", plate.label);
+        build_plate_solid(brep, plate);
+        return (0, 0.0);
+    }
+    // a contact face lies in the plate's face to the cut's precision: both come
+    // from the same trim-plane coordinate
+    const COPLANAR: f64 = 1.0e-6;
+    const CLEAR: f64 = 1.0e-3;
+    const SLACK: f64 = 1.0e-2;
+    let mut lo = plate.lo;
+    let mut hi = plate.hi;
+    for k in 0..3 {
+        for (at, outward) in [(plate.lo[k], -1.0), (plate.hi[k], 1.0)] {
+            let mut nv = [0.0; 3];
+            nv[k] = outward;
+            let n = UnitVec3::new_unchecked(cadcore::math::Vec3::new(nv[0], nv[1], nv[2]));
+            let mut o = [0.0; 3];
+            o[k] = at;
+            let plane = Plane3::from_origin_normal(Point3::new(o[0], o[1], o[2]), n);
+            let contacts = cadcore::union::faces_on_plane(brep, lattice, &plane, -n, COPLANAR);
+            let Some((clo, chi)) = cadcore::union::faces_bounds(brep, &contacts) else { continue };
+            for j in (0..3).filter(|&j| j != k) {
+                if clo[j] < lo[j] + CLEAR && clo[j] > plate.lo[j] - SLACK {
+                    lo[j] = lo[j].min(clo[j] - CLEAR);
+                }
+                if chi[j] > hi[j] - CLEAR && chi[j] < plate.hi[j] + SLACK {
+                    hi[j] = hi[j].max(chi[j] + CLEAR);
+                }
+            }
+        }
+    }
+    let grown: f64 = (0..3).map(|k| (plate.lo[k] - lo[k]).max(hi[k] - plate.hi[k])).fold(0.0, f64::max);
+    if grown > 0.0 {
+        eprintln!("[brep] electrode {}: outline grown by {:.2} um to clear the contact", plate.label, grown * 1e3);
+    }
+    let solid = cadcore::union::build_box_solid(brep, lo, hi, Some(plate.label.clone()));
+    let shell = brep.solids[solid].shells[0];
+    let faces = brep.shells[shell].faces.clone();
+    let (mut patches, mut area) = (0usize, 0.0f64);
+    for face in faces {
+        let contacts = cadcore::union::coplanar_contact_faces(brep, lattice, face, COPLANAR);
+        if contacts.is_empty() {
+            continue;
+        }
+        match cadcore::union::imprint_coplanar(brep, face, &contacts, COPLANAR) {
+            Ok(r) => {
+                eprintln!(
+                    "[brep] electrode {}: {} contact patch(es) imprinted, {:.4} mm2{}",
+                    plate.label,
+                    r.patches,
+                    r.area,
+                    if r.holes > 0 { format!(", {} hole(s)", r.holes) } else { String::new() }
+                );
+                patches += r.patches;
+                area += r.area;
+            }
+            Err(e) => eprintln!("[brep] electrode {}: contact not imprinted - {e}", plate.label),
+        }
+    }
+    if patches == 0 {
+        eprintln!(
+            "[brep] electrode {}: no lattice face lies on the plate (is it flush on the cut face, gap 0?)",
+            plate.label
+        );
+    }
+    (patches, area)
 }
 
 /// Build one electrode plate as its own solid in `brep`, with the requested

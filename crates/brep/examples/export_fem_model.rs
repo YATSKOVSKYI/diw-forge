@@ -5,7 +5,8 @@
 //!
 //! The part is left where the generator builds it (its envelope box starts at
 //! the origin), so the plates occupy [0, d/2] and [L − d/2, L] along the
-//! current.  `GAP` overrides the plate stand-off (`electrode_gap`, mm; 0 =
+//! current.  `IMPRINT=1` imprints the lattice's cut faces onto the plates.
+//! `GAP` overrides the plate stand-off (`electrode_gap`, mm; 0 =
 //! flush on the cut faces).
 //!
 //! ```text
@@ -52,13 +53,14 @@ fn main() {
         electrode_align_width: s("electrode_align_width", "center"),
         electrode_align_height: s("electrode_align_height", "center"),
         electrode_gap: gap,
+        electrode_imprint: std::env::var("IMPRINT").is_ok_and(|v| v != "0"),
         ..BrepParams::default()
     };
     let mut buf: Vec<u8> = Vec::new();
     let stats = write_brep_step(&mut buf, &tps, &bp, &AtomicUsize::new(0)).expect("write step");
     std::fs::write(&out, &buf).expect("write file");
     eprintln!(
-        "[export_fem_model] {out}: {} solids, {} open edges, gap {gap}",
-        stats.solids, stats.manifold_violations
+        "[export_fem_model] {out}: {} solids, {} open edges, gap {gap}, {} contact patches ({:.4} mm²)",
+        stats.solids, stats.manifold_violations, stats.contact_patches, stats.contact_area
     );
 }
