@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "brep"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cadcore",
  "fem-solver",
@@ -830,9 +830,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da2ccb9e094838e00cc07001403e29077ac162b15ddae350f141acb3c632c9a6"
+checksum = "f60b480075c5f97fcbf93fe33933970cd3284f4342fcbccb33feb589301fa5bf"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -845,24 +845,24 @@ dependencies = [
 
 [[package]]
 name = "cadcore-geom"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b5e8f28cb480cf806ae5a1daf62ad5fdcfd2e1f617f9faf1092ff7b35ba8033"
+checksum = "43a78d51d8b78dcf17ef41e0d01c7eab69f77792794249acbba1810a082c9be4"
 dependencies = [
  "cadcore-math",
 ]
 
 [[package]]
 name = "cadcore-math"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "089db82db3d06454ca9ebdd6e2a6e8949d49daf8b888c7980e1d5643f5dd2f79"
+checksum = "b78847599df5c497c568cf6eabd58d0b375b68ed3f92f6c2be365117c30768e3"
 
 [[package]]
 name = "cadcore-mesh"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92f103cafcc5793c8e24b01c338cf4bd9bc851102ece4a7841b28076832e1454"
+checksum = "a0919386d95a56183f2a39617f79bb4b927b3fba61b5e91690286ffa4abf823e"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -874,9 +874,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore-ops"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59b7a1a7e94223346494f427391e4fc1a507001bb0687b93ff8c606e57431947"
+checksum = "bb31e7f7522f82ecd505f016a5873d1632f92cd607fd32d9caf3c47b1228f59c"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -886,9 +886,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore-step"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f8e3c5de98b9b40c25b9c31685e6428bd396ccddd0f4df23add9aa1aae61cb6"
+checksum = "30b09eb6e082e0e4780b6c6052e79693e5772c6aa437082a9f011771a71a8be3"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -898,9 +898,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore-topo"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2fcb8eadbc0bba3b9f8f582fda6290c9253011a98029c77eff63009eff11cd3"
+checksum = "ec236e210dcd848338f83f65fa2ee7144b46301da2e93904f107a7c10679040a"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -909,9 +909,9 @@ dependencies = [
 
 [[package]]
 name = "cadcore-union"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f347cf401cfe7c558e4f5bf103d92ea6a6a386719a1164a2275c7c67279db78"
+checksum = "27971220cebb462b54b4820a6ac71ea965aca66e6660a1952ce35ff6565d9406"
 dependencies = [
  "cadcore-geom",
  "cadcore-math",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "diw-forge"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "brep",
  "fem-solver",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "fem-solver"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cc",
  "gcode-parser",
@@ -2135,14 +2135,14 @@ dependencies = [
 
 [[package]]
 name = "gcode-parser"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "gcode-viewer"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "brep",
  "bytemuck",
@@ -3381,14 +3381,14 @@ dependencies = [
 
 [[package]]
 name = "mesh-export"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "mesh-gen",
 ]
 
 [[package]]
 name = "mesh-gen"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytemuck",
  "gcode-parser",
@@ -4708,8 +4708,9 @@ dependencies = [
 
 [[package]]
 name = "scaffold-gen"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
+ "cadcore",
  "fem-solver",
  "gcode-parser",
  "serde",
