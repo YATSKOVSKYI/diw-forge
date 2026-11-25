@@ -111,7 +111,9 @@ fn grid_along_its_legs_uses_half_the_material() {
     // Side-wall U-turns pull a little current sideways on a part this small.
     assert!(r.factors.tortuosity < 1.1, "τ = {}", r.factors.tortuosity);
     assert!(r.factors.utilization > 0.35 && r.factors.utilization < 0.6, "U = {}", r.factors.utilization);
-    assert!(r.robustness.dead_fraction > 0.3, "dead = {}", r.robustness.dead_fraction);
+    // (0.296 since necks are seen through their width: the side-wall seams
+    // stopped passing for constrictions as wide as a bead.)
+    assert!(r.robustness.dead_fraction > 0.28, "dead = {}", r.robustness.dead_fraction);
     // Fusion bonus at hℓ/d = 0.91: k_f = 1 + 0.18·√(1 − 0.826).
     assert!(r.factors.fusion > 1.04, "K_f = {}", r.factors.fusion);
 }

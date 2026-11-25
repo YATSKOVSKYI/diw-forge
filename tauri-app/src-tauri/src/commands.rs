@@ -658,6 +658,11 @@ pub struct BrepStats {
     pub segments: u32,
     pub union: Option<BrepUnionStats>,
     pub step: Option<BrepStepStats>,
+    /// Open or over-used edges the kernel's gates found in the export (0 = every
+    /// solid is a closed shell).  The Export tab reports "watertight" off this
+    /// number; it used to be dropped here, so the tab read `undefined` as 0 and
+    /// reported a watertight part whatever the kernel had found.
+    pub manifold_violations: u32,
 }
 
 #[derive(Serialize)]
@@ -699,6 +704,7 @@ impl From<ExportStats> for BrepStats {
                 polyline_trim_curves: st.polyline_trim_curves as u32,
                 shared_edge_curves: st.shared_edge_curves as u32,
             }),
+            manifold_violations: s.manifold_violations.min(u32::MAX as usize) as u32,
         }
     }
 }

@@ -11,7 +11,7 @@ members = [
 ]
 resolver = "2"
 
-# The cadcore kernel comes from crates.io (cadcore = "0.2.5" in crates/brep).
+# The cadcore kernel comes from crates.io (cadcore = "0.2.6" in crates/brep).
 # To develop against a local checkout of the kernel, uncomment:
 #
 # [patch.crates-io]

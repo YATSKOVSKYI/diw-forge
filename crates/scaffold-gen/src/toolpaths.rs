@@ -1739,6 +1739,46 @@ fn legs_that_fit_diamond(perp: f32, along: f32, diameter: f32, pitch: f32) -> u3
 /// two-layer fuse went from 0.2 s to over five minutes.  Whatever thins the
 /// preview has to thin the *preview*, not the geometry the sweep reads.
 fn round_corners(pts: &[[f32; 3]], r: f32, min_radius: f32) -> Vec<[f32; 3]> {
+    let (out, tight) = round_corners_with(pts, r, min_radius, None);
+    if tight == 0 {
+        return out;
+    }
+    // Some corner is too tight for the tube: its legs cannot host an arc the
+    // filament can follow.  That happens where two turns sit closer together
+    // than a bead is wide — the run a diagonal leaves next to a box corner at
+    // an unlucky phase (0.37 mm between a 90° and a 65° turn on a ±25°
+    // diamond).  Leaving both corners sharp puts two kinks into the bead within
+    // half its width, and no solid model can sweep a tube through them.  The
+    // kernel resolves such a path: the two turns become ONE bend rolling
+    // through the compound corner, and every corner gets the largest radius
+    // its legs allow.  The B-Rep export resolves the same vertices with the
+    // same call, so the G-code and the solid keep describing one path.
+    let z = pts[0][2] as f64;
+    let verts: Vec<cadcore::math::Point3> =
+        pts.iter().map(|p| cadcore::math::Point3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
+    match cadcore::union::resolve_path(&verts, min_radius as f64, r as f64) {
+        // Only a compound corner changes the path.  Corners left sharp for
+        // another reason (the lead-in of a zig-zag row, a fraction of a bead
+        // long) stay exactly as generated: they lie inside the bead they lead
+        // into, and the solid model drops them on its own.
+        Ok(path) if path.merged == 0 => out,
+        Ok(path) => {
+            let v: Vec<[f32; 3]> = path.verts.iter().map(|p| [p.x as f32, p.y as f32, z as f32]).collect();
+            let radii: Vec<f32> = path.fillets.iter().map(|&f| f as f32).collect();
+            round_corners_with(&v, r, min_radius, Some(&radii)).0
+        }
+        // not a path one tube can follow (a reversal, an S-jog narrower than
+        // the bead): keep the corners the legacy rule could round
+        Err(_) => out,
+    }
+}
+
+/// [`round_corners`] proper.  With `radii` (one per interior point, from the
+/// kernel's path resolution) every corner takes its own radius; without, the
+/// radius is `r` clamped to 45 % of the shorter adjacent leg.  Returns the
+/// rounded polyline and the number of corners left sharp because the arc that
+/// fits is tighter than `min_radius`.
+fn round_corners_with(pts: &[[f32; 3]], r: f32, min_radius: f32, radii: Option<&[f32]>) -> (Vec<[f32; 3]>, usize) {
     // 24 samples per 90° arc → 3.75° per step.  At 3.75° the angle between
     // adjacent bead directions is tiny, so seams between cylinder beads in the
     // simulation are imperceptible even without explicit overlap.
@@ -1746,8 +1786,9 @@ fn round_corners(pts: &[[f32; 3]], r: f32, min_radius: f32) -> Vec<[f32; 3]> {
 
     let n = pts.len();
     if n < 3 || r <= 1e-6 {
-        return pts.to_vec();
+        return (pts.to_vec(), 0);
     }
+    let mut tight = 0usize;
 
     // Each interior corner adds up to ARC_SEGS extra points.
     let mut out = Vec::with_capacity(n + n * ARC_SEGS);
@@ -1791,10 +1832,11 @@ fn round_corners(pts: &[[f32; 3]], r: f32, min_radius: f32) -> Vec<[f32; 3]> {
         // the tangent distance from the corner to the arc contact point is:
         // T = r * tan(alpha / 2) = r * sqrt((1 - cos(alpha)) / (1 + cos(alpha))).
         let tan_half = ((1.0 - dot) / (1.0 + dot)).sqrt();
-        let target_t = r * tan_half;
+        let target_t = radii.map_or(r, |rs| rs[i - 1]) * tan_half;
 
         // Clamp tangent distance T so the arc fits within the adjacent segments.
-        let t = target_t.min(in_len * 0.45).min(out_len * 0.45);
+        // a resolved radius already fits its legs (they share 90 % of their length)
+        let t = if radii.is_some() { target_t } else { target_t.min(in_len * 0.45).min(out_len * 0.45) };
         if t < 1e-6 {
             out.push(c);
             continue;
@@ -1806,6 +1848,7 @@ fn round_corners(pts: &[[f32; 3]], r: f32, min_radius: f32) -> Vec<[f32; 3]> {
         // Too tight for the tube to follow — keep the corner sharp, which the
         // sweep already handles, rather than emit a self-intersecting elbow.
         if rr < min_radius {
+            tight += 1;
             out.push(c);
             continue;
         }
@@ -1855,7 +1898,7 @@ fn round_corners(pts: &[[f32; 3]], r: f32, min_radius: f32) -> Vec<[f32; 3]> {
     // The last point is never replaced.
     out.push(*pts.last().unwrap());
 
-    out
+    (out, tight)
 }
 
 // Subdivide every polyline edge into sub-segments no longer than this.
