@@ -58,6 +58,12 @@ fn lattice(angle: f32, layers: u32) -> (PShapeScaffoldParams, Vec<Toolpath>) {
 /// the FEM model of the paper needs.  `shift` moves the whole part, as a
 /// placement does.
 fn export(angle: f32, layers: u32, shift: [f64; 2]) -> String {
+    export_with(angle, layers, shift, -0.275, false).0
+}
+
+/// [`export`] with the plate stand-off and the contact imprint as options;
+/// also returns the export statistics.
+fn export_with(angle: f32, layers: u32, shift: [f64; 2], gap: f64, imprint: bool) -> (String, brep::ExportStats) {
     let (_, mut tps) = lattice(angle, layers);
     for tp in &mut tps {
         for p in &mut tp.points {
@@ -82,14 +88,15 @@ fn export(angle: f32, layers: u32, shift: [f64; 2]) -> String {
         electrode_thickness: 0.275,
         electrode_axis: "x".into(),
         electrode_sides: "both".into(),
-        electrode_gap: -0.275,
+        electrode_gap: gap,
+        electrode_imprint: imprint,
         electrode_width: W,
         electrode_height: (layers as f64 - 1.0) * 0.37 + 0.55,
         ..BrepParams::default()
     };
     let mut buf: Vec<u8> = Vec::new();
-    write_brep_step(&mut buf, &tps, &bp, &AtomicUsize::new(0)).expect("write step");
-    String::from_utf8(buf).expect("utf8")
+    let stats = write_brep_step(&mut buf, &tps, &bp, &AtomicUsize::new(0)).expect("write step");
+    (String::from_utf8(buf).expect("utf8"), stats)
 }
 
 /// Bounding box of every vertex of the file.
@@ -181,4 +188,33 @@ fn plates_and_cuts_follow_the_placement() {
         }
         assert!((lo[2] - lo0[2]).abs() < 1e-9 && (hi[2] - hi0[2]).abs() < 1e-9);
     }
+}
+
+/// The contact imprint: plates flush on the cut faces get one patch per cut
+/// face of the lattice, the file stays closed, and the plates grow by no more
+/// than the micrometre that keeps the tangent outer filaments inside them.
+#[test]
+fn imprinted_plates_take_the_cut_faces_of_the_lattice() {
+    for angle in [45.0_f32, 25.0] {
+        let (plain, _) = export_with(angle, 4, [0.0, 0.0], 0.0, false);
+        let (step, stats) = export_with(angle, 4, [0.0, 0.0], 0.0, true);
+        check(&format!("±{angle}° imprinted"), &step);
+        assert!(stats.contact_patches >= 2, "[±{angle}°] {} patches", stats.contact_patches);
+        assert!(stats.contact_area > 1.0, "[±{angle}°] area {}", stats.contact_area);
+        let faces = |s: &str| s.matches("ADVANCED_FACE").count();
+        assert_eq!(faces(&step), faces(&plain) + stats.contact_patches, "[±{angle}°] one new plate face per patch (no holes here)");
+        let ((lo0, hi0), (lo1, hi1)) = (vertex_box(&plain), vertex_box(&step));
+        for k in 0..3 {
+            assert!((lo1[k] - lo0[k]).abs() <= 1.0e-3 + 1e-9 && (hi1[k] - hi0[k]).abs() <= 1.0e-3 + 1e-9, "[±{angle}°] axis {k}: grew by more than 1 µm");
+        }
+    }
+}
+
+/// Without flush plates there is nothing to imprint: the export is unchanged.
+#[test]
+fn imprint_needs_flush_plates() {
+    let (pressed, stats) = export_with(45.0, 2, [0.0, 0.0], -0.275, true);
+    assert_eq!(stats.contact_patches, 0);
+    let (plain, _) = export_with(45.0, 2, [0.0, 0.0], -0.275, false);
+    assert_eq!(pressed.matches("ADVANCED_FACE").count(), plain.matches("ADVANCED_FACE").count());
 }

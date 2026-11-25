@@ -1072,6 +1072,9 @@ export interface BrepExportResult {
     } | null;
     /** AP214 edge-sharing violations in the emitted STEP (0 = watertight). */
     manifold_violations?: number;
+    /** Contact patches imprinted onto the electrode plates, and their area (mm²). */
+    contact_patches?: number;
+    contact_area?: number;
   };
 }
 

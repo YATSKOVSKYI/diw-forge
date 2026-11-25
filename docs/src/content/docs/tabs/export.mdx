@@ -31,12 +31,14 @@ The STEP file is built from exact analytic surfaces — cylinders, tori and plan
 
 **Trim terminals** cuts the fused part with flat planes inside each end, so the electrodes sit on clean flat faces. It needs **Combine filaments** to be on.
 
+**Imprint contacts on the electrodes** splits the face of each plate that touches the part along the cut faces of the lattice, one face per contact patch, and writes the shared edges with the same curves in both solids. A FEM mesher then makes the contact conformal, so no Imprint operation is needed in ANSYS: only materials and boundary conditions are assigned there. The plates must sit flush on the cut faces (contact gap 0) and have sharp corners. A plate as wide as the part touches the outer filaments along its edge; it is grown by 1 µm on those sides so that every contact lies inside it. The status line reports the number of contact patches and their area.
+
 <span class="n">3</span> **Export B-Rep STEP** writes the file.
 
 <div class="clear"></div>
 
 <Aside type="tip">
-For a conduction simulation in ANSYS, turn on all three switches: one fused solid, flat trimmed ends and two silver electrodes.
+For a conduction simulation in ANSYS, turn on all four switches: one fused solid, flat trimmed ends, two silver electrodes and imprinted contacts.
 </Aside>
 
 ## Mesh and G-code export

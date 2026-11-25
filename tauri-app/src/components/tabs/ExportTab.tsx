@@ -69,6 +69,9 @@ export function ExportTab() {
   const [fuseLayers, setFuseLayers] = useState(false);
   // Cut the terminals off the FUSED part (fuse → planar cut → separate plates).
   const [trimTerminals, setTrimTerminals] = useState(false);
+  // Imprint the lattice's cut faces onto the plates (conformal FEM contact).
+  const [imprintContacts, setImprintContacts] = useState(false);
+  const canImprint = fuseLayers && !importedMode && trimTerminals && scaffold.electrodes_enabled;
   // Live progress for the B-Rep export (emitted on the `brep-progress` channel).
   const [brepProg, setBrepProg] = useState<{ stage: string; fraction: number } | null>(null);
   const disabled = !parsed || busy !== null;
@@ -165,6 +168,7 @@ export function ExportTab() {
         trim_offset:         scaffold.applied_trim_offset ?? scaffold.trim_offset,
         trim_side:           scaffold.trim_side,
         ...electrodeBrepParams(scaffold),
+        electrode_imprint:   canImprint && imprintContacts,
         electrode_axis:      placedElectrodeAxis(transform, scaffold.electrode_axis ?? "y"),
         fuse_layers:             fuseLayers,
         layer_spacing:       scaffold.layer_spacing,
@@ -197,12 +201,17 @@ export function ExportTab() {
           ? ` · watertight ✓ (${res.stats.solids} solid${res.stats.solids === 1 ? "" : "s"})`
           : ` · ⚠ ${viol} open edges`
         : "";
+      const contacts = (res.stats.contact_patches ?? 0) > 0
+        ? ` · contacts imprinted: ${res.stats.contact_patches} (${(res.stats.contact_area ?? 0).toFixed(2)} mm²)`
+        : canImprint && imprintContacts
+          ? " · ⚠ no contact imprinted (plates must sit flush on the cut faces, sharp corners)"
+          : "";
       const stepDiag = step
         ? ` · STEP: Cyl ${step.cylindrical_faces} · Tor ${step.toroidal_faces} · Poly ${step.polyline_trim_curves} · Shared ${step.shared_edge_curves}`
         : "";
       setStatus({
         ok: !fuseLayers || watertight,
-        msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs${combined}${stepDiag} → ${trimPath(res.path)}`,
+        msg: `${res.stats.toolpaths} paths · ${res.stats.solids} solids · ${res.stats.segments} segs${combined}${contacts}${stepDiag} → ${trimPath(res.path)}`,
       });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
@@ -272,6 +281,13 @@ export function ExportTab() {
             checked={fuseLayers && !importedMode && trimTerminals}
             disabled={!fuseLayers || importedMode}
             onChange={setTrimTerminals}
+          />
+          <Switch
+            label={t("export.imprint_contacts")}
+            hint={canImprint ? t("export.imprint_contacts_hint") : t("export.imprint_contacts_needs")}
+            checked={canImprint && imprintContacts}
+            disabled={!canImprint}
+            onChange={setImprintContacts}
           />
         </div>
 
