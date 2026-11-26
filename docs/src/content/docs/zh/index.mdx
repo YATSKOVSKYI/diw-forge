@@ -13,7 +13,7 @@ import shot from '../../../assets/shots/zh/readme-model.png';
   primary={{ text: "创建第一个支架", href: "/zh/start/first-scaffold/" }}
   secondary={{ text: "界面概览", href: "/zh/start/interface/" }}
   featuresTitle="功能"
-  features={[{"title": "点阵生成", "text": "正交、菱形和蜂窝点阵；每层都是一条连续的蛇形路径，与实际打印一致。", "spec": "<i>L</i>, <i>W</i>, <i>d</i>, <i>h</i><sub>p</sub>, <i>h</i><sub>ℓ</sub>, <i>N</i>"}, {"title": "电导率预测", "text": "基于打印路径的电阻网络模型，每次修改后重新求解，并按因子分解说明。与 FEM 的偏差约 ±7 %。", "spec": "σ<sub>eff</sub>/σ<sub>s</sub> = φ · <i>S</i> · Ψ"}, {"title": "可直接用于 FEM 的模型", "text": "一个融合的封闭实体，端部修剪为平面，银电极为独立实体。无需修复即可在 ANSYS 中打开。", "spec": "STEP AP214 · B-Rep"}, {"title": "发表用图", "text": "风格统一的带尺寸视图，以及项目中所有结构的参数表。", "spec": "SVG · PNG · PPTX"}]}
+  features={[{"title": "点阵生成", "text": "正交、菱形和蜂窝点阵；每层都是一条连续的蛇形路径，与实际打印一致。", "spec": "<i>L</i>, <i>W</i>, <i>d</i>, <i>h</i><sub>p</sub>, <i>h</i><sub>ℓ</sub>, <i>N</i>"}, {"title": "电导率预测", "text": "基于打印路径的电阻网络模型，每次修改后重新求解，并按因子分解说明。对正交和菱形点阵，与 ANSYS Maxwell 的偏差在 6 % 以内。", "spec": "σ<sub>eff</sub>/σ<sub>s</sub> = φ · <i>S</i> · Ψ"}, {"title": "可直接用于 FEM 的模型", "text": "一个融合的封闭实体，端部修剪为平面，银电极为独立实体。无需修复即可在 ANSYS 中打开。", "spec": "STEP AP214 · B-Rep"}, {"title": "发表用图", "text": "风格统一的带尺寸视图，以及项目中所有结构的参数表。", "spec": "SVG · PNG · PPTX"}]}
   shot={shot}
   shotCaption="“构建”选项卡：左侧为参数，视口中为生成的支架，有效电导率实时更新。"
   tabsTitle="参考：所有选项卡"
