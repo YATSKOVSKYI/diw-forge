@@ -88,6 +88,20 @@ pub fn compute_scaffold_layout(params: PShapeScaffoldParams) -> LayoutSummary {
     compute_layout(&params)
 }
 
+/// Path length, volume and surface of the part these parameters build,
+/// measured on the generated toolpath (every topology, no skirt).
+#[tauri::command]
+pub fn measure_scaffold(params: PShapeScaffoldParams) -> Result<scaffold_gen::measure::ScaffoldMeasure, String> {
+    scaffold_gen::measure::measure_scaffold(&params).map_err(|e| e.to_string())
+}
+
+/// `measure_scaffold` for many candidates in one call (volume-target solver);
+/// `None` where a candidate is not buildable.
+#[tauri::command]
+pub fn measure_scaffolds(params: Vec<PShapeScaffoldParams>) -> Vec<Option<scaffold_gen::measure::ScaffoldMeasure>> {
+    params.iter().map(|p| scaffold_gen::measure::measure_scaffold(p).ok()).collect()
+}
+
 /// Snap U-shape pitch and filament spacing to values that tile the structure
 /// exactly.  Returns the modified params (so the frontend can write them
 /// back into its form state).

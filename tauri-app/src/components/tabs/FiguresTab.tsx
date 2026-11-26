@@ -9,7 +9,8 @@ import { Section } from "@/components/ui/Section";
 import { Slider } from "@/components/ui/Slider";
 import { Button } from "@/components/ui/Button";
 import { Segmented } from "@/components/ui/Segmented";
-import { useApp } from "@/store";
+import { selectModelScaffold, useApp } from "@/store";
+import { InspectorFooter } from "@/components/InspectorFooter";
 import { sceneRef } from "@/lib/sceneRef";
 import {
   type Pt, type FigStyle, type AxisDir, symTspan, dimension, axisTriad,
@@ -273,7 +274,8 @@ const DOMAIN_VIEW = {
 
 export function FiguresTab() {
   const { t } = useTranslation();
-  const params = useApp((s) => s.scaffold);
+  // The part on screen: built geometry + current FEM settings, not the Build-tab draft.
+  const params = useApp(selectModelScaffold);
   const material = useApp((s) => s.material);
   const parsed = useApp((s) => s.parsed);
   const transform = useApp((s) => s.transform);
@@ -3405,44 +3407,44 @@ export function FiguresTab() {
       </Section>
       )}
 
-      <Section title={t("figures.export")}>
-        <button
-          type="button"
-          onClick={dlSvg}
-          disabled={type === "fem" || type === "conduction" || type === "scheme" ? !figure : !parsed}
-          className={cn(
-            "w-full h-9 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
-            "border-primary bg-primary/10 text-foreground hover:bg-primary/20 disabled:opacity-40",
-          )}
-        >
-          <Download className="w-3.5 h-3.5" />
-          {t("figures.download_svg")}
-        </button>
-        <button
-          type="button"
-          onClick={dlPng}
-          disabled={type === "fem" || type === "conduction" || type === "scheme" ? !figure : !parsed}
-          className={cn(
-            "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
-            "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",
-          )}
-        >
-          <FileImage className="w-3.5 h-3.5" />
-          {t("figures.download_png")}
-        </button>
-        <button
-          type="button"
-          onClick={dlPptx}
-          disabled={type === "fem" || type === "conduction" || type === "scheme" ? !figure : !parsed}
-          className={cn(
-            "w-full h-9 mt-1.5 inline-flex items-center justify-center gap-2 rounded-lg border text-[12px] font-medium transition-colors",
-            "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60 disabled:opacity-40",
-          )}
-        >
-          <Presentation className="w-3.5 h-3.5" />
-          {t("figures.download_pptx")}
-        </button>
+      {/* Download buttons: pinned under the scroller (see InspectorFooter). */}
+      <InspectorFooter>
+        <div className="grid grid-cols-3 gap-1.5">
+          {([
+            ["svg", dlSvg, Download, t("figures.download_svg"), "SVG"],
+            ["png", dlPng, FileImage, t("figures.download_png"), "PNG"],
+            ["pptx", dlPptx, Presentation, t("figures.download_pptx"), "PPTX"],
+          ] as const).map(([key, onClick, Icon, title, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={onClick}
+              title={title}
+              disabled={type === "fem" || type === "conduction" || type === "scheme" ? !figure : !parsed}
+              className={cn(
+                "h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border text-[12px] font-medium transition-colors disabled:opacity-40",
+                key === "svg"
+                  ? "border-primary bg-primary/10 text-foreground hover:bg-primary/20"
+                  : "border-border/60 bg-card/60 text-foreground/85 hover:bg-accent/60",
+              )}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+        {status && (
+          <p className={cn(
+            "text-[11px] flex items-center gap-1.5 mt-1.5",
+            status.ok ? "text-success" : "text-destructive",
+          )}>
+            {status.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+            {status.msg}
+          </p>
+        )}
+      </InspectorFooter>
 
+      <Section title={t("figures.export")}>
         {/* Raster density. A figure has a size on the page, so the control that
             means anything is dots per inch — the number a journal asks for. */}
         <div className="mt-2.5 space-y-1">
@@ -3512,15 +3514,6 @@ export function FiguresTab() {
         <p className="text-[11px] text-muted-foreground mt-2">
           {t("figures.export_hint")}
         </p>
-        {status && (
-          <p className={cn(
-            "text-[12px] flex items-center gap-1.5 mt-1",
-            status.ok ? "text-success" : "text-destructive",
-          )}>
-            {status.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertCircle className="w-3.5 h-3.5" />}
-            {status.msg}
-          </p>
-        )}
       </Section>
     </>
   );

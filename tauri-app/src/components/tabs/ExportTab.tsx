@@ -9,7 +9,7 @@ import {
 import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
 import { Switch } from "@/components/ui/Toggle";
-import { useApp } from "@/store";
+import { selectModelScaffold, useApp } from "@/store";
 import {
   sectionVisibilityMask,
   type BrepExportResult,
@@ -19,7 +19,6 @@ import { electrodeBrepParams, trimSideForPlates } from "@/lib/electrodes";
 import { overallHeight } from "@/lib/dimensionVars";
 import { placedElectrodeAxis, placedStructureBox } from "@/lib/partFrame";
 import { rebuildAndSortParseResult, toolpathPlacement } from "@/lib/transform";
-import { PrintPreparation } from "@/components/PrintPreparation";
 import { cn } from "@/lib/utils";
 
 type MeshFormat = "stl" | "obj" | "step";
@@ -28,7 +27,8 @@ export function ExportTab() {
   const { t } = useTranslation();
   const parsed      = useApp((s) => s.parsed);
   const tube        = useApp((s) => s.tube);
-  const scaffold    = useApp((s) => s.scaffold);
+  // The part on screen: built geometry + current FEM settings, not the Build-tab draft.
+  const scaffold    = useApp(selectModelScaffold);
   const setScaffold = useApp((s) => s.setScaffold);
   const showTravel  = useApp((s) => s.showTravel);
   const brepPreview = useApp((s) => s.brepPreview);
@@ -37,8 +37,6 @@ export function ExportTab() {
   const layerMax    = useApp((s) => s.layerMax);
   const transform   = useApp((s) => s.transform);
   const printerProfile = useApp((s) => s.printerProfile);
-  const [preparingPrint, setPreparingPrint] = useState(false);
-  const fileName = useApp((s) => s.fileName);
   // "Imported part" mode now lives in the store and is configured on the G-code
   // tab; the export simply consumes it (seamless welding of continuous
   // closed-loop trajectories into capless tubes).  Kept fully separate from the
@@ -228,7 +226,6 @@ export function ExportTab() {
 
   return (
     <>
-      {preparingPrint && parsed && <PrintPreparation params={scaffold} parsed={rebuildAndSortParseResult(parsed, transform)} imported={!!fileName && !fileName.startsWith("Scaffold")} onClose={() => setPreparingPrint(false)} />}
       {/* ── Mesh export ─────────────────────────────────────────────────── */}
       <Section title={t("export.mesh_export")}>
         <div className="grid grid-cols-3 gap-1.5">
@@ -349,7 +346,7 @@ export function ExportTab() {
           full
           disabled={disabled}
           icon={<Code2 className="w-4 h-4" />}
-          onClick={() => setPreparingPrint(true)}
+          onClick={() => useApp.getState().setPrintDialogOpen(true)}
         >
           {t("export.export_gcode")}
         </Button>

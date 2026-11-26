@@ -191,10 +191,11 @@ export const shots = [
   },
   {
     id: 'build-mass',
-    steps: [{ tab: 'scaffold' }, { scrollTo: card('scaffold.mass_geometry') }],
+    // Summary of the draft (measured) and the collapsed Volume target tool.
+    steps: [{ tab: 'scaffold' }, { scrollTo: card('scaffold.summary') }],
     callouts: [
-      { n: 1, target: card('scaffold.mass_geometry'), badge: 'tr' },
-      { n: 2, target: button('scaffold.solve'), badge: 'tr' },
+      { n: 1, target: card('scaffold.summary'), badge: 'tr' },
+      { n: 2, target: card('scaffold.volume_target'), badge: 'tr' },
     ],
     clip: panel(),
   },
@@ -297,7 +298,8 @@ export const shots = [
   // ── Dialogs and modes last: they change the window for later shots ─────────
   {
     id: 'gcode-dialog',
-    steps: [{ tab: 'scaffold' }, { click: button('scaffold.export_gcode'), wait: 1800 }],
+    // The G-code button sits in the pinned action bar (not an i18n label).
+    steps: [{ tab: 'scaffold' }, { eval: () => [...document.querySelectorAll('[data-doc="inspector-footer"] button')].find((b) => b.textContent.trim() === 'G-code')?.click(), wait: 1800 }],
     callouts: [],
     after: [{ press: 'Escape' }],
   },

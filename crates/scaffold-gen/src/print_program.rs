@@ -29,6 +29,43 @@ pub fn generate_print_program(
             return Err(format!("{name} speed must be finite and positive"));
         }
     }
+    // The skirt is a printing step, not part of the model: add it here, around
+    // the path as placed.
+    let mut skirted = crate::toolpaths::add_skirt(path, p);
+    // With a manual working gap the program is anchored to wherever the nozzle
+    // already is (G92), so its absolute XY means nothing physically. A part at
+    // the origin with a skirt around it would still dip below zero and fail
+    // the envelope check; shift the whole program into positive XY instead.
+    // Home / controller modes print at absolute coordinates: no shift there.
+    // Only the skirt's overhang is absorbed — a part that itself leaves the
+    // envelope is still an error.
+    if machine.print_start_mode() == PrintStartMode::ManualGap && p.skirt_loops > 0 {
+        let low = |segs: &[gcode_parser::Segment]| {
+            let mut lo = [f32::INFINITY; 2];
+            for seg in segs {
+                for q in [seg.start, seg.end] {
+                    lo[0] = lo[0].min(q[0]);
+                    lo[1] = lo[1].min(q[1]);
+                }
+            }
+            lo
+        };
+        let part = low(&path.segments);
+        let all = low(&skirted.segments);
+        let shift = [
+            if part[0] >= 0.0 { (-all[0]).max(0.0) } else { 0.0 },
+            if part[1] >= 0.0 { (-all[1]).max(0.0) } else { 0.0 },
+        ];
+        if shift[0] > 0.0 || shift[1] > 0.0 {
+            for seg in &mut skirted.segments {
+                for q in [&mut seg.start, &mut seg.end] {
+                    q[0] += shift[0];
+                    q[1] += shift[1];
+                }
+            }
+        }
+    }
+    let path = &skirted;
     let first = path
         .segments
         .iter()

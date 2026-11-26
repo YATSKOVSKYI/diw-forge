@@ -6,15 +6,11 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Plus, Copy, Trash2, Box, Layers as LayersIcon, Edit2, AlertTriangle, MoreVertical,
 } from "lucide-react";
-import { useApp } from "@/store";
+import { structureModelParams, useApp } from "@/store";
 import { sceneRef } from "@/lib/sceneRef";
-import { rememberGenerated } from "@/lib/generatedParams";
-import { type ParseResult, type PShapeScaffoldParams } from "@/lib/types";
+import { type ParseResult } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-function tagFor(p: PShapeScaffoldParams): string {
-  return `Scaffold ${p.structure_length}×${p.structure_width} mm`;
-}
 
 /** Generate geometry for the active structure if it has none yet (lazy). */
 async function generateActive() {
@@ -22,15 +18,13 @@ async function generateActive() {
   const st = useApp.getState();
   const active = st.structures.find((s) => s.id === st.activeId);
   if (!active || active.parsed) return;
+  // Rebuild what was built before — never unapplied draft edits.
+  const params = active.built ?? active.scaffold;
   try {
-    const result = await invoke<ParseResult>("generate_scaffold", {
-      params: active.scaffold,
-    });
+    const result = await invoke<ParseResult>("generate_scaffold", { params });
     // The user may have switched away while we were generating.
     if (useApp.getState().activeId !== active.id) return;
-    rememberGenerated(result, active.scaffold);
-    st.setTube({ diameter: active.scaffold.filament_diameter });
-    st.setLoaded(tagFor(active.scaffold), result);
+    useApp.getState().commitBuild(result, params);
   } catch (e) {
     console.error("[structures] auto-generate failed:", e);
   }
@@ -136,7 +130,8 @@ export function StructureBar() {
         <AnimatePresence initial={false}>
           {structures.map((s, i) => {
             const isActive = s.id === activeId;
-            const p = s.scaffold;
+            // The card describes the structure's model, not unapplied edits.
+            const p = structureModelParams(s);
             return (
               <motion.div
                 key={s.id}

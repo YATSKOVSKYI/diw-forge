@@ -1,7 +1,7 @@
 // Global app state via Zustand — small surface, no boilerplate, lives
 // outside React's tree so 3D viewport updates don't trigger card re-renders.
 
-import { structureSource } from "@/lib/structureMetrics";
+import { extrusionLengthMm, structureSource } from "@/lib/structureMetrics";
 import { create } from "zustand";
 import i18n from "@/i18n/config";
 import {
@@ -23,6 +23,7 @@ import {
   DEFAULT_PRINTER_PROFILE,
 } from "@/lib/types";
 import { alignTrimWithPlates, applyElectrodeBindings } from "@/lib/electrodes";
+import { modelParams, rememberGenerated, withBuildKeys } from "@/lib/generatedParams";
 import type { FaceMesh } from "@/lib/fem";
 import type { GridSummary } from "@/lib/ansysGrid";
 import { DEFAULT_FEM_FIGURE, type FemFigureSettings } from "@/lib/femFigureBuild";
@@ -232,9 +233,24 @@ interface AppState {
   resetSim: () => void;
 
   // Scaffold params (mirror of the active structure's params)
+  /** The draft edited on the Build tab. */
   scaffold:    PShapeScaffoldParams;
+  /** What the geometry on screen was generated from; null before the first
+   *  Generate and for imported parts. Read the model's parameters through
+   *  `selectModelScaffold`, never `scaffold`. */
+  built:       PShapeScaffoldParams | null;
   setScaffold: (p: Partial<PShapeScaffoldParams>) => void;
+  /** Build parameters back to the defaults; electrode / trim settings kept. */
   resetScaffold: () => void;
+  /** Install freshly generated geometry and record what it was built from. */
+  commitBuild: (parsed: ParseResult, params: PShapeScaffoldParams) => void;
+  /** Discard draft edits that were never generated. */
+  revertDraft: () => void;
+  /** Path lengths measured for built structures that had none (old files). */
+  setBuiltLengths: (lengths: Record<string, number>) => void;
+  /** The single "Prepare G-code" dialog (components/PrintDialogHost.tsx). */
+  printDialogOpen: boolean;
+  setPrintDialogOpen: (open: boolean) => void;
 
   // ── Project: multiple named structures ──────────────────────────────────────
   projectName: string;
@@ -473,6 +489,8 @@ export const useApp = create<AppState>((set, get) => ({
     return {
       fileName, parsed,
       gcodePath: path,
+      // Imported geometry was built from nothing in the draft.
+      built: source === "imported" ? null : s.built,
       // A freshly loaded file starts with overlap highlighting off (coherent wall).
       highlightOverlaps: false,
       projectDirty: true,
@@ -491,6 +509,8 @@ export const useApp = create<AppState>((set, get) => ({
               // viewport currently draws (and the Project table reports) with.
               tubeDiameter: source === "imported" ? s.tube.diameter : s.scaffold.filament_diameter,
               transform: DEFAULT_TRANSFORM, thumbnail: null,
+              built: source === "imported" ? null : st.built,
+              builtLengthMm: source === "imported" ? null : st.builtLengthMm,
             }
           : st,
       ),
@@ -631,6 +651,12 @@ export const useApp = create<AppState>((set, get) => ({
   resetSim: ()  => set({ sim: DEFAULT_SIM }),
 
   scaffold:    _initialStructure.scaffold,
+  built:       null,
+  printDialogOpen: false,
+  setBuiltLengths: (lengths) => set((s) => ({
+    structures: s.structures.map((st) => (st.id in lengths ? { ...st, builtLengthMm: lengths[st.id] } : st)),
+  })),
+  setPrintDialogOpen: (printDialogOpen) => set({ printDialogOpen }),
   // Edits flow into BOTH the live mirror and the active structure so they
   // persist when the user switches between structures.
   setScaffold: (p) => set((s) => {
@@ -647,13 +673,43 @@ export const useApp = create<AppState>((set, get) => ({
       ),
     };
   }),
-  resetScaffold: () => set((s) => ({
-    scaffold: SCAFFOLD_DEFAULTS,
-    projectDirty: true,
-    structures: s.structures.map((st) =>
-      st.id === s.activeId ? { ...st, scaffold: SCAFFOLD_DEFAULTS } : st,
-    ),
-  })),
+  resetScaffold: () => set((s) => {
+    // Only what the Build tab sets: electrodes, trim and the other FEM
+    // settings live on other tabs and survive a reset of the lattice.
+    const scaffold = alignTrimWithPlates(applyElectrodeBindings(withBuildKeys(s.scaffold, SCAFFOLD_DEFAULTS)));
+    return {
+      scaffold,
+      projectDirty: true,
+      structures: s.structures.map((st) => (st.id === s.activeId ? { ...st, scaffold } : st)),
+    };
+  }),
+
+  commitBuild: (parsed, params) => {
+    rememberGenerated(parsed, params);
+    get().setLoaded(scaffoldTag(params), parsed);
+    set((s) => ({
+      built: params,
+      tube: { ...s.tube, diameter: params.filament_diameter },
+      // Results computed on the previous geometry no longer describe it.
+      condField: null,
+      condFieldError: null,
+      structures: s.structures.map((st) =>
+        st.id === s.activeId
+          ? { ...st, built: params, builtLengthMm: extrusionLengthMm(parsed), tubeDiameter: params.filament_diameter, femCache: null }
+          : st,
+      ),
+    }));
+  },
+
+  revertDraft: () => set((s) => {
+    if (!s.built) return {};
+    const scaffold = withBuildKeys(s.scaffold, s.built);
+    return {
+      scaffold,
+      projectDirty: true,
+      structures: s.structures.map((st) => (st.id === s.activeId ? { ...st, scaffold } : st)),
+    };
+  }),
 
   // ── Project: structures ─────────────────────────────────────────────────────
   projectName: i18n.t("project.untitled"),
@@ -688,6 +744,7 @@ export const useApp = create<AppState>((set, get) => ({
       projectDirty: true,
       activeId:   ns.id,
       scaffold:   ns.scaffold,
+      built:      null,
       material:   cloneMaterial(ns.material),
       parsed:     null,
       fileName:   null,
@@ -714,6 +771,7 @@ export const useApp = create<AppState>((set, get) => ({
       projectDirty: true,
       activeId: copy.id,
       scaffold: copy.scaffold,
+      built:    copy.built ?? null,
       material: cloneMaterial(copy.material ?? DEFAULT_MATERIAL),
       transform: copy.transform ?? DEFAULT_TRANSFORM,
       parsed:   copy.parsed,
@@ -731,6 +789,7 @@ export const useApp = create<AppState>((set, get) => ({
     return {
       activeId: id,
       scaffold: t.scaffold,
+      built:    t.built ?? null,
       material: cloneMaterial(t.material ?? DEFAULT_MATERIAL),
       transform: t.transform ?? DEFAULT_TRANSFORM,
       parsed:   t.parsed,
@@ -750,6 +809,7 @@ export const useApp = create<AppState>((set, get) => ({
         structures: [fresh],
         activeId:   fresh.id,
         scaffold:   fresh.scaffold,
+        built:      null,
         material:   cloneMaterial(fresh.material),
         transform:  fresh.transform,
         parsed:     null,
@@ -768,6 +828,7 @@ export const useApp = create<AppState>((set, get) => ({
       projectDirty: true,
       activeId: next.id,
       scaffold: next.scaffold,
+      built:    next.built ?? null,
       material: cloneMaterial(next.material ?? DEFAULT_MATERIAL),
       transform: next.transform ?? DEFAULT_TRANSFORM,
       parsed:   next.parsed,
@@ -877,6 +938,9 @@ export const useApp = create<AppState>((set, get) => ({
       transform: st.transform ?? settings?.transform ?? DEFAULT_TRANSFORM,
       parsed: st.parsed ?? null,
       thumbnail: st.thumbnail ?? null,
+      // Files written before the draft/build split: the parameters were the
+      // build. An imported structure has none.
+      built: structureSource(st) === "imported" ? null : (st.built ?? st.scaffold),
     }));
     if (structures.length === 0) return {};
     const active =
@@ -885,6 +949,7 @@ export const useApp = create<AppState>((set, get) => ({
       structures,
       activeId: active.id,
       scaffold: active.scaffold,
+      built:    active.built ?? null,
       material: cloneMaterial(settings?.material ?? active.material ?? DEFAULT_MATERIAL),
       parsed:   active.parsed ?? null,
       fileName: active.fileName ?? (active.parsed ? scaffoldTag(active.scaffold) : null),
@@ -1163,3 +1228,28 @@ export const useApp = create<AppState>((set, get) => ({
   customTexVersion:     0,
   bumpCustomTexVersion: () => set((s) => ({ customTexVersion: s.customTexVersion + 1 })),
 }));
+
+// ── The model's parameters ──────────────────────────────────────────────────
+//
+// What the part on screen was built from, with the current FEM settings
+// (electrodes, trim). Everything that draws, measures, simulates or exports
+// the part reads this; only the Build tab's form reads the draft `scaffold`.
+// Memoised, and kept identical while only unbuilt draft values change, so a
+// slider drag does not rebuild the scene.
+let lastModelIn: { scaffold: PShapeScaffoldParams; built: PShapeScaffoldParams | null } | null = null;
+let lastModelOut: PShapeScaffoldParams | null = null;
+
+export function selectModelScaffold(s: Pick<AppState, "scaffold" | "built">): PShapeScaffoldParams {
+  if (lastModelIn && lastModelOut && lastModelIn.scaffold === s.scaffold && lastModelIn.built === s.built) return lastModelOut;
+  const next = modelParams(s.scaffold, s.built);
+  const same = lastModelOut && (Object.keys(next) as (keyof PShapeScaffoldParams)[])
+    .every((k) => next[k] === lastModelOut![k]) && Object.keys(lastModelOut).length === Object.keys(next).length;
+  lastModelIn = { scaffold: s.scaffold, built: s.built };
+  if (!same) lastModelOut = next;
+  return lastModelOut!;
+}
+
+/** The parameters of a stored structure's model (see `selectModelScaffold`). */
+export function structureModelParams(st: Structure): PShapeScaffoldParams {
+  return modelParams(st.scaffold, st.built ?? null);
+}

@@ -704,7 +704,16 @@ export interface Structure {
    *  parameter must be measured from `parsed`).  Optional — projects saved
    *  before this field existed fall back to a file-name heuristic. */
   source?:      "generated" | "imported";
+  /** The draft: what the Build tab shows and edits. */
   scaffold:     PShapeScaffoldParams;
+  /** The parameters the geometry was last generated from (see
+   *  lib/generatedParams.ts). Null until the first Generate, and for imported
+   *  structures. Absent in older project files: their draft was the build. */
+  built?:       PShapeScaffoldParams | null;
+  /** Printed path length of the built part, mm — measured on the generated
+   *  toolpath (exact for every topology) and saved with the project, so the
+   *  Project table needs no geometry to report volume and mass. */
+  builtLengthMm?: number | null;
   material:     MaterialState;
   tubeDiameter: number;
   transform:    TransformState;
@@ -1132,6 +1141,9 @@ export interface MaterialState {
    *  Consumed by the FEM DC-conduction solver as the default σ_scaffold.
    *  Conductive ceramic composites (graphene/SiC) ≈ 0.1 – 100 S/mm. */
   conductivity?: number;
+  /** Density of the printed material, g/cm³ — the one value every mass
+   *  estimate uses (Build summary, File tab, Project table). */
+  density?: number;
 }
 
 export const DEFAULT_MATERIAL: MaterialState = {
@@ -1150,6 +1162,7 @@ export const DEFAULT_MATERIAL: MaterialState = {
   texture_invert:      false,
   texture_rotation:    0,
   conductivity:        1.0,   // S/mm — sensible default for a conductive composite
+  density:             1.8,   // g/cm³ — ceramic paste
 };
 
 export interface RenderState {

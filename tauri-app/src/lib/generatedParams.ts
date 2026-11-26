@@ -1,9 +1,5 @@
-// Which parameters a generated toolpath was built from.
-//
-// The Build tab edits parameters live but only regenerates on request, so the
-// geometry on screen can lag behind the sliders.  Anything that draws on the
-// geometry while describing the parameters (the conduction advisor) needs to
-// know when the two have drifted apart.
+// Which parameters a generated toolpath was built from, and how the edited
+// draft relates to them (see "Draft and built parameters" below).
 
 import type { ParseResult, PShapeScaffoldParams } from "@/lib/types";
 
@@ -34,4 +30,46 @@ export function geometryIsStale(parsed: ParseResult | null, params: PShapeScaffo
   if (!parsed) return false;
   const sig = generated.get(parsed);
   return sig !== undefined && sig !== geometrySignature(params);
+}
+
+// ── Draft and built parameters ──────────────────────────────────────────────
+//
+// The Build tab edits a *draft*: `scaffold` in the store. The part on screen —
+// and everything that describes or exports it (callouts, cards, Project table,
+// FEM, Figures, STEP and G-code export) — is the one last generated, from the
+// `built` parameters. Only Generate copies the draft's build keys into `built`.
+// Electrode, trim and other FEM settings are not part of the build: they stay
+// live, so the model view is the built geometry with the current FEM settings.
+// Print settings (speeds, skirt, extrusion, feed) are not either: they are set
+// in the Prepare G-code dialog, change no geometry, and apply when G-code is
+// written.
+
+/** Parameters that shape the part. */
+export const BUILD_KEYS = GEOMETRY_KEYS;
+
+export type BuildKey = (typeof BUILD_KEYS)[number];
+
+/** Build keys whose draft value differs from the built one. */
+export function changedBuildKeys(draft: PShapeScaffoldParams, built: PShapeScaffoldParams | null): BuildKey[] {
+  if (!built) return [];
+  return BUILD_KEYS.filter((k) => !sameValue(draft[k], built[k]));
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  // Values that went through Rust come back as f32: equal within its precision.
+  if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+  return a === b;
+}
+
+/** `target` with the build keys taken from `source`. */
+export function withBuildKeys(target: PShapeScaffoldParams, source: PShapeScaffoldParams): PShapeScaffoldParams {
+  const next = { ...target } as Record<string, unknown>;
+  for (const k of BUILD_KEYS) next[k] = source[k];
+  return next as unknown as PShapeScaffoldParams;
+}
+
+/** The parameters of the part on screen: built geometry, live FEM settings.
+ *  Without a build (nothing generated yet, or an imported part) the draft. */
+export function modelParams(draft: PShapeScaffoldParams, built: PShapeScaffoldParams | null): PShapeScaffoldParams {
+  return built ? withBuildKeys(draft, built) : draft;
 }

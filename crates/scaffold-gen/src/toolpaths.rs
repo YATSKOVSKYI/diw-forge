@@ -332,7 +332,8 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
     if p.pattern == ScaffoldPattern::Honeycomb {
         p.filament_spacing = honeycomb_flush_pitch(p);
         p.u_shape_width    = p.filament_spacing;    // keep the legacy field in sync
-        p.layer_spacing    = p.filament_diameter;   // layers touch for a stable stack
+        // The layer height is left alone: tiling does not depend on it, and a
+        // DIW lattice is built with overlapping layers (hℓ < d) on purpose.
 
         if p.line_path_radius > 1e-6 {
             // The tightest turn a honeycomb path makes is between its two
@@ -504,7 +505,9 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
 
     p.filament_spacing = pitch.max(p.filament_diameter);
     p.u_shape_width    = p.filament_spacing;  // keep in sync (legacy field)
-    p.layer_spacing    = p.filament_diameter; // layers touch for stable stacking
+    // Only the pitch (and the turn radius it bounds) moves. The layer height is
+    // a design choice — DIW layers overlap on purpose (hℓ < d) — and the print
+    // order is the user's; neither belongs to "make the pitch tile the part".
 
     if p.line_path_radius > 1e-6 {
         let min_line_r = p.filament_diameter * 0.5 + 0.01;
@@ -515,8 +518,6 @@ pub fn snap_to_clean_tile(p: &mut PShapeScaffoldParams) {
             p.line_path_radius = p.line_path_radius.clamp(min_line_r, max_r);
         }
     }
-
-    p.clean_layer_start = true;               // activate zero-XY-travel mode
 }
 
 
@@ -532,20 +533,11 @@ pub fn generate_p_shape_scaffold(
     p.validate()?;
     let paths = build_p_shape_toolpaths(p);
 
-    let mut segments = Vec::new();
-
-    // Skirt — printed before the first scaffold layer.
-    let initial_pos = if p.skirt_loops > 0 {
-        let (skirt_segs, end) = build_skirt_segments(p);
-        segments.extend(skirt_segs);
-        Some(end)
-    } else {
-        None
-    };
-
+    // The part only. The skirt primes the nozzle and is not part of the
+    // scaffold: it is added when G-code is written (`add_skirt`), so it never
+    // reaches the viewport model, STEP / STL export, bounds or volume.
     // Scaffold layers with inter-layer travel moves and optimal-start choice.
-    let scaffold_segs = polylines_to_segments(&paths, initial_pos);
-    segments.extend(scaffold_segs);
+    let segments = polylines_to_segments(&paths, None);
 
     let (bmin, bmax) = compute_bounds(&segments);
     let center = [
@@ -1975,23 +1967,69 @@ fn polylines_to_segments(
 /// Loops are emitted outermost-first so the nozzle ends on the innermost loop
 /// (closest to the scaffold), minimising the travel to the first print layer.
 /// Returns `(segments, last_nozzle_position)`.
-fn build_skirt_segments(p: &PShapeScaffoldParams) -> (Vec<Segment>, [f32; 3]) {
-    let z   = p.layer_spacing;
+/// Prepend the skirt to a toolpath for printing.
+///
+/// `skirt_loops` rectangles at `skirt_gap` (+ one filament diameter per extra
+/// loop) around the XY extent of the path's first printed layer, at that
+/// layer's height, outermost first; then a travel to where the part starts.
+/// Works on the placed path as exported, so a moved or turned part gets its
+/// skirt around where it actually is.
+pub fn add_skirt(path: &ParseResult, p: &PShapeScaffoldParams) -> ParseResult {
+    if p.skirt_loops == 0 {
+        return path.clone();
+    }
+    let Some(first) = path.segments.iter().find(|s| s.is_extrusion) else {
+        return path.clone();
+    };
+    let layer = first.layer;
+    let z = first.start[2];
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for s in path.segments.iter().filter(|s| s.is_extrusion && s.layer == layer) {
+        for q in [s.start, s.end] {
+            x0 = x0.min(q[0]); y0 = y0.min(q[1]);
+            x1 = x1.max(q[0]); y1 = y1.max(q[1]);
+        }
+    }
+    // The filament's own half-width: the gap is from the part's surface.
+    let r = 0.5 * p.filament_diameter;
+    let (skirt, end) = skirt_rect_segments(
+        [x0 - r, y0 - r], [x1 + r, y1 + r], z, layer, p.skirt_loops, p.skirt_gap, p.filament_diameter,
+    );
+    let mut segments = skirt;
+    segments.push(Segment { start: end, end: first.start, section: SectionType::Travel, layer, is_extrusion: false });
+    // Whatever led up to the first printed move is replaced by that travel.
+    let first_idx = path.segments.iter().position(|s| s.is_extrusion).unwrap_or(0);
+    segments.extend_from_slice(&path.segments[first_idx..]);
+    let (bounds_min, bounds_max) = compute_bounds(&segments);
+    let center = [
+        (bounds_min[0] + bounds_max[0]) * 0.5,
+        (bounds_min[1] + bounds_max[1]) * 0.5,
+        (bounds_min[2] + bounds_max[2]) * 0.5,
+    ];
+    ParseResult { segments, bounds_min, bounds_max, center, ..path.clone() }
+}
+
+/// Closed rectangles around `[lo, hi]` (outermost first), each subdivided into
+/// ≤ MAX_SEG_LEN pieces, joined by travels. Returns the segments and the end.
+fn skirt_rect_segments(
+    lo: [f32; 2], hi: [f32; 2], z: f32, layer: u32, loops: u32, gap: f32, d: f32,
+) -> (Vec<Segment>, [f32; 3]) {
     let mut segs     = Vec::new();
     let mut last_pos: Option<[f32; 3]> = None;
-    let mut loop_end: [f32; 3]         = [0.0, 0.0, z];
+    let mut loop_end: [f32; 3]         = [lo[0], lo[1], z];
 
-    // k = skirt_loops-1 is outermost; k = 0 is innermost (last printed).
-    for k in (0..p.skirt_loops).rev() {
-        let e = p.skirt_gap + k as f32 * p.filament_diameter;
+    // k = loops-1 is outermost; k = 0 is innermost (last printed).
+    for k in (0..loops).rev() {
+        // Centre line of loop k: gap + half a filament out from the surface.
+        let e = gap + 0.5 * d + k as f32 * d;
 
         // Five corners — last duplicates the first to close the rectangle.
         let corners: [[f32; 3]; 5] = [
-            [-e,                     -e,                    z],
-            [p.structure_length + e, -e,                    z],
-            [p.structure_length + e, p.structure_width + e, z],
-            [-e,                     p.structure_width + e, z],
-            [-e,                     -e,                    z],
+            [lo[0] - e, lo[1] - e, z],
+            [hi[0] + e, lo[1] - e, z],
+            [hi[0] + e, hi[1] + e, z],
+            [lo[0] - e, hi[1] + e, z],
+            [lo[0] - e, lo[1] - e, z],
         ];
 
         // Travel from the end of the previous loop (or from nowhere on the first).
@@ -2000,7 +2038,7 @@ fn build_skirt_segments(p: &PShapeScaffoldParams) -> (Vec<Segment>, [f32; 3]) {
                 start:        lp,
                 end:          corners[0],
                 section:      SectionType::Travel,
-                layer:        0,
+                layer,
                 is_extrusion: false,
             });
         }
@@ -2029,7 +2067,7 @@ fn build_skirt_segments(p: &PShapeScaffoldParams) -> (Vec<Segment>, [f32; 3]) {
                         pair[0][2] + sz * t1,
                     ],
                     section:      SectionType::Skirt,
-                    layer:        0,
+                    layer,
                     is_extrusion: true,
                 });
             }
@@ -2519,6 +2557,25 @@ mod tests {
     }
 
     #[test]
+    fn snap_to_clean_tile_moves_only_the_pitch() {
+        for pattern in [ScaffoldPattern::Orthogonal, ScaffoldPattern::Diamond, ScaffoldPattern::Honeycomb] {
+            let mut p = p();
+            p.pattern = pattern;
+            p.structure_length = 14.06;
+            p.structure_width  = 13.94;
+            p.filament_diameter = 0.55;
+            p.layer_spacing = 0.37;
+            p.clean_layer_start = false;
+            let before = p.clone();
+            snap_to_clean_tile(&mut p);
+            assert_eq!(p.layer_spacing, before.layer_spacing, "{pattern:?}: hℓ changed");
+            assert_eq!(p.clean_layer_start, before.clean_layer_start, "{pattern:?}: print order changed");
+            assert_eq!(p.layer_count, before.layer_count);
+            assert_eq!(p.filament_diameter, before.filament_diameter);
+        }
+    }
+
+    #[test]
     fn snap_to_clean_tile_produces_clean_layout() {
         let mut p = p();
         p.structure_length = 15.0;
@@ -2613,20 +2670,56 @@ mod tests {
     }
 
     #[test]
-    fn skirt_generates_correct_segment_types() {
+    fn skirt_is_not_part_of_the_model() {
         let mut params = p();
         params.skirt_loops = 2;
         params.skirt_gap   = 1.0;
-        let result = generate_p_shape_scaffold(&params).unwrap();
-        let skirt_count = result.segments.iter()
-            .filter(|s| s.section == SectionType::Skirt)
-            .count();
-        assert!(skirt_count > 0, "expected skirt segments");
-        // All skirt segments are on layer 0.
-        for s in result.segments.iter().filter(|s| s.section == SectionType::Skirt) {
-            assert_eq!(s.layer, 0);
+        let model = generate_p_shape_scaffold(&params).unwrap();
+        assert!(model.segments.iter().all(|s| s.section != SectionType::Skirt));
+        // The model's bounds are the part's, whatever the skirt settings.
+        params.skirt_loops = 0;
+        let bare = generate_p_shape_scaffold(&params).unwrap();
+        assert_eq!(model.bounds_min, bare.bounds_min);
+        assert_eq!(model.bounds_max, bare.bounds_max);
+        assert_eq!(model.segments.len(), bare.segments.len());
+    }
+
+    #[test]
+    fn add_skirt_surrounds_the_first_layer() {
+        let mut params = p();
+        params.skirt_loops = 2;
+        params.skirt_gap   = 1.0;
+        let model = generate_p_shape_scaffold(&params).unwrap();
+        let printed = add_skirt(&model, &params);
+        let first = model.segments.iter().find(|s| s.is_extrusion).unwrap();
+        let skirt: Vec<_> = printed.segments.iter().filter(|s| s.section == SectionType::Skirt).collect();
+        assert!(!skirt.is_empty());
+        // Skirt first, at the first layer's height, all extruding.
+        assert_eq!(printed.segments[0].section, SectionType::Skirt);
+        for s in &skirt {
+            assert_eq!(s.layer, first.layer);
             assert!(s.is_extrusion);
+            assert!((s.start[2] - first.start[2]).abs() < 1e-6);
         }
+        // Clear of the part: inner loop centre line at gap + d/2 from the surface.
+        let r = 0.5 * params.filament_diameter;
+        let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
+        for s in model.segments.iter().filter(|s| s.is_extrusion && s.layer == first.layer) {
+            x0 = x0.min(s.start[0]).min(s.end[0]);
+            x1 = x1.max(s.start[0]).max(s.end[0]);
+        }
+        let sx0 = skirt.iter().map(|s| s.start[0].min(s.end[0])).fold(f32::INFINITY, f32::min);
+        let sx1 = skirt.iter().map(|s| s.start[0].max(s.end[0])).fold(f32::NEG_INFINITY, f32::max);
+        let inner = params.skirt_gap + r;
+        assert!(x0 - r - sx0 >= inner + params.filament_diameter - 1e-4, "outer loop too close: {}", x0 - r - sx0);
+        assert!(sx1 - (x1 + r) >= inner + params.filament_diameter - 1e-4);
+        // The part itself follows unchanged after one travel.
+        let tail = &printed.segments[printed.segments.len() - (model.segments.len() - model.segments.iter().position(|s| s.is_extrusion).unwrap())..];
+        assert_eq!(tail.len(), model.segments.len() - model.segments.iter().position(|s| s.is_extrusion).unwrap());
+        assert_eq!(tail[0].start, first.start);
+        // No skirt requested: unchanged.
+        params.skirt_loops = 0;
+        assert_eq!(add_skirt(&model, &params).segments.len(), model.segments.len());
     }
 
     #[test]

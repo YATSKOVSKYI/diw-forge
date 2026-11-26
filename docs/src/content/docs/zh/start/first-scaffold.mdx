@@ -25,7 +25,7 @@ import exportStep from '../../../../assets/shots/zh/export-step.png';
    **菱形网格** 和 **蜂窝结构** 的设置方式相同。
 </Steps>
 
-下方的 **有效电导率** 卡片会随参数变化实时更新，目前可以不用理会。
+再往下的 **有效电导率** 卡片会随参数变化实时更新，目前可以不用理会。
 
 <div style="clear:both"></div>
 
@@ -39,10 +39,6 @@ import exportStep from '../../../../assets/shots/zh/export-step.png';
 3. 再往下，**图层** 部分设置层数和层高 *h*<sub>ℓ</sub>。
 </Steps>
 
-<Aside>
-参数旁的锁图标可将其固定：体积求解器和 **建议** 只调整未锁定的参数。
-</Aside>
-
 <div style="clear:both"></div>
 
 ## 3. 生成
@@ -50,10 +46,13 @@ import exportStep from '../../../../assets/shots/zh/export-step.png';
 <Image src={buildGenerate} alt="构建选项卡底部的生成和建议按钮" width={336} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
 
 <Steps>
-1. 将检查器滚动到底部。
-2. 点击 <span class="n">1</span> **生成**。
-3. 如果状态行提示各层无法整齐排布，点击 <span class="n">2</span> **建议**：间距会调整为恰好适合零件的最接近值，然后再次生成。
+1. 点击固定在检查器底部操作栏中的 <span class="n">1</span> **生成**。
+2. 如果提示间距不能整齐铺满零件，点击 <span class="n">2</span> **建议**：间距（必要时还有路径半径）会调整为恰好适合零件的最接近值，然后再次生成。
 </Steps>
+
+<Aside>
+编辑是草稿：在按下 **生成** 之前，模型始终显示上一次生成的零件。在此期间，琥珀色提示 **更改尚未应用** 会列出更改内容；**撤销** 放弃这些编辑。
+</Aside>
 
 <div style="clear:both"></div>
 

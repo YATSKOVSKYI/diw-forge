@@ -7,7 +7,8 @@ import { Slider } from "@/components/ui/Slider";
 import { Switch } from "@/components/ui/Toggle";
 import { Button } from "@/components/ui/Button";
 import { NumberField } from "@/components/ui/NumberField";
-import { useApp } from "@/store";
+import { selectModelScaffold, useApp } from "@/store";
+import { InspectorFooter } from "@/components/InspectorFooter";
 import { sectionVisibilityMask, type FemLegendEntry } from "@/lib/types";
 import { sceneRef } from "@/lib/sceneRef";
 import { cn } from "@/lib/utils";
@@ -238,7 +239,8 @@ function MeshQualitySection({ mesh }: { mesh: MeshInfo }) {
 export function FemSimulation() {
   const { t } = useTranslation();
   const parsed = useApp((s) => s.parsed);
-  const scaffold = useApp((s) => s.scaffold);
+  // The part on screen: built geometry + current FEM settings, not the Build-tab draft.
+  const scaffold = useApp(selectModelScaffold);
   const material = useApp((s) => s.material);
   const secVis = useApp((s) => s.sectionVisible);
   const layerMin = useApp((s) => s.layerMin);
@@ -1279,30 +1281,33 @@ export function FemSimulation() {
             onChange={(v) => patch({ solver: { ...input.solver, max_ram_mb: v } })}
           />
 
-          {/* Controls */}
-          <div className="flex flex-col gap-1.5 pt-1">
-            <Button
-              variant="primary"
-              size="md"
-              full
-              className="font-semibold"
-              disabled={noGeometry || busy !== null}
-              onClick={onRun}
-            >
-              {busy === "solve" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-              {t("fem_sim.run_simulation")}
-            </Button>
-            <Button
-              variant="outline"
-              size="md"
-              full
-              disabled={noGeometry || busy !== null}
-              onClick={onGenerateMesh}
-            >
-              {busy === "mesh" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Boxes className="w-3.5 h-3.5" />}
-              {t("fem_sim.generate_mesh")}
-            </Button>
-          </div>
+          {/* Run / mesh: pinned under the scroller (see InspectorFooter). */}
+          <InspectorFooter>
+            <div className="grid grid-cols-[1.35fr_1fr] gap-1.5">
+              <Button
+                variant="primary"
+                size="md"
+                full
+                className="font-semibold"
+                disabled={noGeometry || busy !== null}
+                onClick={onRun}
+              >
+                {busy === "solve" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                {t("fem_sim.run_simulation")}
+              </Button>
+              <Button
+                variant="outline"
+                size="md"
+                full
+                disabled={noGeometry || busy !== null}
+                onClick={onGenerateMesh}
+                title={t("fem_sim.generate_mesh")}
+              >
+                {busy === "mesh" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Boxes className="w-3.5 h-3.5" />}
+                {t("fem_sim.mesh_only")}
+              </Button>
+            </div>
+          </InspectorFooter>
           <div className="grid grid-cols-3 gap-2">
             <Button variant="ghost" size="sm" disabled={busy !== null} onClick={onReset}>
               <RotateCcw className="w-3 h-3" /> {t("fem_sim.reset")}

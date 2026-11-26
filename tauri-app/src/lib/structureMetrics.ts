@@ -8,6 +8,7 @@
 
 import { type ParseResult, type Structure } from "@/lib/types";
 import { scaffoldMetrics, DEFAULT_DENSITY } from "@/lib/scaffoldMetrics";
+import { modelParams } from "@/lib/generatedParams";
 
 export type StructureSource = "generated" | "imported";
 
@@ -157,6 +158,11 @@ function layerLineSpacing(segments: ParseResult["segments"], layer: number): num
   return medianGap(offsets);
 }
 
+/** Printed (extrusion) path length of a toolpath, mm. */
+export function extrusionLengthMm(parsed: ParseResult): number {
+  return measureToolpath(parsed).lengthMm;
+}
+
 function measureToolpath(parsed: ParseResult): ToolpathMeasure {
   const cached = MEASURE_CACHE.get(parsed);
   if (cached) return cached;
@@ -209,7 +215,7 @@ function measureToolpath(parsed: ParseResult): ToolpathMeasure {
  */
 export function structureMetrics(
   s: Structure,
-  density = DEFAULT_DENSITY,
+  density = s.material?.density ?? DEFAULT_DENSITY,
 ): StructureMetrics {
   const source = structureSource(s);
 
@@ -248,8 +254,15 @@ export function structureMetrics(
     };
   }
 
-  const p = s.scaffold;
+  // The structure as built, not its unapplied draft.
+  const p = modelParams(s.scaffold, s.built ?? null);
   const m = scaffoldMetrics(p, density);
+  // Measured on the generated toolpath when there is one (exact for every
+  // topology); the analytic estimate only for a structure never built.
+  const measuredLen = s.builtLengthMm ?? (s.built && s.parsed ? measureToolpath(s.parsed).lengthMm : null);
+  const lengthMm = measuredLen ?? m.lengthMm;
+  const d = p.filament_diameter;
+  const volumeCm3 = measuredLen != null ? (Math.PI * d * d / 4 * measuredLen) / 1000 : m.volumeCm3;
   return {
     source,
     measured: false,
@@ -264,10 +277,10 @@ export function structureMetrics(
     hl: p.layer_spacing,
     N:  p.layer_count,
     Rp: p.line_path_radius > 0 ? p.line_path_radius : null,
-    lengthMm:   m.lengthMm,
-    volumeCm3:  m.volumeCm3,
-    surfaceCm2: m.surfaceCm2,
-    massG:      m.massG,
+    lengthMm,
+    volumeCm3,
+    surfaceCm2: measuredLen != null ? (Math.PI * d * measuredLen) / 100 : m.surfaceCm2,
+    massG:      volumeCm3 * density,
   };
 }
 
