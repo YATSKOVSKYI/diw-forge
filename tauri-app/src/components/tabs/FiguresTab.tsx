@@ -890,7 +890,7 @@ export function FiguresTab() {
     const SERIF = "Times New Roman, Times, serif";
     const f = (n: number) => n.toFixed(2);
     const lw = (cfg.lineW ?? pointerLineW) * st.line * k;
-    const fs = (cfg.fontPt ?? fontPt) * k;
+    const fs = (cfg.fontPt ?? fontPt) * (st.textK ?? k);
     const markR = (cfg.arrowSize !== undefined ? cfg.arrowSize * 1.8 : pointerDotR) * k;
     const endStyle = cfg.end ?? def.end ?? pointerEnd;
     const shelf = Math.max(0, cfg.shelf ?? def.shelf ?? pointerShelf) * k;
@@ -1125,7 +1125,7 @@ export function FiguresTab() {
       const circleBottom = project(at(circleX, z0 + targetLayerIdx * p.layer_spacing));
       const circleRadius = Math.abs(circleBottom.y - circleCenter.y);
       const labelD = "⌀" + symTspan("d");
-      const shelfLen = 14 * k + labelWidth(labelD, st.font * k);
+      const shelfLen = 14 * k + labelWidth(labelD, st.font * (st.textK ?? k));
       const angle = sideD === "left" ? -3 * Math.PI / 4 : -Math.PI / 4;
 
       s += leaderWithShelf(
@@ -1139,7 +1139,9 @@ export function FiguresTab() {
       );
     }
 
-    s += axisTriad({ x: originX + axisOffsetX * k, y: h - axisOffsetY * k }, axes, st);
+    // The triad is drawn at text scale, so its margin from the panel corner is too.
+    const kt = (st.textK ?? k) * (st.axisScale ?? 1);
+    s += axisTriad({ x: originX + axisOffsetX * kt, y: h - axisOffsetY * kt }, axes, st);
     return s;
   }
 
@@ -1229,8 +1231,13 @@ export function FiguresTab() {
       h: Math.round(FIGURE_WIDTH_PT / figAspect),
     };
 
+    // Layout (lines, gaps, offsets) still scales with the sheet height; text
+    // and the axis triad are in true points (textK = 1), as in the conduction
+    // figure. The sheet is always FIGURE_WIDTH_PT wide, so text scaled by
+    // doc.h / 520 came out at ~7 pt in two-panel and ~5 pt in three-panel figures.
     const st: FigStyle = {
       k: doc.h / 520,
+      textK: 1,
       line: lineW,
       axisLine: axisW,
       font: fontPt,
@@ -1332,7 +1339,7 @@ export function FiguresTab() {
         panelLabel(docPanelW + labelOffsetX * st.k, labelOffsetY * st.k, "(b)", st, labelPt) +
         panelLabel(docPanelW * 2 + labelOffsetX * st.k, labelOffsetY * st.k, "(c)", st, labelPt);
 
-      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt };
+      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt, triadArm: 0.7 };
 
       // The panels share one view, so one triad (in (a)) serves them all.
       if (triadIn("a")) body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
@@ -1391,7 +1398,7 @@ export function FiguresTab() {
         panelLabel(docPanelW + labelOffsetX * st.k, labelOffsetY * st.k, "(b)", st, labelPt) +
         panelLabel(docPanelW * 2 + labelOffsetX * st.k, labelOffsetY * st.k, "(c)", st, labelPt);
 
-      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt };
+      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt, triadArm: 0.7 };
 
       // The panels share one view, so one triad (in (a)) serves them all.
       if (triadIn("a")) body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
@@ -1628,7 +1635,7 @@ export function FiguresTab() {
       let body =
         panelLabel(labelOffsetX * k, labelOffsetY * k, "(a)", st, labelPt) +
         panelLabel(WA + labelOffsetX * k * 0.35, labelOffsetY * k, "(b)", st, labelPt);
-      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt };
+      const stIso: FigStyle = { ...st, axisFont: axisConfigs.iso.fontPt, triadArm: 0.8 };
       const slabs = (b.insulationBoxes ?? []) as Box[];
       if (triadIn("a")) body += annotate("iso", projA, scaleAxes(a.axes), a.bounds, params, 0, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);
       if (triadIn("b")) body += annotate("iso", projB, scaleAxes(b.axes), b.bounds, params, WA, doc.h, stIso, axisConfigs.iso.offsetX, axisConfigs.iso.offsetY);

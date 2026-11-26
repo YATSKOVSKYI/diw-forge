@@ -8,7 +8,14 @@ export interface Pt { x: number; y: number; }
 
 /** Styling shared by every annotation. */
 export interface FigStyle {
+  /** Layout scale: line widths, marks, gaps and offsets (document units per point). */
   k: number;
+  /**
+   * Scale of text and of the axis triad. 1 = true points on the 720 pt sheet,
+   * whatever the figure's proportions; defaults to `k`. Without it a wide
+   * two- or three-panel figure (small k) printed its letters at 5–7 pt.
+   */
+  textK?: number;
   line: number;
   axisLine?: number;
   /** Editable SVG text size in real points, matching Word/PowerPoint units. */
@@ -23,6 +30,12 @@ export interface FigStyle {
    * on paper.
    */
   axisScale?: number;
+  /**
+   * Length of the triad's arms and heads relative to its letters (default 1).
+   * Narrow panels of a three-panel strip use shorter arms so the triad stays
+   * clear of the model, with letters still at full size.
+   */
+  triadArm?: number;
 }
 
 export interface AxisDir extends Pt {
@@ -119,7 +132,7 @@ export function dimension(
   const lineWVal = opts.lineW ?? st.line;
   const lw = 0.85 * lineWVal * k;
   const ew = 0.65 * lineWVal * k;
-  const fs = (opts.fontPt ?? st.font) * k;
+  const fs = (opts.fontPt ?? st.font) * (st.textK ?? k);
   const gap = opts.gap !== undefined ? opts.gap * k : 27 * k;
 
   const dx = pb.x - pa.x;
@@ -232,7 +245,7 @@ export function dimension(
 export function leader(from: Pt, to: Pt, labelSvg: string, st: FigStyle): string {
   const k = st.k;
   const lw = 0.75 * st.line * k;
-  const fs = st.font * k;
+  const fs = st.font * (st.textK ?? k);
   const dot = `<circle cx="${f(from.x)}" cy="${f(from.y)}" r="${(1.8 * k).toFixed(1)}" fill="${COLOR}"/>`;
   const line = `<line x1="${f(from.x)}" y1="${f(from.y)}" x2="${f(to.x)}" y2="${f(to.y)}" stroke="${COLOR}" stroke-width="${lw.toFixed(2)}"/>`;
   const text = `<text x="${f(to.x + 4 * k)}" y="${f(to.y + fs * 0.34)}" fill="${COLOR}" font-size="${pt(fs)}" font-family="${SERIF}">${labelSvg}</text>`;
@@ -260,7 +273,7 @@ export function leaderWithShelf(
   const k = st.k;
   const lineWVal = opts.lineW ?? st.line;
   const lw = 0.75 * lineWVal * k;
-  const fs = (opts.fontPt ?? st.font) * k;
+  const fs = (opts.fontPt ?? st.font) * (st.textK ?? k);
 
   const arrowMul = opts.arrowSize ?? st.arrowSize ?? 1.0;
   const arrowSz = 4.5 * Math.sqrt(lineWVal) * k * arrowMul;
@@ -329,12 +342,15 @@ export function axisTriad(
   dirs: { x: AxisDir; y: AxisDir; z: AxisDir },
   st: FigStyle,
 ): string {
-  const k = st.k * (st.axisScale ?? 1);
+  // The whole triad — arrows and letters — at text scale, so it reads at the
+  // same size on paper in every figure.
+  const k = (st.textK ?? st.k) * (st.axisScale ?? 1);
   const axisMul = st.axisLine ?? st.line;
   const lw = 0.9 * axisMul * k;
   const fs = (st.axisFont ?? Math.max(8, st.font * 0.85)) * k;
-  const size = 34 * k;
-  const arrowMul = st.axisArrowSize ?? st.arrowSize ?? 1.0;
+  const arm = st.triadArm ?? 1;
+  const size = 34 * k * arm;
+  const arrowMul = (st.axisArrowSize ?? st.arrowSize ?? 1.0) * Math.sqrt(arm);
 
   const hasNormalAxis = Object.values(dirs).some((d) => {
     const screenLen = Math.hypot(d.x, d.y);
@@ -440,7 +456,7 @@ export function axisTriad(
 
 /** A bold panel label like "(a)" placed at the panel's top-left. */
 export function panelLabel(x: number, y: number, text: string, st: FigStyle, customFs?: number): string {
-  const fs = (customFs ?? Math.max(st.font, st.font * 1.15)) * st.k;
+  const fs = (customFs ?? Math.max(st.font, st.font * 1.15)) * (st.textK ?? st.k);
   // Never above the sheet: the parentheses rise about 0.7 em over the baseline.
   y = Math.max(y, 0.78 * fs);
   return `<text x="${f(x)}" y="${f(y)}" font-family="${SERIF}" font-size="${pt(fs)}" font-weight="700" fill="${COLOR}">${esc(text)}</text>`;

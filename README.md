@@ -86,6 +86,11 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 - One consistent publication look; export to **editable SVG**, transparent **PNG** up to 1200 dpi, or **PowerPoint** with native shapes.
 - Parameter tables for all structures of a project, copied as TSV or Markdown.
 
+<p align="center">
+  <img src="docs/src/assets/shots/en/readme-figure-gallery.png" alt="Figures exported from DIW Forge: dimensioned top and front views, boundary conditions, and the model-preparation sequence" width="100%">
+  <br><sub>Figures of the as-printed diamond lattice, exported as they come out of the Figures tab.</sub>
+</p>
+
 <table>
   <tr>
     <td width="50%"><img src="docs/src/assets/shots/en/readme-fem.png" alt="FEM tab: electric potential in the diamond lattice between two silver electrodes"></td>
