@@ -10,7 +10,7 @@
  */
 
 import { dimVar, formatMultiplier } from "./dimensionVars";
-import type { ElectrodeAlign, ElectrodeAxis, PShapeScaffoldParams } from "./types";
+import type { ElectrodeAlign, ElectrodeAxis, ElectrodeSides, PShapeScaffoldParams, TrimSide } from "./types";
 
 /**
  * Axis indices: 0 = X, 1 = Y, 2 = Z — of the **part's** frame, not the bed's.
@@ -245,6 +245,61 @@ export function applyElectrodeBindings(s: PShapeScaffoldParams): PShapeScaffoldP
   if (w) next.electrode_width = round(w.value(s) * (s.electrode_width_k ?? 1));
   if (h) next.electrode_height = round(h.value(s) * (s.electrode_height_k ?? 1));
   return next;
+}
+
+// ── Trimmed terminals = electrode faces ─────────────────────────────────────
+//
+// The terminals are cut flat so the plates sit on them, so the trim planes and
+// the plates belong to the same faces. The two used to be set separately (the
+// trim side under "Trimming side", the plates by the electrode axis), and a
+// project could cut its Y ends while the plates sat on the X ends.
+//
+// Trim side names: X ends = both_x / front (x min) / back (x max);
+// Y ends = both / left (y min) / right (y max); "all" = all four sides.
+
+/** The trim side that cuts exactly the faces the plates sit on; null when the
+ *  plates do not decide it (no plates, or plates on Z). */
+export function trimSideForPlates(axis: ElectrodeAxis, sides: ElectrodeSides): TrimSide | null {
+  if (sides === "none" || axis === "z") return null;
+  if (axis === "x") return sides === "min" ? "front" : sides === "max" ? "back" : "both_x";
+  return sides === "min" ? "left" : sides === "max" ? "right" : "both";
+}
+
+/** Electrode axis and sides on the faces a trim side cuts; null for "all". */
+export function platesForTrimSide(side: TrimSide): { axis: ElectrodeAxis; sides: ElectrodeSides } | null {
+  switch (side) {
+    case "both_x": return { axis: "x", sides: "both" };
+    case "front":  return { axis: "x", sides: "min" };
+    case "back":   return { axis: "x", sides: "max" };
+    case "both":   return { axis: "y", sides: "both" };
+    case "left":   return { axis: "y", sides: "min" };
+    case "right":  return { axis: "y", sides: "max" };
+    default:       return null;
+  }
+}
+
+/**
+ * Keep the trimmed terminals on the electrode faces. An edit that sets only
+ * the trim side moves the plates (and the current axis) to the faces it cuts;
+ * any other change moves the trim to the plates. "All four sides" is left as
+ * it is. Idempotent.
+ */
+export function alignTrimWithPlates(
+  s: PShapeScaffoldParams,
+  patch?: Partial<PShapeScaffoldParams>,
+): PShapeScaffoldParams {
+  if (s.trim_side === "all") return s;
+  const trimOnly = !!patch && "trim_side" in patch && !("electrode_axis" in patch) && !("electrode_sides" in patch);
+  if (trimOnly) {
+    const plates = platesForTrimSide(s.trim_side);
+    if (!plates) return s;
+    const sides = s.electrode_sides === "none" ? "none" : plates.sides;
+    return plates.axis === s.electrode_axis && sides === s.electrode_sides
+      ? s
+      : { ...s, electrode_axis: plates.axis, electrode_sides: sides };
+  }
+  const side = trimSideForPlates(s.electrode_axis ?? "y", s.electrode_sides ?? "both");
+  return side && side !== s.trim_side ? { ...s, trim_side: side } : s;
 }
 
 /** `0.5·L` — how a binding reads in the UI.  Empty when nothing is bound. */

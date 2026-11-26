@@ -15,7 +15,7 @@ import {
   type BrepExportResult,
   type ExportResult,
 } from "@/lib/types";
-import { electrodeBrepParams } from "@/lib/electrodes";
+import { electrodeBrepParams, trimSideForPlates } from "@/lib/electrodes";
 import { overallHeight } from "@/lib/dimensionVars";
 import { placedElectrodeAxis, placedStructureBox } from "@/lib/partFrame";
 import { rebuildAndSortParseResult, toolpathPlacement } from "@/lib/transform";
@@ -166,7 +166,12 @@ export function ExportTab() {
         trim_enabled:        fuseLayers && !importedMode && trimTerminals,
         cut_after_fuse:      fuseLayers && !importedMode,
         trim_offset:         scaffold.applied_trim_offset ?? scaffold.trim_offset,
-        trim_side:           scaffold.trim_side,
+        // Cut the terminals where the plates go, in the placed frame: a part
+        // turned on the bed moves its electrode axis, and the trim with it.
+        trim_side:           scaffold.trim_side === "all"
+          ? "all"
+          : trimSideForPlates(placedElectrodeAxis(transform, scaffold.electrode_axis ?? "y"), scaffold.electrode_sides ?? "both")
+            ?? scaffold.trim_side,
         ...electrodeBrepParams(scaffold),
         electrode_imprint:   canImprint && imprintContacts,
         electrode_axis:      placedElectrodeAxis(transform, scaffold.electrode_axis ?? "y"),

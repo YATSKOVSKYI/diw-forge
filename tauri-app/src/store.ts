@@ -22,7 +22,7 @@ import {
   DEFAULT_SUBSTRATE, SECTION_TYPES, SECTION_TYPE_BY_INDEX,
   DEFAULT_PRINTER_PROFILE,
 } from "@/lib/types";
-import { applyElectrodeBindings } from "@/lib/electrodes";
+import { alignTrimWithPlates, applyElectrodeBindings } from "@/lib/electrodes";
 import type { FaceMesh } from "@/lib/fem";
 import type { GridSummary } from "@/lib/ansysGrid";
 import { DEFAULT_FEM_FIGURE, type FemFigureSettings } from "@/lib/femFigureBuild";
@@ -637,7 +637,8 @@ export const useApp = create<AppState>((set, get) => ({
     // A plate size bound to a part dimension is resolved here, once, so every
     // consumer downstream keeps reading a plain millimetre value — and a change
     // to the scaffold itself pulls the plate along with it.
-    const scaffold = applyElectrodeBindings({ ...s.scaffold, ...p });
+    // …and the trimmed terminals stay on the faces the plates sit on.
+    const scaffold = alignTrimWithPlates(applyElectrodeBindings({ ...s.scaffold, ...p }), p);
     return {
       scaffold,
       projectDirty: true,
