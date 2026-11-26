@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.3 — 2026-11-26
+
+### Installer
+- The Windows installers carry the DIW Forge look: the welcome and finish pages show the lattice render with the mark, the other pages the mark in the header; the MSI uses the same artwork (`docs/brand/installer_art.py`)
+- The NSIS installer asks for its language — English, Русский or 中文 — and otherwise follows the system language
+- The application itself is unchanged from 1.0.2
+
 ## 1.0.2 — 2026-11-25
 
 ### CAD export (cadcore 0.2.7)

@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "brep"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "cadcore",
  "fem-solver",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "diw-forge"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "brep",
  "fem-solver",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "fem-solver"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "cc",
  "gcode-parser",
@@ -2135,14 +2135,14 @@ dependencies = [
 
 [[package]]
 name = "gcode-parser"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "gcode-viewer"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "brep",
  "bytemuck",
@@ -3381,14 +3381,14 @@ dependencies = [
 
 [[package]]
 name = "mesh-export"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "mesh-gen",
 ]
 
 [[package]]
 name = "mesh-gen"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "bytemuck",
  "gcode-parser",
@@ -4708,7 +4708,7 @@ dependencies = [
 
 [[package]]
 name = "scaffold-gen"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "cadcore",
  "fem-solver",
