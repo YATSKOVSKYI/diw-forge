@@ -17,6 +17,7 @@
 pub mod conduction;
 pub mod gcode;
 pub mod machine;
+pub mod measure;
 pub mod params;
 pub mod print_program;
 pub mod toolpaths;

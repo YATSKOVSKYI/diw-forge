@@ -71,6 +71,8 @@ pub fn run() {
             commands::parse_gcode_text,
             commands::generate_scaffold,
             commands::compute_scaffold_layout,
+            commands::measure_scaffold,
+            commands::measure_scaffolds,
             commands::snap_scaffold_pitch,
             conduction_cmd::conduction_advise,
             conduction_cmd::conduction_field,

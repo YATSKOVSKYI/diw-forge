@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { InspectorFooterSlot } from "@/components/InspectorFooter";
 import { AnimatePresence, motion } from "framer-motion";
 import { useApp } from "@/store";
 import { type Tab } from "@/lib/types";
@@ -26,8 +28,11 @@ const CONTENT_SPRING = {
 export function Inspector() {
   const { t } = useTranslation();
   const tab  = useApp((s) => s.tab);
+  // Pinned slot for the active tab's primary actions (see InspectorFooter).
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
 
   return (
+    <InspectorFooterSlot.Provider value={footer}>
     <div data-doc="inspector" className="w-[320px] h-full flex flex-col glass-panel">
 
       {/* ── Panel header — crossfades title on tab switch ─────────────────── */}
@@ -85,7 +90,16 @@ export function Inspector() {
         </AnimatePresence>
       </div>
 
+      {/* ── Pinned actions of the active tab — never scroll away ────────── */}
+      <div
+        ref={setFooter}
+        data-doc="inspector-footer"
+        className="flex-shrink-0 empty:hidden px-3 pt-2.5 pb-3"
+        style={{ borderTop: "1px solid var(--gp-border)" }}
+      />
+
     </div>
+    </InspectorFooterSlot.Provider>
   );
 }
 

@@ -127,12 +127,23 @@ export function PrintPreparation({ params: initialParams, parsed, imported, onCl
     finally { setSaving(false); }
   }
 
+  // Print settings live here only. They are stored with the structure (so the
+  // next export starts from them) and never change the model. Bead width and
+  // layer spacing are the part's geometry: editable only for imported G-code,
+  // which carries no scaffold parameters of its own.
   const processFields: [keyof PShapeScaffoldParams, string, string][] = [
     ["print_speed",c.printSpeed,"mm/min"], ["travel_speed",c.travelSpeed,"mm/min"], ["z_speed",c.zSpeed,"mm/min"],
     ["skirt_speed",c.skirtSpeed,"mm/min"], ["first_layer_speed",c.firstSpeed,"×"],
-    ["filament_diameter",c.diameter,"mm"], ["layer_spacing",c.spacing,"mm"],
     ["feed_diameter",c.feedDiameter,"mm"], ["extrusion_multiplier",c.multiplier,"×"],
+    ["skirt_loops",c.skirtLoops,"0–10"], ["skirt_gap",c.skirtGap,"mm"],
+    ...(imported ? [["filament_diameter",c.diameter,"mm"], ["layer_spacing",c.spacing,"mm"]] as [keyof PShapeScaffoldParams, string, string][] : []),
   ];
+  const setField = (field: keyof PShapeScaffoldParams, raw: number) => {
+    const v = field === "skirt_loops" ? Math.max(0, Math.min(10, Math.round(raw))) : field === "skirt_gap" ? Math.max(0, raw) : raw;
+    setParams(p => ({ ...p, [field]: v }));
+    // Remember print settings on the structure; geometry fields stay local.
+    if (!["filament_diameter", "layer_spacing"].includes(field)) useApp.getState().setScaffold({ [field]: v });
+  };
   const jump = (n: number) => { setPlaying(false); setCursor(Math.max(0, Math.min(moves.length-1,n))); };
   return <Dialog.Root open onOpenChange={open => { if (!open && !saving) onClose(); }}>
     <Dialog.Portal><Dialog.Overlay className="fixed inset-0 z-[100] bg-black/45" />
@@ -149,14 +160,18 @@ export function PrintPreparation({ params: initialParams, parsed, imported, onCl
                 onChange={e => setProfile(v => ({ ...v, disable_motors_after_print: e.target.checked }))} />{c.motors}</label>
               <p className="text-xs text-muted-foreground leading-relaxed">{c.motorsHint}</p>
             </fieldset>
-            <details open={imported} className="text-xs"><summary className="cursor-pointer font-semibold">{c.process}</summary>
+            <details open className="text-xs"><summary className="cursor-pointer font-semibold">{c.process}</summary>
               {imported && <p className="my-3 text-amber-600 dark:text-amber-400 leading-relaxed">{c.regenerated}</p>}
+              <p className="mt-2 text-[11px] text-muted-foreground leading-relaxed">{c.saved_settings}</p>
               <fieldset disabled={saving} className="space-y-2 mt-3">{processFields.map(([field,label,unit]) => <label key={field} className="grid grid-cols-[1fr_85px] items-center gap-2">
                 <span>{label}<span className="block text-[10px] text-muted-foreground">{unit}</span></span>
-                <NumberField aria-label={label} value={Number(params[field])} min={0.001} max={field === "first_layer_speed" ? 1 : undefined} digits={3}
-                  disabled={!!input && ["layer_spacing","filament_diameter"].includes(field)}
-                  onChange={v => setParams(p => ({ ...p, [field]: v }))} className="w-full bg-muted/40 rounded-md p-2 text-right" />
+                <NumberField aria-label={label} value={Number(params[field])}
+                  min={field === "skirt_loops" || field === "skirt_gap" ? 0 : 0.001}
+                  max={field === "first_layer_speed" ? 1 : field === "skirt_loops" ? 10 : undefined}
+                  digits={field === "skirt_loops" ? 0 : 3}
+                  onChange={v => setField(field, v)} className="w-full bg-muted/40 rounded-md p-2 text-right" />
               </label>)}</fieldset>
+              <p className="mt-2 text-[11px] text-muted-foreground leading-relaxed">{c.skirtHint}</p>
             </details>
             <p className="text-[11px] text-muted-foreground leading-relaxed">{c.firmware}</p>
           </aside>

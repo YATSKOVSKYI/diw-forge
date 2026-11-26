@@ -29,7 +29,7 @@ import {
   type CondTopology,
   type CurrentAxis,
 } from "@/lib/conduction";
-import { geometryIsStale } from "@/lib/generatedParams";
+import { changedBuildKeys } from "@/lib/generatedParams";
 import { MathText } from "@/lib/mathText";
 import { cn } from "@/lib/utils";
 
@@ -89,8 +89,9 @@ export function ConductionAdvisor({
     const next: CondPatch = { ...patch };
     // A raster's U-turn width follows its pitch, exactly as the pitch slider does it.
     if (next.filament_spacing !== undefined) next.u_shape_width = next.filament_spacing;
+    // Like every other edit, an applied change goes into the draft; the
+    // pinned Generate button then shows it is pending.
     onApply(next);
-    if (useApp.getState().parsed) onRegenerate();
   };
 
   return (
@@ -625,9 +626,11 @@ function FieldBlock({ onRegenerate }: { onRegenerate: () => void }) {
   const viz = useApp((s) => s.condViz);
   const setViz = useApp((s) => s.setCondViz);
   const params = useApp((s) => s.scaffold);
+  const built = useApp((s) => s.built);
   const parsed = useApp((s) => s.parsed);
   const [showOptions, setShowOptions] = useState(false);
-  const stale = geometryIsStale(parsed, params);
+  // The field is solved on the model; the draft may have moved on.
+  const stale = changedBuildKeys(params, built).length > 0;
   return (
     <div className="space-y-2">
       <Heading>{t("cond.sec_field")}</Heading>

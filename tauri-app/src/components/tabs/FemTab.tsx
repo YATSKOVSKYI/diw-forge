@@ -6,7 +6,7 @@ import { Segmented } from "@/components/ui/Segmented";
 import { Slider }    from "@/components/ui/Slider";
 import { Switch }    from "@/components/ui/Toggle";
 import { Button }    from "@/components/ui/Button";
-import { useApp }    from "@/store";
+import { selectModelScaffold, useApp }    from "@/store";
 import {
   ShieldCheck,
   Info,
@@ -506,7 +506,8 @@ function PlateSizeControl({
 
 export function FemTab() {
   const { t } = useTranslation();
-  const scaffold    = useApp((s) => s.scaffold);
+  // The part on screen: built geometry + current FEM settings, not the Build-tab draft.
+  const scaffold    = useApp(selectModelScaffold);
   const setScaffold = useApp((s) => s.setScaffold);
 
   const parsed      = useApp((s) => s.parsed);

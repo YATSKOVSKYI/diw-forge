@@ -17,7 +17,7 @@ import { useTranslation } from "react-i18next";
 import {
   sectionVisibilityMask, type Dim3dState, type MeshData,
 } from "@/lib/types";
-import { useApp } from "@/store";
+import { selectModelScaffold, useApp } from "@/store";
 import { rebuildAndSortParseResult } from "@/lib/transform";
 import { overallHeight } from "@/lib/dimensionVars";
 import { placedStructureSpans } from "@/lib/partFrame";
@@ -225,7 +225,8 @@ export function Viewport() {
   const tab        = useApp((s) => s.tab);
   const parsed     = useApp((s) => s.parsed);
   const tube       = useApp((s) => s.tube);
-  const scaffold   = useApp((s) => s.scaffold);
+  // The part on screen: built geometry + current FEM settings, not the Build-tab draft.
+  const scaffold   = useApp(selectModelScaffold);
   const showTravel = useApp((s) => s.showTravel);
   const brepPrev   = useApp((s) => s.brepPreview);
   const layerMin   = useApp((s) => s.layerMin);

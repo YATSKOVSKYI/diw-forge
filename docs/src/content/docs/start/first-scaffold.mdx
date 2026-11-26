@@ -25,7 +25,7 @@ In this tutorial you generate the default scaffold — a 20 × 20 mm orthogonal 
    **Diamond Grid** and **Honeycomb** work the same way.
 </Steps>
 
-The **Effective conductivity** card below it updates as you change parameters. You can leave it for now.
+The **Effective conductivity** card further down updates as you change parameters. You can leave it for now.
 
 <div style="clear:both"></div>
 
@@ -39,10 +39,6 @@ The **Effective conductivity** card below it updates as you change parameters. Y
 3. Further down, **Layers** sets the number of layers and the layer height *h*<sub>ℓ</sub>.
 </Steps>
 
-<Aside>
-The lock icon next to a parameter keeps it fixed when the volume solver or **Suggest** adjusts the others.
-</Aside>
-
 <div style="clear:both"></div>
 
 ## 3. Generate
@@ -50,10 +46,13 @@ The lock icon next to a parameter keeps it fixed when the volume solver or **Sug
 <Image src={buildGenerate} alt="Generate and Suggest buttons at the bottom of the Build tab" width={336} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
 
 <Steps>
-1. Scroll the inspector to the bottom.
-2. Click <span class="n">1</span> **Generate**.
-3. If the status line warns that the layers do not tile cleanly, click <span class="n">2</span> **Suggest**: it snaps the pitch to the nearest value that fits the part exactly, then generate again.
+1. Click <span class="n">1</span> **Generate** in the action bar pinned at the bottom of the inspector.
+2. If a line warns that the pitch does not tile the part exactly, click <span class="n">2</span> **Suggest**: it snaps the pitch (and, if needed, the path radius) to the nearest value that fits the part exactly, then generate again.
 </Steps>
+
+<Aside>
+Edits are a draft: the model keeps showing the last generated part until you press **Generate**. Meanwhile an amber notice **Changes not applied** lists what changed; **Revert** discards the edits.
+</Aside>
 
 <div style="clear:both"></div>
 

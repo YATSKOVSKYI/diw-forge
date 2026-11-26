@@ -1,6 +1,6 @@
 ---
 title: Material
-description: Choose how the part looks in the viewport and set the electrical conductivity of the ink.
+description: Choose how the part looks in the viewport and set the electrical conductivity and density of the ink.
 sidebar:
   order: 3
 ---
@@ -10,7 +10,7 @@ import Shot from '../../../components/Shot.astro';
 import presets from '../../../assets/shots/en/material-presets.png';
 import physical from '../../../assets/shots/en/material-physical.png';
 
-The <span class="n">1</span> **Material** tab has two jobs: the appearance of the model in the viewport, and the one physical property the solvers need — electrical conductivity.
+The <span class="n">1</span> **Material** tab has two jobs: the appearance of the model in the viewport, and the physical properties of the ink — the electrical conductivity the solvers need and the density used for mass.
 
 ## Appearance
 
@@ -40,6 +40,8 @@ Appearance affects only the viewport. Publication figures use their own look —
 <span class="n">1</span> **Electrical conductivity σ** of the ink, in S/mm. It is used by the [effective-conductivity estimate](/tabs/build/#effective-conductivity) and by the [FEM](/tabs/fem/) solver.
 
 Conductive ceramic composites (graphene, SiC) span several orders of magnitude, roughly 0.01 to 100 S/mm (1 S/mm = 1000 S/m), depending on filler loading and heat treatment.
+
+**Density ρ** of the ink, in g/cm³, is the one density used by every mass estimate: the [Build](/tabs/build/#summary) summary, **Mass & Geometry Properties** on the [File](/tabs/file/) tab and the [Project](/tabs/project/) table.
 
 <span class="n">2</span> **Save current as preset** adds your settings to the preset list.
 

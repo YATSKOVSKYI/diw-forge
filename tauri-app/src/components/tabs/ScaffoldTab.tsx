@@ -1,29 +1,42 @@
 import { useEffect, useState, useRef } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { PrintPreparation } from "@/components/PrintPreparation";
-import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle, FileCode2, Scale, Ruler, Activity, Check, ChevronDown } from "lucide-react";
+import { Sparkles, Play, RotateCcw, CheckCircle2, AlertCircle, FileCode2, Check, ChevronDown, Undo2, Loader2 } from "lucide-react";
+import { InspectorFooter } from "@/components/InspectorFooter";
+import { BuildSummary } from "@/components/tabs/build/BuildSummary";
+import { VolumeTarget } from "@/components/tabs/build/VolumeTarget";
 import { Section }  from "@/components/ui/Section";
 import { Slider }   from "@/components/ui/Slider";
 import { Button }   from "@/components/ui/Button";
 import { Switch }   from "@/components/ui/Toggle";
-import { NumberField, sanitizeNumeric } from "@/components/ui/NumberField";
 import { SciLabel, SYM, SYM_PLAIN } from "@/lib/sci";
 import { ConductionAdvisor } from "@/components/tabs/ConductionAdvisor";
 import {
-  fitsFlush, honeycombAmplitude, honeycombInfillLength, honeycombWallAngle, legLayout,
+  honeycombAmplitude, honeycombWallAngle,
 } from "@/lib/scaffoldMetrics";
 import { useApp }   from "@/store";
-import { rememberGenerated } from "@/lib/generatedParams";
+import { changedBuildKeys, type BuildKey } from "@/lib/generatedParams";
 import {
   type LayoutSummary, type ParseResult, type PShapeScaffoldParams,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 
-type SolveVar = "spacing" | "diameter" | "layers" | "length" | "width";
-
-const SOLVE_KEYS = ["spacing", "diameter", "layers", "length", "width"] as const;
 const PATH_RADIUS_STEP = 0.01;
+
+/** Allowed range of the U-turn (path) radius Rₚ. The lower bound keeps the
+ *  turn wider than the filament; the upper one is half the U width for a
+ *  raster, and for a honeycomb its tightest pair of walls — it turns between
+ *  them, not across the pitch. */
+function pathRadiusLimits(p: PShapeScaffoldParams): { min: number; max: number } {
+  const min = ceilToStep(p.filament_diameter * 0.5 + 0.01, PATH_RADIUS_STEP);
+  const max = floorToStep(
+    p.pattern === "honeycomb"
+      ? 0.45 * Math.min(p.honeycomb_wall_length, Math.max(0, p.filament_spacing - honeycombAmplitude(p)))
+      : Math.max(0, p.u_shape_width * 0.5),
+    PATH_RADIUS_STEP,
+  );
+  return { min, max };
+}
 /** Layer-height limits — shared by the hℓ slider and the H field that solves it. */
 const LAYER_HEIGHT_MIN = 0.01;
 const LAYER_HEIGHT_MAX = 5;
@@ -120,26 +133,20 @@ export function ScaffoldTab() {
   const params      = useApp((s) => s.scaffold);
   const setScaffold = useApp((s) => s.setScaffold);
   const resetScaffold = useApp((s) => s.resetScaffold);
-  const setLoaded   = useApp((s) => s.setLoaded);
-  const setTube     = useApp((s) => s.setTube);
+  // What the model on screen was built from; the form edits the draft above.
+  const built       = useApp((s) => s.built);
+  const revertDraft = useApp((s) => s.revertDraft);
+  const [generating, setGenerating] = useState(false);
+  const pending = changedBuildKeys(params, built);
   const precision   = useApp((s) => s.precision);
-  const [preparingPrint, setPreparingPrint] = useState(false);
 
   const [layout, setLayout] = useState<LayoutSummary | null>(null);
-  const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [status, setStatus] = useState<{ ok: boolean; msg: string; generated?: boolean } | null>(null);
   const isHoneycomb = params.pattern === "honeycomb";
-  const minLinePathRadius = ceilToStep(params.filament_diameter * 0.5 + 0.01, PATH_RADIUS_STEP);
-  // A honeycomb turns between its own walls, so the tightest pair of them caps
-  // the corner radius — not the leg pitch a raster turns across.
-  const maxLinePathRadius = floorToStep(
-    isHoneycomb
-      ? 0.45 * Math.min(
-          params.honeycomb_wall_length,
-          Math.max(0, params.filament_spacing - honeycombAmplitude(params)),
-        )
-      : Math.max(0, params.u_shape_width * 0.5),
-    PATH_RADIUS_STEP,
-  );
+  const isDiamond   = params.pattern === "diamond";
+  const [pathOpen, setPathOpen] = useState(false);
+  // One rule for the slider and for sanitising: see pathRadiusLimits.
+  const { min: minLinePathRadius, max: maxLinePathRadius } = pathRadiusLimits(params);
   const linePathAvailable = maxLinePathRadius >= minLinePathRadius;
   const isRadiusInvalid = params.line_path_radius > 0
     && (params.line_path_radius < minLinePathRadius - 1e-6
@@ -205,20 +212,6 @@ export function ScaffoldTab() {
   const maxTotalHeight = singleLayer ? params.filament_diameter + 1
     : params.filament_diameter + (params.layer_count - 1) * LAYER_HEIGHT_MAX;
 
-  const [filterMode, setFilterMode] = useState<"all" | "infill">("all");
-  const [densityType, setDensityType] = useState<"clay" | "pla" | "water" | "custom">("clay");
-  const [customDensity, setCustomDensity] = useState<number>(1.8);
-  const [targetVolumeInput, setTargetVolumeInput] = useState<string>("");
-  interface SolveResult {
-    variable: SolveVar;
-    targetVolume: number;
-    continuous?: { value: number; volume: number };
-    clean?: { value: number; volume: number };
-    other?: { value: number; volume: number };
-  }
-  const [solveResult, setSolveResult] = useState<SolveResult | null>(null);
-  const [solveError, setSolveError] = useState<string | null>(null);
-
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -231,16 +224,6 @@ export function ScaffoldTab() {
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
-
-  const [lockedParams, setLockedParams] = useState<Record<string, boolean>>({
-    length: true,
-    width: true,
-    diameter: true,
-    layers: true,
-    spacing: false, // Spacing is free by default
-  });
-
-  const [solveVariable, setSolveVariable] = useState<SolveVar>("spacing");
 
   function sanitizeScaffold(next: PShapeScaffoldParams): PShapeScaffoldParams {
     const filamentDiameter = Math.max(0.05, next.filament_diameter);
@@ -272,10 +255,12 @@ export function ScaffoldTab() {
     );
 
     const uShapeWidth = spacing;
-    const maxPath = floorToStep(Math.max(0, uShapeWidth * 0.5), PATH_RADIUS_STEP);
+    // The same limits the slider shows (honeycomb: its walls, not hₚ/2), so a
+    // value the slider can reach is never stored out of range.
+    const lim = pathRadiusLimits({ ...next, filament_diameter: filamentDiameter, filament_spacing: spacing, u_shape_width: uShapeWidth });
     const linePathRadius =
-      wantsLinePath && maxPath >= minPath
-        ? clamp(next.line_path_radius, minPath, maxPath)
+      wantsLinePath && lim.max >= lim.min
+        ? clamp(next.line_path_radius, lim.min, lim.max)
         : 0;
 
     return {
@@ -296,294 +281,6 @@ export function ScaffoldTab() {
     setScaffold(sanitizeScaffold({ ...current, ...patch }));
   }
 
-  // Reconcile solveVariable if the currently selected variable is locked
-  useEffect(() => {
-    if (lockedParams[solveVariable]) {
-      const firstUnlocked = SOLVE_KEYS.find((k) => !lockedParams[k]);
-      if (firstUnlocked) {
-        setSolveVariable(firstUnlocked);
-      }
-    }
-  }, [lockedParams, solveVariable]);
-
-  // --- Live Mass & Geometry Calculations ---
-  let skirtLengthMm = 0;
-  if (params.skirt_loops > 0) {
-    for (let k = 0; k < params.skirt_loops; k++) {
-      const e = params.skirt_gap + k * params.filament_diameter;
-      const loopLen = 2 * (params.structure_length + 2 * e) + 2 * (params.structure_width + 2 * e);
-      skirtLengthMm += loopLen;
-    }
-  }
-
-  function calculateLayerLength(layoutObj: { u_count: number; u_length: number; effective_pitch?: number }) {
-    const N = layoutObj.u_count;
-    if (N === 0) return 0;
-
-    // The generator may stretch the pitch to sit flush with the edges, so the
-    // connector runs are measured with the pitch that was actually built.
-    const pitch = layoutObj.effective_pitch ?? params.filament_spacing;
-    const centerlineLegLen = Math.max(0, layoutObj.u_length - params.filament_diameter);
-    let len = N * centerlineLegLen;
-
-    if (N > 1) {
-      len += (N - 1) * pitch;
-
-      if (params.line_path_radius > 1e-6) {
-        const shorterSegment = Math.min(centerlineLegLen, pitch);
-        const R = Math.min(params.line_path_radius, shorterSegment * 0.45);
-        const numCorners = 2 * (N - 1);
-        const reduction = numCorners * (2 - Math.PI / 2) * R;
-        len -= reduction;
-      }
-    }
-    
-    if (params.extend_leg_ends) {
-      len += params.filament_diameter;
-    }
-    
-    return len;
-  }
-
-  let infillLengthMm = 0;
-  if (isHoneycomb) {
-    // The lattice is derived from (ℓ, α, hₚ) rather than counted off a raster —
-    // `honeycombLayerLengths` mirrors the generator and is proven against it by
-    // `honeycomb_analytic_length_matches_the_built_paths` (Rust).
-    infillLengthMm = honeycombInfillLength(params);
-  } else if (layout) {
-    for (let layer = 0; layer < params.layer_count; layer++) {
-      const rotated = params.alternate_layer_rotation && ((layer & 1) === 1);
-      const layerLayout = rotated ? layout.x_oriented : layout.y_oriented;
-      infillLengthMm += calculateLayerLength(layerLayout);
-    }
-  }
-
-  const totalLengthMm = infillLengthMm + (filterMode === "all" ? skirtLengthMm : 0);
-  const filamentDiameter = params.filament_diameter;
-  const totalLengthM = totalLengthMm / 1000;
-  const radiusMm = filamentDiameter / 2;
-  const volumeMm3 = Math.PI * radiusMm * radiusMm * totalLengthMm;
-  const volumeCm3 = volumeMm3 / 1000; // cm³ or mL
-
-  const surfaceAreaMm2 = Math.PI * filamentDiameter * totalLengthMm;
-  const surfaceAreaCm2 = surfaceAreaMm2 / 100; // cm²
-
-  const density = 
-    densityType === "clay" ? 1.8 :
-    densityType === "pla" ? 1.24 :
-    densityType === "water" ? 1.0 :
-    customDensity;
-
-  const massGrams = volumeCm3 * density;
-
-  // ── Unified volume calculator ──────────────────────────────────────────────
-  // Used by BOTH the live display (via infillLengthMm) and the solver.
-  // Any override for {length, width, diameter, spacing, layers} is applied;
-  // everything else comes from the current `params`.
-  // The layout (filament count + leg length) is computed exactly as the Rust
-  // backend does it so the solver result always matches the live preview.
-  function computeVolumeCm3(overrides: {
-    length?: number; width?: number; diameter?: number;
-    spacing?: number; layers?: number;
-  } = {}, base: PShapeScaffoldParams = params): number {
-    const raw = {
-      ...base,
-      structure_length: overrides.length   ?? base.structure_length,
-      structure_width: overrides.width    ?? base.structure_width,
-      filament_diameter: overrides.diameter ?? base.filament_diameter,
-      filament_spacing: overrides.spacing  ?? base.filament_spacing,
-      layer_count: overrides.layers   ?? base.layer_count,
-    };
-    const sanitized = sanitizeScaffold(raw);
-
-    const length  = sanitized.structure_length;
-    const width   = sanitized.structure_width;
-    const d       = sanitized.filament_diameter;
-    const spacing = sanitized.filament_spacing;
-    const layers  = sanitized.layer_count;
-
-    const usableX = Math.max(0, length - 2 * sanitized.edge_offset);
-    const usableY = Math.max(0, width  - 2 * sanitized.edge_offset);
-
-    // Build lightweight layout objects (mirrors Rust orientation_layout).
-    // Flush moves the pitch off the entered one, so each orientation carries
-    // the pitch it is actually built at — that is what the connector runs cost.
-    const flush = fitsFlush(sanitized);
-    const yAxis = legLayout(usableX, d, spacing, flush);
-    const xAxis = legLayout(usableY, d, spacing, flush);
-
-    const yLay = {
-      u_length: sanitized.fit_to_structure ? usableY : sanitized.u_shape_length,
-      u_count:  yAxis.count,
-      pitch:    yAxis.pitch,
-    };
-    const xLay = sanitized.alternate_layer_rotation ? {
-      u_length: sanitized.fit_to_structure ? usableX : sanitized.u_shape_length,
-      u_count:  xAxis.count,
-      pitch:    xAxis.pitch,
-    } : yLay;
-
-    // Reuse the same calculateLayerLength that drives the live display,
-    // but with overridden diameter/spacing injected via a thin wrapper.
-    const layerLen = (lObj: { u_count: number; u_length: number; pitch: number }): number => {
-      const N = lObj.u_count;
-      if (N === 0) return 0;
-      const legLen = Math.max(0, lObj.u_length - d);
-      let len = N * legLen;
-      if (N > 1) {
-        len += (N - 1) * lObj.pitch;
-        if (sanitized.line_path_radius > 1e-6) {
-          const R = Math.min(sanitized.line_path_radius, Math.min(legLen, lObj.pitch) * 0.45);
-          len -= 2 * (N - 1) * (2 - Math.PI / 2) * R;
-        }
-      }
-      if (sanitized.extend_leg_ends) len += d;
-      return len;
-    };
-
-    let infillMm = 0;
-    if (sanitized.pattern === "honeycomb") {
-      infillMm = honeycombInfillLength(sanitized);
-    } else {
-      for (let layer = 0; layer < layers; layer++) {
-        const rotated = sanitized.alternate_layer_rotation && ((layer & 1) === 1);
-        infillMm += layerLen(rotated ? xLay : yLay);
-      }
-    }
-
-    // Skirt (same formula as the skirtLengthMm above).
-    let skirtMm = 0;
-    if (filterMode === "all" && sanitized.skirt_loops > 0) {
-      for (let k = 0; k < sanitized.skirt_loops; k++) {
-        const e = sanitized.skirt_gap + k * d;
-        skirtMm += 2 * (length + 2 * e) + 2 * (width + 2 * e);
-      }
-    }
-
-    const r = d / 2;
-    return (Math.PI * r * r * (infillMm + skirtMm)) / 1000;
-  }
-
-  function getCleanPitches(current: PShapeScaffoldParams = params): number[] {
-    const usableX = Math.max(0, current.structure_length - 2 * current.edge_offset);
-    const usableY = Math.max(0, current.structure_width - 2 * current.edge_offset);
-
-    const candidates = new Set<number>();
-    const d = current.filament_diameter;
-
-    for (const extent of [usableX, usableY]) {
-      if (extent <= d) continue;
-      const span = extent - d;
-      const nMax = Math.floor(span / d) + 1;
-      for (let n = 2; n <= nMax; n++) {
-        const pitch = span / (n - 1);
-        if (pitch >= d + 0.01) {
-          candidates.add(parseFloat(pitch.toFixed(4)));
-        }
-      }
-    }
-
-    candidates.add(current.filament_spacing);
-    return Array.from(candidates).sort((a, b) => a - b);
-  }
-
-  function solveForTargetVolume(targetVolCm3: number) {
-    setSolveError(null);
-    const STEPS = 1000;
-    const current = useApp.getState().scaffold;
-
-    type SolveVar = "spacing" | "diameter" | "layers" | "length" | "width";
-    const variable: SolveVar = solveVariable;
-
-    let bestVal = 0;
-    let bestVol = 0;
-    let minDiff = Infinity;
-
-    const sweep = (lo: number, hi: number, integer: boolean) => {
-      const n = integer ? Math.round(hi - lo) : STEPS;
-      for (let i = 0; i <= n; i++) {
-        const v = integer ? lo + i : lo + (hi - lo) * (i / n);
-        const overrides: Parameters<typeof computeVolumeCm3>[0] = {};
-        if (variable === "spacing")  overrides.spacing  = v;
-        if (variable === "diameter") overrides.diameter = v;
-        if (variable === "layers")   overrides.layers   = Math.round(v);
-        if (variable === "length")   overrides.length   = v;
-        if (variable === "width")    overrides.width    = v;
-        const vol = computeVolumeCm3(overrides, current);
-        const diff = Math.abs(vol - targetVolCm3);
-        if (diff < minDiff) { minDiff = diff; bestVal = v; bestVol = vol; }
-      }
-    };
-
-    const d = current.filament_diameter;
-    const p = current.filament_spacing;
-
-    if (variable === "spacing") {
-      // Continuous solution
-      const lo = d + 0.01;
-      const hi = Math.max(lo + 1.0, Math.min(current.structure_length, current.structure_width) * 0.5);
-      sweep(lo, hi, false);
-      const continuousVal = bestVal;
-      const continuousVol = bestVol;
-
-      // Clean tiling pitches solution
-      const cleanPitches = getCleanPitches(current);
-      let bestCleanVal = current.filament_spacing;
-      let bestCleanVol = computeVolumeCm3({ spacing: bestCleanVal }, current);
-      let minCleanDiff = Math.abs(bestCleanVol - targetVolCm3);
-
-      for (const pitch of cleanPitches) {
-        const vol = computeVolumeCm3({ spacing: pitch }, current);
-        const diff = Math.abs(vol - targetVolCm3);
-        if (diff < minCleanDiff) {
-          minCleanDiff = diff;
-          bestCleanVal = pitch;
-          bestCleanVol = vol;
-        }
-      }
-
-      setSolveResult({
-        variable,
-        targetVolume: targetVolCm3,
-        continuous: { value: continuousVal, volume: continuousVol },
-        clean: { value: bestCleanVal, volume: bestCleanVol },
-      });
-
-      // Default to clean tiling pitch but let them switch in the result card
-      setScaffold(sanitizeScaffold({ ...current, filament_spacing: bestCleanVal, u_shape_width: bestCleanVal }));
-    } else {
-      let lo = 0;
-      let hi = 0;
-      if (variable === "diameter") {
-        lo = 0.05;
-        hi = Math.max(0.06, p - 0.01);
-        sweep(lo, hi, false);
-      } else if (variable === "layers") {
-        sweep(1, 100, true);
-        bestVal = Math.round(bestVal);
-      } else if (variable === "length") {
-        sweep(0.5, 200, false);
-      } else if (variable === "width") {
-        sweep(0.5, 200, false);
-      }
-
-      setSolveResult({
-        variable,
-        targetVolume: targetVolCm3,
-        other: { value: bestVal, volume: bestVol },
-      });
-
-      const patch: Partial<PShapeScaffoldParams> = {};
-      if (variable === "diameter") patch.filament_diameter = bestVal;
-      if (variable === "layers")   patch.layer_count = bestVal;
-      if (variable === "length")   patch.structure_length = bestVal;
-      if (variable === "width")    patch.structure_width = bestVal;
-
-      setScaffold(sanitizeScaffold({ ...current, ...patch }));
-    }
-  }
-
   // Live layout preview — debounced to avoid IPC spam while dragging
   useEffect(() => {
     if (!tauriReady) { setLayout(null); return; }
@@ -595,38 +292,26 @@ export function ScaffoldTab() {
     return () => clearTimeout(id);
   }, [params]);
 
+  /** Apply the draft: generate it and make it the model. Reads the store, so
+   *  a patch committed in the same event is included. */
   async function generate() {
     if (!tauriReady) {
       setStatus({ ok: false, msg: "Generation uses Tauri IPC. Start the desktop app with `npm run tauri dev`." });
       return;
     }
+    const draft = useApp.getState().scaffold;
+    const structureId = useApp.getState().activeId;
+    setGenerating(true);
     try {
-      const result = await invoke<ParseResult>("generate_scaffold", { params });
-      rememberGenerated(result, params);
-      const tag = `Scaffold ${params.structure_length}×${params.structure_width} mm`;
-      setLoaded(tag, result);
-      // Sync the viewport tube diameter to the scaffold's filament diameter so
-      // the user doesn't have to manually match it in the Render tab.
-      setTube({ diameter: params.filament_diameter });
-      setStatus({ ok: true, msg: t("scaffold.generated_status", { segments: result.segments.length, layers: result.layer_count }) });
+      const result = await invoke<ParseResult>("generate_scaffold", { params: draft });
+      // Switched to another structure meanwhile: this result is not its model.
+      if (useApp.getState().activeId !== structureId) return;
+      useApp.getState().commitBuild(result, draft);
+      setStatus({ ok: true, generated: true, msg: t("scaffold.generated_status", { segments: result.segments.length, layers: result.layer_count }) });
     } catch (e) {
       setStatus({ ok: false, msg: String(e) });
-    }
-  }
-
-  /** Regenerate from whatever the store holds now — callers may have just
-   *  committed a patch this render has not seen yet. */
-  async function regenerateLatest() {
-    if (!tauriReady) return;
-    const latest = useApp.getState().scaffold;
-    try {
-      const result = await invoke<ParseResult>("generate_scaffold", { params: latest });
-      rememberGenerated(result, latest);
-      setLoaded(`Scaffold ${latest.structure_length}×${latest.structure_width} mm`, result);
-      setTube({ diameter: latest.filament_diameter });
-      setStatus({ ok: true, msg: t("scaffold.generated_status", { segments: result.segments.length, layers: result.layer_count }) });
-    } catch (e) {
-      setStatus({ ok: false, msg: String(e) });
+    } finally {
+      setGenerating(false);
     }
   }
 
@@ -636,27 +321,25 @@ export function ScaffoldTab() {
       return;
     }
     try {
-      const targetVolume = parseFloat(targetVolumeInput);
-      const unlocked = SOLVE_KEYS.filter((key) => !lockedParams[key]);
-      if (Number.isFinite(targetVolume) && targetVolume > 0 && unlocked.length > 0) {
-        solveForTargetVolume(targetVolume);
-        setStatus({ ok: true, msg: t("scaffold.suggested_status", { variable: solveVariable, volume: targetVolume.toFixed(3) }) });
-        return;
-      }
-
-      if (lockedParams.spacing) {
-        setStatus({ ok: false, msg: t("scaffold.suggest_locked") });
-        return;
-      }
-
-      const updated = await invoke<PShapeScaffoldParams>("snap_scaffold_pitch", { params });
-      setScaffold(sanitizeScaffold(updated));
-      // Name every field it moved.  Suggest rewrites the pitch *and* the layer
-      // height, and a value changing under you with no explanation reads as a
-      // bug in the app rather than as the button doing its job.
+      // Suggest does one thing: snap the pitch so the lattice tiles the part.
+      // (Hitting a target volume is the Volume target tool's job.)
+      // Take only what the snap is about from the result: everything else would
+      // come back through f32 and differ from the draft in the 8th digit.
+      const snapped = await invoke<PShapeScaffoldParams>("snap_scaffold_pitch", { params });
+      const updated = sanitizeScaffold({
+        ...params,
+        filament_spacing: snapped.filament_spacing,
+        u_shape_width: snapped.u_shape_width,
+        line_path_radius: snapped.line_path_radius,
+      });
+      setScaffold(updated);
+      // Name every field it moved — the snap may change the pitch, the layer
+      // height (honeycomb) and the path radius; a value changing under you with
+      // no explanation reads as a bug rather than the button doing its job.
       const moved = [
         [SYM_PLAIN.hp, params.filament_spacing, updated.filament_spacing],
         [SYM_PLAIN.hl, params.layer_spacing, updated.layer_spacing],
+        [SYM_PLAIN.Rp, params.line_path_radius, updated.line_path_radius],
       ] as const;
       const msg = moved
         .filter(([, from, to]) => Math.abs(from - to) > 5e-4)
@@ -673,7 +356,6 @@ export function ScaffoldTab() {
 
   return (
     <>
-      {preparingPrint && <PrintPreparation params={params} onClose={() => setPreparingPrint(false)} />}
       {/* ── Topology ────────────────────────────────────────────────────────── */}
       <Section title={t("scaffold.topology")} className={cn("transition-all duration-200", dropdownOpen && "relative z-50")}>
         <div className="relative" ref={dropdownRef}>
@@ -831,28 +513,18 @@ export function ScaffoldTab() {
         )}
       </Section>
 
-      {/* ── Conduction advisor ──────────────────────────────────────────────── */}
-      <ConductionAdvisor
-        onApply={(patch) => commitScaffold(patch)}
-        onRegenerate={regenerateLatest}
-      />
-
       {/* ── Structure ───────────────────────────────────────────────────────── */}
       <Section title={t("scaffold.structure")}>
         <Slider
           label={<SciLabel sym={SYM.L} desc={t("scaffold.length")} />} unit={t("common.mm")}
           value={params.structure_length}
           min={0.5} max={200} step={0.5} digits={1}
-          locked={lockedParams.length}
-          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, length: locked }))}
           onChange={(v) => commitScaffold({ structure_length: v })}
         />
         <Slider
           label={<SciLabel sym={SYM.W} desc={t("scaffold.width")} />} unit={t("common.mm")}
           value={params.structure_width}
           min={0.5} max={200} step={0.5} digits={1}
-          locked={lockedParams.width}
-          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, width: locked }))}
           onChange={(v) => commitScaffold({ structure_width: v })}
         />
         <Slider
@@ -865,6 +537,8 @@ export function ScaffoldTab() {
         {/* Where the tiling leftover goes.  A single pitch can only sit flush
             on both axes when the structure is square, so on a non-square one
             the leftover shows up as a step between the two orientations. */}
+        {/* The diamond's inclined meanders ignore the edge fit. */}
+        {!isDiamond && (
         <div className="space-y-1.5 pt-1">
           <p className="text-[11px] text-foreground/80">{t("scaffold.edge_fit")}</p>
           <div className="grid grid-cols-2 gap-1">
@@ -894,6 +568,7 @@ export function ScaffoldTab() {
             </div>
           )}
         </div>
+        )}
       </Section>
 
       {/* ── Filament ────────────────────────────────────────────────────────── */}
@@ -902,8 +577,6 @@ export function ScaffoldTab() {
           label={<SciLabel sym={SYM.d} desc={t("scaffold.diameter")} />} unit={t("common.mm")}
           value={params.filament_diameter}
           min={0.05} max={5} step={0.01} digits={Math.max(2, precision)}
-          locked={lockedParams.diameter}
-          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, diameter: locked }))}
           onChange={(v) => commitScaffold({ filament_diameter: v })}
         />
         <Slider
@@ -914,8 +587,6 @@ export function ScaffoldTab() {
           value={params.filament_spacing}
           min={isHoneycomb ? Math.max(0.05, hcAmplitude + params.filament_diameter) : 0.05}
           max={20} step={precision === 4 ? 0.0001 : precision === 3 ? 0.001 : precision === 2 ? 0.01 : 0.1} digits={precision}
-          locked={lockedParams.spacing}
-          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, spacing: locked }))}
           onChange={(v) => commitScaffold({ filament_spacing: v, u_shape_width: v })}
         />
         {pitchWasAdjusted && (
@@ -958,35 +629,12 @@ export function ScaffoldTab() {
         )}
       </Section>
 
-      {/* ── Leg length ────────────────────────────────────────────────────────
-          A U-shape leg spans the structure; the honeycomb's walls are all one
-          cell long, so there is nothing here for it to set. */}
-      {!isHoneycomb && (
-      <Section title={t("scaffold.leg_length")}>
-        <Switch
-          label={t("scaffold.fit_to_structure")}
-          hint={t("scaffold.fit_to_structure_hint")}
-          checked={params.fit_to_structure}
-          onChange={(v) => commitScaffold({ fit_to_structure: v })}
-        />
-        <Slider
-          label={t("scaffold.manual_length")} unit={t("common.mm")}
-          value={params.u_shape_length}
-          min={0.1} max={200} step={0.1} digits={1}
-          disabled={params.fit_to_structure}
-          onChange={(v) => commitScaffold({ u_shape_length: v })}
-        />
-      </Section>
-      )}
-
       {/* ── Layers ──────────────────────────────────────────────────────────── */}
       <Section title={t("scaffold.layers_title")}>
         <Slider
           label={<SciLabel sym={SYM.N} desc={t("scaffold.layer_count")} />}
           value={params.layer_count}
           min={1} max={100} step={1} digits={0}
-          locked={lockedParams.layers}
-          onLockToggle={(locked) => setLockedParams((prev) => ({ ...prev, layers: locked }))}
           onChange={(v) => commitScaffold({ layer_count: Math.max(1, Math.round(v)) })}
         />
         <Slider
@@ -1013,29 +661,49 @@ export function ScaffoldTab() {
             : t("scaffold.total_height_hint")}
         </p>
 
-        <div className="pt-1 space-y-2">
-          {isHoneycomb ? (
-            <p className="text-[11px] text-muted-foreground">
-              {params.honeycomb_bond_layers
-                ? t("scaffold.hc_layer_alternation")
-                : t("scaffold.hc_layer_full_network")}
-            </p>
-          ) : (
-          <>
+        {isHoneycomb && (
+          <p className="text-[11px] text-muted-foreground">
+            {params.honeycomb_bond_layers
+              ? t("scaffold.hc_layer_alternation")
+              : t("scaffold.hc_layer_full_network")}
+          </p>
+        )}
+      </Section>
+
+      {/* ── Path (collapsed): order and turns of the printed path ──────────
+          Only options that change something for this topology are shown: the
+          diamond's inclined meanders ignore leg length, U-turn placement and
+          direction alternation; the honeycomb's walls have none of these. */}
+      {!isHoneycomb && (
+      <Section
+        title={
+          <button type="button" onClick={() => setPathOpen((o) => !o)} className="w-full flex items-center justify-between uppercase tracking-wider">
+            <span>{t("scaffold.path_section")}</span>
+            <ChevronDown className={cn("w-3.5 h-3.5 transition-transform", pathOpen && "rotate-180")} />
+          </button>
+        }
+      >
+        {!pathOpen ? (
+          <p className="text-[10.5px] text-muted-foreground leading-snug">{t("scaffold.path_section_hint")}</p>
+        ) : (
+        <div className="space-y-2">
           <Switch
             label={t("scaffold.alternate_orientation")}
             checked={params.alternate_layer_rotation}
             onChange={(v) => commitScaffold({ alternate_layer_rotation: v })}
           />
+          {!isDiamond && (
           <Switch
             label={t("scaffold.alternate_direction")}
             checked={params.alternate_path_direction}
             onChange={(v) => commitScaffold({ alternate_path_direction: v })}
           />
+          )}
 
           {/* Where the П-shaped turns land.  Within a layer they must alternate
               between the two leg ends; the free choice is which end starts —
               flipping it mirrors that layer's turns to the opposite side. */}
+          {!isDiamond && (
           <div className="space-y-1.5 pt-0.5">
             <p className="text-[11px] text-foreground/80">{t("scaffold.uturn_phase")}</p>
             <div className="grid grid-cols-3 gap-1">
@@ -1059,6 +727,7 @@ export function ScaffoldTab() {
               {t(`scaffold.uturn_phase_${uTurnPhase}_hint`)}
             </p>
           </div>
+          )}
           <Switch
             label={t("scaffold.extend_end_caps")}
             checked={params.extend_leg_ends}
@@ -1070,500 +739,146 @@ export function ScaffoldTab() {
             checked={params.clean_layer_start}
             onChange={(v) => commitScaffold({ clean_layer_start: v })}
           />
-          {params.clean_layer_start && layout && !layout.fully_clean && (
+          {params.clean_layer_start && layout && !layout.fully_clean && !isDiamond && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-2.5 text-[11px] flex items-start gap-2">
               <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-              <span>
-                {t("scaffold.clean_tile_warning")}
-              </span>
+              <span>{t("scaffold.clean_tile_warning")}</span>
             </div>
           )}
-          </>
+
+          {/* A U-shape leg spans the structure (orthogonal only). */}
+          {!isDiamond && (
+          <div className="space-y-2 pt-1 border-t border-border/30">
+            <Switch
+              label={t("scaffold.fit_to_structure")}
+              hint={t("scaffold.fit_to_structure_hint")}
+              checked={params.fit_to_structure}
+              onChange={(v) => commitScaffold({ fit_to_structure: v })}
+            />
+            <Slider
+              label={t("scaffold.manual_length")} unit={t("common.mm")}
+              value={params.u_shape_length}
+              min={0.1} max={200} step={0.1} digits={1}
+              disabled={params.fit_to_structure}
+              onChange={(v) => commitScaffold({ u_shape_length: v })}
+            />
+          </div>
           )}
         </div>
-      </Section>
-
-      {/* ── Live preview ────────────────────────────────────────────────────── */}
-      {layout && (
-        <Section title={t("scaffold.live_preview")}>
-          {hcLayout ? (
-            <>
-              <PreviewLine
-                ok={layout.y_oriented.clean_tile}
-                text={t("scaffold.hc_rows_line", {
-                  rows: hcLayout.rows,
-                  length: layout.y_oriented.u_length.toFixed(2),
-                })}
-              />
-              <PreviewLine
-                ok={hcLayout.cells > 0}
-                text={t("scaffold.hc_cells_line", {
-                  cells: hcLayout.cells,
-                  bonds: hcLayout.bond_columns,
-                })}
-              />
-            </>
-          ) : (
-            <>
-              <PreviewLine
-                ok={layout.y_oriented.clean_tile}
-                text={t("scaffold.y_layer", { count: layout.y_oriented.u_count, length: layout.y_oriented.u_length.toFixed(2) })}
-              />
-              {params.alternate_layer_rotation && (
-                <PreviewLine
-                  ok={layout.x_oriented.clean_tile}
-                  text={t("scaffold.x_layer", { count: layout.x_oriented.u_count, length: layout.x_oriented.u_length.toFixed(2) })}
-                />
-              )}
-            </>
-          )}
-          <p className="text-[11px] text-muted-foreground pt-0.5">
-            {t("scaffold.bounds", { l: params.structure_length.toFixed(1), w: params.structure_width.toFixed(1), h: layout.total_height.toFixed(1) })}
-          </p>
-          {layout.fully_clean ? (
-            <p className="text-[11px] text-success flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3" /> {t("scaffold.tiles_cleanly")}
-            </p>
-          ) : (
-            <p className="text-[11px] text-warning flex items-center gap-1">
-              <AlertCircle className="w-3 h-3" />
-              {t("scaffold.suggested_pitch", { value: layout.suggested_pitch.toFixed(precision) })}
-            </p>
-          )}
-        </Section>
-      )}
-
-      {/* ── Mass & Geometry Properties ────────────────────────────────────────── */}
-      {layout && (
-        <Section title={t("scaffold.mass_geometry")}>
-          {/* Filter Mode Selector */}
-          <div className="grid grid-cols-2 gap-1 mb-2 bg-secondary/30 p-0.5 rounded-lg border border-border/40">
-            <button
-              type="button"
-              onClick={() => setFilterMode("all")}
-              className={cn(
-                "py-1 text-[11px] font-medium rounded-md transition-colors",
-                filterMode === "all"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {t("scaffold.all_extrusions")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterMode("infill")}
-              className={cn(
-                "py-1 text-[11px] font-medium rounded-md transition-colors",
-                filterMode === "infill"
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {t("scaffold.infill_only")}
-            </button>
-          </div>
-
-          {/* Calculations Grid */}
-          <div className="grid grid-cols-2 gap-2 bg-card/30 p-2.5 rounded-xl border border-border/40">
-            <div className="flex flex-col justify-between gap-0.5 min-w-0">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
-                <Ruler className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("scaffold.path_length")}
-              </p>
-              <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                {totalLengthM.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.m")}</span>
-              </p>
-            </div>
-
-            <div className="flex flex-col justify-between gap-0.5 min-w-0">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
-                <Activity className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("scaffold.surface_area")}
-              </p>
-              <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                {surfaceAreaCm2.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm2")}</span>
-              </p>
-            </div>
-
-            <div className="flex flex-col justify-between gap-0.5 min-w-0">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
-                <Scale className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("scaffold.volume")}
-              </p>
-              <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                {volumeCm3.toFixed(3)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.cm3")}</span>
-              </p>
-            </div>
-
-            <div className="flex flex-col justify-between gap-0.5 min-w-0">
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-start gap-1 leading-tight">
-                <Scale className="w-3.5 h-3.5 shrink-0 text-primary/80" /> {t("scaffold.est_weight")}
-              </p>
-              <p className="text-[13px] font-semibold font-mono tabular-nums text-foreground/90">
-                {massGrams.toFixed(2)} <span className="text-[10px] font-normal text-muted-foreground">{t("common.g")}</span>
-              </p>
-            </div>
-          </div>
-
-          {/* Density Configurator */}
-          <div className="space-y-1.5 mt-2">
-            <p className="text-[11px] text-muted-foreground">{t("scaffold.density_label")}</p>
-            <div className="grid grid-cols-4 gap-1">
-              {(["clay", "pla", "water", "custom"] as const).map((type) => {
-                const labels = { clay: t("scaffold.density_clay"), pla: t("scaffold.density_pla"), water: t("scaffold.density_water"), custom: t("scaffold.density_custom") };
-                return (
-                  <button
-                    key={type}
-                    type="button"
-                    onClick={() => setDensityType(type)}
-                    className={cn(
-                      "min-w-0 truncate px-1 py-1 text-[10px] font-medium rounded-md transition-colors border",
-                      densityType === type
-                        ? "bg-secondary text-secondary-foreground border-border/80"
-                        : "bg-transparent border-border/30 text-muted-foreground hover:bg-secondary/40 hover:text-foreground",
-                    )}
-                    title={labels[type]}
-                  >
-                    {labels[type]}
-                  </button>
-                );
-              })}
-            </div>
-
-            {densityType === "custom" && (
-              <div className="flex items-center gap-2 mt-1.5">
-                <NumberField
-                  min={0.1}
-                  max={10.0}
-                  step={0.05}
-                  digits={3}
-                  value={customDensity}
-                  onChange={setCustomDensity}
-                  className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground focus:outline-none focus:border-primary/50"
-                />
-                <span className="text-[11px] text-muted-foreground shrink-0">{t("common.g_cm3")}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Volumetric Target Design Tool */}
-          <div className="mt-3 pt-3 border-t border-border/40 space-y-2.5">
-            <p className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-primary animate-pulse" /> {t("scaffold.volumetric_target")}
-            </p>
-
-            {/* Describe locked/unlocked state */}
-            {(() => {
-              const paramKeys = ["spacing", "diameter", "layers", "length", "width"] as const;
-              const unlockedKeys = paramKeys.filter((k) => !lockedParams[k]);
-              const allLocked = unlockedKeys.length === 0;
-
-              const PARAM_LABELS: Record<string, string> = {
-                spacing:  t("scaffold.solve_var_spacing"),
-                diameter: t("scaffold.solve_var_diameter"),
-                layers:   t("scaffold.solve_var_layers"),
-                length:   t("scaffold.solve_var_length"),
-                width:    t("scaffold.solve_var_width"),
-              };
-
-              if (allLocked) {
-                return (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 text-amber-500 p-2.5 text-[11px] flex items-start gap-2">
-                    <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                    <span>{t("scaffold.all_locked_warning")}</span>
-                  </div>
-                );
-              }
-
-              return (
-                <>
-                  <p className="text-[11px] text-muted-foreground leading-snug">
-                    {t("scaffold.solver_instruction")}
-                  </p>
-
-                  {/* Solve variable selector — only unlocked params */}
-                  <div className="space-y-1">
-                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider">{t("scaffold.solve_for")}</p>
-                    <div className="flex flex-wrap gap-1">
-                      {unlockedKeys.map((key) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => setSolveVariable(key)}
-                          className={cn(
-                            "px-2.5 py-1 text-[11px] font-medium rounded-lg border transition-all",
-                            solveVariable === key
-                              ? "bg-primary text-primary-foreground border-primary/80 shadow-sm shadow-primary/30"
-                              : "bg-transparent border-border/40 text-muted-foreground hover:bg-secondary/40 hover:text-foreground hover:border-border/70"
-                          )}
-                        >
-                          {PARAM_LABELS[key]}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Target volume input + Solve button */}
-                  <div className="flex gap-1.5 items-center">
-                    <div className="relative flex-1">
-                      <input
-                        type="text"
-                        value={targetVolumeInput}
-                        inputMode="decimal"
-                        // Sanitised so a pasted "12,5 cm³" doesn't parseFloat to 12.
-                        onChange={(e) => setTargetVolumeInput(sanitizeNumeric(e.target.value))}
-                        placeholder={t("scaffold.target_placeholder")}
-                        className="w-full h-8 px-2 pr-10 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground font-mono focus:outline-none focus:border-primary/50"
-                      />
-                      <span className="absolute right-2.5 top-2 text-[9px] text-muted-foreground uppercase font-semibold">{t("common.cm3")}</span>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        const val = parseFloat(targetVolumeInput);
-                        if (isNaN(val) || val <= 0) {
-                          setSolveError(t("scaffold.invalid_volume"));
-                          setSolveResult(null);
-                          return;
-                        }
-                        setSolveError(null);
-                        solveForTargetVolume(val);
-                      }}
-                    >
-                      {t("scaffold.solve")}
-                    </Button>
-                  </div>
-
-                  {solveError && (
-                    <div className="rounded-xl border border-destructive/30 bg-destructive/5 text-destructive p-2.5 text-[11px] flex items-start gap-2 mt-2">
-                      <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                      <span>{solveError}</span>
-                    </div>
-                  )}
-
-                  {solveResult && (
-                    <div className="space-y-2 mt-2">
-                      {solveResult.variable === "spacing" ? (
-                        <>
-                          <p className="text-[11px] text-muted-foreground leading-snug">
-                            {t("scaffold.select_pitch")}
-                          </p>
-                          <div className="grid grid-cols-2 gap-2">
-                            {/* Clean-tiling spacing option card */}
-                            {solveResult.clean && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const v = solveResult.clean!.value;
-                                  commitScaffold({ filament_spacing: v, u_shape_width: v });
-                                }}
-                                className={cn(
-                                  "text-left p-2.5 rounded-xl border text-[11px] transition-all flex flex-col justify-between hover:bg-secondary/20",
-                                  Math.abs(params.filament_spacing - solveResult.clean.value) < 1e-4
-                                    ? "border-primary bg-primary/5 shadow-sm shadow-primary/20"
-                                    : "border-border/40 bg-card/30"
-                                )}
-                              >
-                                <div className="w-full">
-                                  <div className="flex items-center justify-between mb-1">
-                                    <span className="font-semibold text-foreground">{t("scaffold.clean_tiling")}</span>
-                                    {Math.abs(params.filament_spacing - solveResult.clean.value) < 1e-4 && (
-                                      <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                                    )}
-                                  </div>
-                                  <p className="font-mono font-medium text-[12px] text-foreground/90">
-                                    {solveResult.clean.value.toFixed(precision)} mm
-                                  </p>
-                                  <p className="text-[10px] text-muted-foreground mt-0.5">
-                                    {t("scaffold.vol_label", { value: solveResult.clean.volume.toFixed(3) })}
-                                  </p>
-                                </div>
-                                <span className="text-[9px] text-success font-medium mt-1.5 flex items-center gap-0.5">
-                                  <Check className="w-3 h-3" /> {t("scaffold.tiles_cleanly")}
-                                </span>
-                              </button>
-                            )}
-
-                            {/* Continuous spacing option card */}
-                            {solveResult.continuous && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const v = solveResult.continuous!.value;
-                                  commitScaffold({ filament_spacing: v, u_shape_width: v });
-                                }}
-                                className={cn(
-                                  "text-left p-2.5 rounded-xl border text-[11px] transition-all flex flex-col justify-between hover:bg-secondary/20",
-                                  Math.abs(params.filament_spacing - solveResult.continuous.value) < 1e-4
-                                    ? "border-primary bg-primary/5 shadow-sm shadow-primary/20"
-                                    : "border-border/40 bg-card/30"
-                                )}
-                              >
-                                <div className="w-full">
-                                  <div className="flex items-center justify-between mb-1">
-                                    <span className="font-semibold text-foreground">{t("scaffold.continuous")}</span>
-                                    {Math.abs(params.filament_spacing - solveResult.continuous.value) < 1e-4 && (
-                                      <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                                    )}
-                                  </div>
-                                  <p className="font-mono font-medium text-[12px] text-foreground/90">
-                                    {solveResult.continuous.value.toFixed(precision)} mm
-                                  </p>
-                                  <p className="text-[10px] text-muted-foreground mt-0.5">
-                                    {t("scaffold.vol_label", { value: solveResult.continuous.volume.toFixed(3) })}
-                                  </p>
-                                </div>
-                                <span className="text-[9px] text-muted-foreground font-medium mt-1.5 flex items-center gap-0.5">
-                                  {t("scaffold.err_label", { value: Math.abs(solveResult.continuous.volume - solveResult.targetVolume).toFixed(4) })}
-                                </span>
-                              </button>
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        solveResult.other && (
-                          <div className="bg-emerald-500/5 border border-emerald-500/20 text-emerald-500 rounded-xl p-3 text-[11px] space-y-1">
-                            <div className="flex items-center gap-1.5 font-medium text-[12px]">
-                              <CheckCircle2 className="w-4 h-4 shrink-0" />
-                              <span>{t("scaffold.solved_success", { variable: solveResult.variable })}</span>
-                            </div>
-                            <p className="text-[11px] text-muted-foreground">
-                              {t("scaffold.target_volume", { value: solveResult.targetVolume.toFixed(3) })}
-                            </p>
-                            <p className="text-foreground/90 font-mono text-[12px]">
-                              {solveResult.variable}: <strong>{solveResult.other.value.toFixed(solveResult.variable === "layers" ? 0 : precision)}</strong> {solveResult.variable === "layers" ? "" : t("common.mm")}
-                            </p>
-                            <p className="text-[11px] text-muted-foreground">
-                              {t("scaffold.resulting_volume", { value: solveResult.other.volume.toFixed(3), error: Math.abs(solveResult.other.volume - solveResult.targetVolume).toFixed(4) })}
-                            </p>
-                          </div>
-                        )
-                      )}
-                    </div>
-                  )}
-                </>
-              );
-            })()}
-          </div>
-        </Section>
-      )}
-
-      {/* ── Skirt ───────────────────────────────────────────────────────────── */}
-      <Section title={t("scaffold.skirt")}>
-        <Slider
-          label={t("scaffold.skirt_loops")}
-          value={params.skirt_loops}
-          min={0} max={10} step={1} digits={0}
-          onChange={(v) => commitScaffold({ skirt_loops: Math.max(0, Math.round(v)) })}
-        />
-        <Slider
-          label={t("scaffold.skirt_gap")} unit={t("common.mm")}
-          value={params.skirt_gap}
-          min={0} max={20} step={0.1} digits={1}
-          disabled={params.skirt_loops === 0}
-          onChange={(v) => commitScaffold({ skirt_gap: Math.max(0, v) })}
-        />
-      </Section>
-
-      {/* ── Print settings ──────────────────────────────────────────────────── */}
-      <Section title={t("scaffold.print_settings")}>
-        <Slider
-          label={t("scaffold.infill_speed")} unit={t("common.mm_min")}
-          value={params.print_speed}
-          min={60} max={1200} step={10} digits={0}
-          onChange={(v) => commitScaffold({ print_speed: v })}
-        />
-        <Slider
-          label={t("scaffold.skirt_speed")} unit={t("common.mm_min")}
-          value={params.skirt_speed}
-          min={60} max={1200} step={10} digits={0}
-          onChange={(v) => commitScaffold({ skirt_speed: v })}
-        />
-        <Slider
-          label={t("scaffold.travel_speed")} unit={t("common.mm_min")}
-          value={params.travel_speed}
-          min={60} max={3600} step={60} digits={0}
-          onChange={(v) => commitScaffold({ travel_speed: v })}
-        />
-        <Slider
-          label={t("scaffold.z_speed")} unit={t("common.mm_min")}
-          value={params.z_speed}
-          min={60} max={3600} step={60} digits={0}
-          onChange={(v) => commitScaffold({ z_speed: v })}
-        />
-        <Slider
-          label={t("scaffold.first_layer")} unit={t("common.percent")}
-          value={Math.round(params.first_layer_speed * 100)}
-          min={10} max={100} step={5} digits={0}
-          onChange={(v) => commitScaffold({ first_layer_speed: v / 100 })}
-        />
-        <Slider
-          label={t("scaffold.extrusion_mult")}
-          value={params.extrusion_multiplier}
-          min={0.1} max={5.0} step={0.05} digits={2}
-          onChange={(v) => commitScaffold({ extrusion_multiplier: v })}
-        />
-        <Slider
-          label={t("scaffold.feed_diameter")} unit={t("common.mm")}
-          value={params.feed_diameter}
-          min={0.5} max={20.0} step={0.1} digits={2}
-          onChange={(v) => commitScaffold({ feed_diameter: v })}
-        />
-      </Section>
-
-      {/* ── Actions ─────────────────────────────────────────────────────────── */}
-      <Section>
-        <Button variant="primary" size="md" full icon={<Play className="w-3.5 h-3.5" />} onClick={generate} disabled={isRadiusInvalid}>
-          {t("scaffold.generate")}
-        </Button>
-        <div className="grid grid-cols-2 gap-1.5 mt-1.5">
-          <Button
-            variant="outline" size="md"
-            icon={<Sparkles className="w-3.5 h-3.5" />}
-            onClick={suggest}
-            title={t("scaffold.suggest_tip")}
-          >
-            {t("scaffold.suggest")}
-          </Button>
-          <Button variant="ghost" size="md" icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={reset}>
-            {t("scaffold.reset")}
-          </Button>
-        </div>
-        <Button
-          variant="outline" size="md"
-          icon={<FileCode2 className="w-3.5 h-3.5" />}
-          className="w-full mt-1.5"
-          onClick={() => setPreparingPrint(true)}
-          disabled={isRadiusInvalid}
-          title={t("scaffold.export_gcode_tip")}
-        >
-          {t("scaffold.export_gcode")}
-        </Button>
-        {status && (
-          <p className={cn(
-            "text-[12px] flex items-start gap-1.5 mt-1",
-            status.ok ? "text-success" : "text-destructive",
-          )}>
-            {status.ok
-              ? <CheckCircle2 className="w-3.5 h-3.5 mt-0.5" />
-              : <AlertCircle  className="w-3.5 h-3.5 mt-0.5" />}
-            {status.msg}
-          </p>
         )}
       </Section>
+      )}
+
+      {/* ── Conduction advisor ──────────────────────────────────────────────── */}
+      <ConductionAdvisor
+        onApply={(patch) => commitScaffold(patch)}
+        onRegenerate={generate}
+      />
+
+      {/* ── Summary of the draft (measured by Rust, every topology) ──────── */}
+      <BuildSummary params={params} layout={layout} />
+
+      {/* ── Volume target (collapsed) ───────────────────────────────────── */}
+      <VolumeTarget params={params} sanitize={sanitizeScaffold} commit={commitScaffold} precision={precision} />
+
+      {/* ── Actions: pinned under the scroller, never scroll away ──────────── */}
+      <InspectorFooter>
+        <div className="space-y-1.5">
+          {built && pending.length > 0 && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 flex items-start gap-2">
+              <AlertCircle className="w-3.5 h-3.5 mt-[1px] shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold text-foreground leading-tight">{t("scaffold.pending_title")}</p>
+                <p className="text-[10px] text-muted-foreground leading-snug mt-0.5">
+                  {t("scaffold.pending_body", { list: pendingLabels(pending, t) })}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { revertDraft(); setStatus(null); }}
+                title={t("scaffold.revert_tip")}
+                className="shrink-0 flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-1.5 py-0.5 text-[10px] font-medium text-foreground/90 hover:bg-accent/50 transition-colors"
+              >
+                <Undo2 className="w-3 h-3" />
+                {t("scaffold.revert")}
+              </button>
+            </div>
+          )}
+          {!built && !generating && (
+            <p className="text-[10.5px] text-muted-foreground leading-snug px-0.5">{t("scaffold.not_generated")}</p>
+          )}
+          {/* Generate is disabled for this reason; say so where the button is. */}
+          {isRadiusInvalid && (
+            <p className="text-[10.5px] text-amber-600 dark:text-amber-400 leading-snug px-0.5 flex items-start gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 mt-[1px] shrink-0" />
+              {t("scaffold.path_radius_warning", { current: params.line_path_radius.toFixed(2), min: minLinePathRadius.toFixed(2), max: maxLinePathRadius.toFixed(2) })}
+            </p>
+          )}
+          <Button
+            variant="primary" size="md" full
+            icon={generating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+            onClick={generate}
+            disabled={isRadiusInvalid || generating}
+            className={cn(built && pending.length > 0 && "ring-2 ring-amber-500/50 ring-offset-1 ring-offset-background")}
+          >
+            {generating ? t("scaffold.generating") : built && pending.length > 0 ? t("scaffold.generate_apply") : t("scaffold.generate")}
+          </Button>
+          <div className="grid grid-cols-3 gap-1.5">
+            <Button
+              variant="outline" size="md"
+              icon={<Sparkles className="w-3.5 h-3.5" />}
+              onClick={suggest}
+              title={t("scaffold.suggest_tip")}
+            >
+              {t("scaffold.suggest")}
+            </Button>
+            <Button variant="ghost" size="md" icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={reset}>
+              {t("scaffold.reset")}
+            </Button>
+            <Button
+              variant="outline" size="md"
+              icon={<FileCode2 className="w-3.5 h-3.5" />}
+              onClick={() => useApp.getState().setPrintDialogOpen(true)}
+              disabled={!built}
+              title={!built ? t("scaffold.export_gcode_need_build") : pending.length > 0 ? t("scaffold.export_gcode_pending") : t("scaffold.export_gcode_tip")}
+            >
+              G-code
+            </Button>
+          </div>
+          {/* "Generated" would contradict the pending notice; other lines show. */}
+          {status && !(status.generated && pending.length > 0) && (
+            <p className={cn(
+              "text-[11px] flex items-start gap-1.5 leading-snug",
+              status.ok ? "text-success" : "text-destructive",
+            )}>
+              {status.ok
+                ? <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                : <AlertCircle  className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
+              {status.msg}
+            </p>
+          )}
+        </div>
+      </InspectorFooter>
     </>
   );
 }
 
-function PreviewLine({ ok, text }: { ok: boolean; text: string }) {
-  return (
-    <p className={cn(
-      "text-[11px] tabular-nums flex items-start gap-1.5 leading-snug",
-      ok ? "text-foreground/85" : "text-warning",
-    )}>
-      {ok
-        ? <CheckCircle2 className="w-3 h-3 mt-[2px] shrink-0 text-success" />
-        : <AlertCircle className="w-3 h-3 mt-[2px] shrink-0" />}
-      <span className="min-w-0">{text}</span>
-    </p>
-  );
+
+/** Short names of the changed build parameters, for the pending notice. */
+function pendingLabels(keys: BuildKey[], t: (k: string) => string): string {
+  const SYMBOL: Partial<Record<BuildKey, string>> = {
+    pattern: "topology", structure_length: "L", structure_width: "W",
+    filament_diameter: "d", filament_spacing: "hₚ", layer_spacing: "hℓ", layer_count: "N",
+    line_path_radius: "Rₚ", diamond_angle_1: "θ₁", diamond_angle_2: "θ₂",
+    honeycomb_wall_length: "ℓ", honeycomb_cell_angle: "α",
+  };
+  const names: string[] = [];
+  let layout = false;
+  for (const k of keys) {
+    if (k === "pattern") names.push(t("scaffold.topology").toLowerCase());
+    else if (SYMBOL[k]) names.push(SYMBOL[k]!);
+    else layout = true;
+  }
+  if (layout) names.push(t("scaffold.pending_layout"));
+  return names.join(", ");
 }

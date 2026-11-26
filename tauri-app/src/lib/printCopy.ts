@@ -12,7 +12,7 @@ const en = {
   play: "Play 10×", pause: "Pause", previous: "Previous", next: "Next", travel: "Travel / feed off", print: "Printing",
   source: "Exact file", line: "Line", layer: "Layer", movement: "Movement", unknown: "Unknown start", noHome: "No homing", gap: "Working gap preserved",
   regenerated: "Imported geometry is regenerated using the process settings below. Original feed commands, speeds and auxiliary commands are not preserved.",
-  process: "Process settings", printSpeed: "Print", travelSpeed: "Travel", zSpeed: "Z", skirtSpeed: "Skirt", firstSpeed: "First-layer factor", diameter: "Bead width", spacing: "Layer spacing", feedDiameter: "Feed diameter", multiplier: "Extrusion multiplier",
+  process: "Process settings", printSpeed: "Print", travelSpeed: "Travel", zSpeed: "Z", skirtSpeed: "Skirt", firstSpeed: "First-layer factor", diameter: "Bead width", spacing: "Layer spacing", feedDiameter: "Feed diameter", multiplier: "Extrusion multiplier", skirtLoops: "Skirt loops", skirtGap: "Skirt gap", saved_settings: "Saved with the structure and used by every G-code export.", skirtHint: "Priming loops around the first layer. Printed before the part; not part of the model.",
   firmware: "Command profile: absolute XYZ/E, G92, M101/M103. Compatibility with your controller must be verified; this preview does not move the printer.",
   xy: "Top · XY", xz: "Side · XZ", inspected: "The preview and saved file use the same G-code.", error: "Cannot prepare file", steps: "Motion review", physical: "Position is relative to your manual placement; software cannot measure the glass or the remaining physical travel.",
 };
@@ -31,7 +31,7 @@ const ru: Copy = {
   play: "Воспроизвести 10×", pause: "Пауза", previous: "Назад", next: "Вперёд", travel: "Переход / подача выключена", print: "Печать",
   source: "Итоговый файл", line: "Строка", layer: "Слой", movement: "Движение", unknown: "Начальная позиция неизвестна", noHome: "Без поиска нуля", gap: "Зазор сохранён",
   regenerated: "Импортированная геометрия преобразуется в новую программу по параметрам ниже. Исходные команды подачи, скорости и служебные команды не сохраняются.",
-  process: "Параметры печати", printSpeed: "Печать", travelSpeed: "Переход", zSpeed: "Z", skirtSpeed: "Юбка", firstSpeed: "Множитель первого слоя", diameter: "Ширина нити", spacing: "Шаг слоёв", feedDiameter: "Диаметр подачи", multiplier: "Множитель подачи",
+  process: "Параметры печати", printSpeed: "Печать", travelSpeed: "Переход", zSpeed: "Z", skirtSpeed: "Юбка", firstSpeed: "Множитель первого слоя", diameter: "Ширина нити", spacing: "Шаг слоёв", feedDiameter: "Диаметр подачи", multiplier: "Множитель подачи", skirtLoops: "Петли юбки", skirtGap: "Зазор юбки", saved_settings: "Сохраняются вместе со структурой и используются при каждом экспорте G-code.", skirtHint: "Петли для подготовки сопла вокруг первого слоя. Печатаются до детали и в модель не входят.",
   firmware: "Профиль команд: абсолютные XYZ/E, G92, M101/M103. Совместимость с вашим контроллером нужно проверить; предпросмотр не управляет принтером.",
   xy: "Сверху · XY", xz: "Сбоку · XZ", inspected: "Предпросмотр и сохранение используют один и тот же G-code.", error: "Не удалось подготовить файл", steps: "Проверка движений", physical: "Положение привязано к ручной установке: программа не измеряет стекло и оставшийся физический ход осей.",
 };
@@ -43,7 +43,7 @@ const zh: Copy = {
   motors: "结束后关闭电机", motorsHint: "停止供料并等待移动完成。不自动抬升或停靠。", generate: "正在准备…", save: "保存此 G-code", saved: "已保存", close: "关闭", retry: "重试",
   firstMove: "首次移动", firstPrint: "开始供料", firstLayer: "首层", all: "所有层", play: "播放 10×", pause: "暂停", previous: "上一步", next: "下一步", travel: "空移 / 供料关闭", print: "打印",
   source: "完整文件", line: "行", layer: "层", movement: "移动", unknown: "起始位置未知", noHome: "不归零", gap: "保持工作间隙",
-  regenerated: "导入的几何将按下方工艺参数重新生成。原文件的供料命令、速度和辅助命令不会保留。", process: "打印参数", printSpeed: "打印", travelSpeed: "空移", zSpeed: "Z", skirtSpeed: "裙边", firstSpeed: "首层速度系数", diameter: "打印线宽", spacing: "层间距", feedDiameter: "供料直径", multiplier: "挤出系数",
+  regenerated: "导入的几何将按下方工艺参数重新生成。原文件的供料命令、速度和辅助命令不会保留。", process: "打印参数", printSpeed: "打印", travelSpeed: "空移", zSpeed: "Z", skirtSpeed: "裙边", firstSpeed: "首层速度系数", diameter: "打印线宽", spacing: "层间距", feedDiameter: "供料直径", multiplier: "挤出系数", skirtLoops: "裙边圈数", skirtGap: "裙边间距", saved_settings: "随结构保存，每次导出 G-code 都会使用。", skirtHint: "首层外围的预挤出圈。在零件之前打印，不属于模型。",
   firmware: "命令配置：绝对 XYZ/E、G92、M101/M103。需要确认控制器兼容性；预览不会驱动打印机。", xy: "俯视 · XY", xz: "侧视 · XZ", inspected: "预览和保存使用完全相同的 G-code。", error: "无法准备文件", steps: "移动检查", physical: "位置相对于手动设置的起点；软件无法测量玻璃或剩余物理行程。",
 };
 export const printCopy = (language: string): Copy => language.startsWith("ru") ? ru : language.startsWith("zh") ? zh : en;

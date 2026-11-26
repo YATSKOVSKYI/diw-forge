@@ -9,7 +9,7 @@ import { type PShapeScaffoldParams } from "@/lib/types";
 export interface ScaffoldMetrics {
   /** Overall height envelope (mm): (N−1)·h_ℓ + d. */
   H: number;
-  /** Total extruded path length (mm), infill + skirt. */
+  /** Total extruded path length of the part (mm); the skirt is not part of it. */
   lengthMm: number;
   /** Solid volume (cm³ = mL). */
   volumeCm3: number;
@@ -344,15 +344,8 @@ export function scaffoldMetrics(
     }
   }
 
-  let skirtMm = 0;
-  if (p.skirt_loops > 0) {
-    for (let k = 0; k < p.skirt_loops; k++) {
-      const e = p.skirt_gap + k * d;
-      skirtMm += 2 * (p.structure_length + 2 * e) + 2 * (p.structure_width + 2 * e);
-    }
-  }
-
-  const lengthMm = infillMm + skirtMm;
+  // The skirt is a printing step, not part of the scaffold (see add_skirt).
+  const lengthMm = infillMm;
   const r = d / 2;
   const volumeCm3 = (Math.PI * r * r * lengthMm) / 1000;
   const surfaceCm2 = (Math.PI * d * lengthMm) / 100;

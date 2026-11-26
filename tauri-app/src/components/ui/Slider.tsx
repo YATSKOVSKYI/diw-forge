@@ -100,14 +100,10 @@ export function Slider({
     if (next !== v) fire(next, -1);
   }, [fire, min, max]);
 
-  /** Mouse-wheel on the value display — increments/decrements by active step.
-   *  Ignored while the readout is being typed into, so a scroll doesn't wipe
-   *  the number under the caret. */
-  const onWheel = useCallback((e: React.WheelEvent) => {
-    if (editing) return;
-    e.preventDefault();
-    if (e.deltaY < 0) inc(); else dec();
-  }, [inc, dec, editing]);
+  // No mouse-wheel stepping on the readout: React attaches wheel listeners as
+  // passive, so the inspector scrolled *and* the value under the cursor changed
+  // — parameters were edited silently while scrolling. Values change only by
+  // the arrows, the rail, typing or the step chips.
 
   /** Typed / pasted value — clamped to the rail, but not snapped to `step`:
    *  entering 0.35 on a 0.1-step slider is a legitimate CAD input. */
@@ -169,7 +165,6 @@ export function Slider({
                 type or paste a value, Enter/blur commits, Escape reverts. */}
             <div
               className="relative overflow-hidden h-4 w-[5rem] flex items-center justify-center"
-              onWheel={onWheel}
             >
               {!editing && (
                 <AnimatePresence mode="popLayout" initial={false}>

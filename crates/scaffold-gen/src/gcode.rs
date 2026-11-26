@@ -62,4 +62,39 @@ mod tests {
             .unwrap();
         assert!(y > 150.0, "bed coordinate was not reversed: {first_xy}");
     }
+
+    #[test]
+    fn skirt_is_printed_first_in_the_gcode() {
+        let mut params = PShapeScaffoldParams::default();
+        let mut machine = MachineProfile::default();
+        // The skirt lies outside the part; leave it room on the bed.
+        machine.work_offset = [20.0, 20.0, 0.0];
+        let bare = generate_scaffold_gcode_for_machine(&params, &machine).unwrap();
+        assert!(!bare.contains("; feature skirt"));
+
+        params.skirt_loops = 2;
+        let gcode = generate_scaffold_gcode_for_machine(&params, &machine).unwrap();
+        let skirt_at = gcode.find("; feature skirt").expect("a skirt section");
+        let part_at = gcode.find("; feature ").filter(|&i| i != skirt_at)
+            .or_else(|| gcode[skirt_at + 1..].find("; feature ").map(|i| i + skirt_at + 1))
+            .expect("a part section");
+        assert!(skirt_at < part_at, "the skirt must come before the part");
+        assert!(gcode.len() > bare.len());
+    }
+
+    #[test]
+    fn manual_gap_skirt_around_a_part_at_the_origin_is_printable() {
+        use crate::machine::PrintStartMode;
+        let mut params = PShapeScaffoldParams::default();
+        params.skirt_loops = 2;
+        let mut machine = MachineProfile::default();
+        // Anchored to the nozzle: the skirt below x = 0 must not be rejected.
+        machine.start_mode = Some(PrintStartMode::ManualGap);
+        let gcode = generate_scaffold_gcode_for_machine(&params, &machine).unwrap();
+        assert!(gcode.contains("; feature skirt"));
+        // Absolute coordinates: the same program does not fit, and says so.
+        machine.start_mode = Some(PrintStartMode::Home);
+        let err = generate_scaffold_gcode_for_machine(&params, &machine).unwrap_err();
+        assert!(err.to_string().contains("work envelope"), "{err}");
+    }
 }

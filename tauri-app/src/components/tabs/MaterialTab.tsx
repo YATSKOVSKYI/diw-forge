@@ -368,6 +368,24 @@ export function MaterialTab() {
           </label>
           <p className="text-[10px] text-muted-foreground">{t("material.conductivity_hint")}</p>
         </div>
+        <div className="space-y-1">
+          <label className="flex items-center justify-between gap-2">
+            <span className="text-[12px] text-foreground min-w-0">{t("material.density_label")}</span>
+            <span className="flex items-center gap-1 shrink-0">
+              <NumberField
+                step={0.05}
+                min={0.1}
+                max={25}
+                digits={3}
+                value={mat.density ?? 1.8}
+                onChange={(v) => setMaterial({ density: v })}
+                className="w-20 h-7 px-2 text-right text-[12px] rounded-md border border-border/50 bg-muted/10 focus:outline-none focus:ring-1 focus:ring-primary/40"
+              />
+              <span className="text-[10px] text-muted-foreground/70 whitespace-nowrap">{t("common.g_cm3")}</span>
+            </span>
+          </label>
+          <p className="text-[10px] text-muted-foreground">{t("material.density_hint")}</p>
+        </div>
         <p className="text-[10px] text-muted-foreground/70 leading-normal">
           {t("material.conductivity_note")}
         </p>

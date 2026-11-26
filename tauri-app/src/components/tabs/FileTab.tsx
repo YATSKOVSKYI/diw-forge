@@ -10,24 +10,19 @@ import { Section } from "@/components/ui/Section";
 import { Button } from "@/components/ui/Button";
 import { NumberField } from "@/components/ui/NumberField";
 import { useApp } from "@/store";
-import { rememberGenerated } from "@/lib/generatedParams";
-import { type ParseResult, type PShapeScaffoldParams } from "@/lib/types";
+import { type ParseResult } from "@/lib/types";
 import {
   openProjectFromDisk, saveProjectAsToDisk, saveProjectToPath, pathStem,
 } from "@/lib/project";
 import { fmtCount } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
-function tagFor(p: PShapeScaffoldParams): string {
-  return `Scaffold ${p.structure_length}×${p.structure_width} mm`;
-}
 
 export function FileTab() {
   const { t } = useTranslation();
   const parsed   = useApp((s) => s.parsed);
   const fileName = useApp((s) => s.fileName);
   const setLoaded = useApp((s) => s.setLoaded);
-  const setTube = useApp((s) => s.setTube);
   const tube     = useApp((s) => s.tube);
   const projectName = useApp((s) => s.projectName);
   const projectPath = useApp((s) => s.projectPath);
@@ -42,8 +37,7 @@ export function FileTab() {
   const getProject = useApp((s) => s.getProject);
 
   const [filterMode, setFilterMode] = useState<"all" | "infill">("all");
-  const [densityType, setDensityType] = useState<"clay" | "pla" | "water" | "custom">("clay");
-  const [customDensity, setCustomDensity] = useState<number>(1.8);
+  const density = useApp((s) => s.material.density ?? 1.8);
   const [showProject, setShowProject] = useState(true);
   const [busy, setBusy] = useState<"save" | "saveAs" | "open" | null>(null);
   const [projectStatus, setProjectStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -52,14 +46,12 @@ export function FileTab() {
     const st = useApp.getState();
     const active = st.structures.find((s) => s.id === st.activeId);
     if (!active || active.parsed) return;
+    // Rebuild what was built before — never unapplied draft edits.
+    const params = active.built ?? active.scaffold;
     try {
-      const result = await invoke<ParseResult>("generate_scaffold", {
-        params: active.scaffold,
-      });
+      const result = await invoke<ParseResult>("generate_scaffold", { params });
       if (useApp.getState().activeId !== active.id) return;
-      rememberGenerated(result, active.scaffold);
-      setTube({ diameter: active.scaffold.filament_diameter });
-      setLoaded(tagFor(active.scaffold), result);
+      useApp.getState().commitBuild(result, params);
     } catch (e) {
       console.error("[project] generate missing active geometry failed:", e);
     }
@@ -141,12 +133,6 @@ export function FileTab() {
 
   const surfaceAreaMm2 = Math.PI * filamentDiameter * totalLengthMm;
   const surfaceAreaCm2 = surfaceAreaMm2 / 100; // cm²
-
-  const density = 
-    densityType === "clay" ? 1.8 :
-    densityType === "pla" ? 1.24 :
-    densityType === "water" ? 1.0 :
-    customDensity;
 
   const massGrams = volumeCm3 * density;
 
@@ -351,46 +337,8 @@ export function FileTab() {
               </div>
             </div>
 
-            {/* Density Configurator */}
-            <div className="space-y-1.5 mt-2">
-              <p className="text-[11px] text-muted-foreground">{t("file.density_label")}</p>
-              <div className="grid grid-cols-4 gap-1">
-                {(["clay", "pla", "water", "custom"] as const).map((type) => {
-                  const labels = { clay: t("file.density_clay"), pla: t("file.density_pla"), water: t("file.density_water"), custom: t("file.density_custom") };
-                  return (
-                    <button
-                      key={type}
-                      type="button"
-                      onClick={() => setDensityType(type)}
-                      className={cn(
-                        "min-w-0 truncate px-1 py-1 text-[10px] font-medium rounded-md transition-colors border",
-                        densityType === type
-                          ? "bg-secondary text-secondary-foreground border-border/80"
-                          : "bg-transparent border-border/30 text-muted-foreground hover:bg-secondary/40 hover:text-foreground",
-                      )}
-                      title={labels[type]}
-                    >
-                      {labels[type]}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {densityType === "custom" && (
-                <div className="flex items-center gap-2 mt-1.5">
-                  <NumberField
-                    min={0.1}
-                    max={10.0}
-                    step={0.05}
-                    digits={3}
-                    value={customDensity}
-                    onChange={setCustomDensity}
-                    className="w-full h-7 px-2 text-[12px] bg-card/60 border border-border/40 rounded-md text-foreground focus:outline-none focus:border-primary/50"
-                  />
-                  <span className="text-[11px] text-muted-foreground shrink-0">{t("common.g_cm3")}</span>
-                </div>
-              )}
-            </div>
+            {/* Density: the one value on the Material tab. */}
+            <p className="text-[10px] text-muted-foreground mt-2">{t("file.density_from_material", { rho: density.toFixed(2) })}</p>
           </Section>
         </>
       )}
