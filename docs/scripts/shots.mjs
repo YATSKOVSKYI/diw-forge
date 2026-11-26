@@ -288,13 +288,11 @@ export const shots = [
     clip: panel({ below: 200 }),
   },
 
-  // ── Clean shots for the repository README: no callouts, English only ───────
-  { id: 'readme-model', steps: [{ tab: 'scaffold' }, { generate: true }, { scrollInspector: 0 }], callouts: [] },
-  {
-    id: 'readme-figures', langs: ['en'],
-    steps: [{ tab: 'figures' }, { scrollInspector: 0 }, { waitGone: 'figures.look_building', wait: 2500 }],
-    callouts: [],
-  },
+  // ── Clean shots for the repository README ──────────────────────────────────
+  // en/readme-model, readme-topologies, readme-fem and readme-figures show the
+  // as-printed specimens (graphite, silver electrodes, camera centred by hand)
+  // and are not regenerated here. ru/zh readme-model are still taken below.
+  { id: 'readme-model', langs: ['ru', 'zh'], steps: [{ tab: 'scaffold' }, { generate: true }, { scrollInspector: 0 }], callouts: [] },
 
   // ── Dialogs and modes last: they change the window for later shots ─────────
   {
@@ -318,6 +316,4 @@ export const shots = [
       { n: 3, target: card('simulate.playback_speed'), badge: 'tr' },
     ],
   },
-  // same state as diw-simulation, without callouts (README)
-  { id: 'readme-simulation', langs: ['en'], steps: [], callouts: [] },
 ];

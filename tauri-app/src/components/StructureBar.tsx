@@ -130,7 +130,9 @@ export function StructureBar() {
       </button>
 
       {/* ── Structure cards (scrollable) ──────────────────────────────────── */}
-      <div className="flex items-center gap-2 overflow-x-auto overflow-y-hidden flex-1 py-2 pr-1 thin-scroll">
+      {/* pl-1 / pr-1: the active card's ring is drawn 2 px outside the card,
+          and this scroller would clip it at its edges. */}
+      <div className="flex items-center gap-2 overflow-x-auto overflow-y-hidden flex-1 py-2 pl-1 pr-1 thin-scroll">
         <AnimatePresence initial={false}>
           {structures.map((s, i) => {
             const isActive = s.id === activeId;

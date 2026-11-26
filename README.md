@@ -29,7 +29,7 @@
 ---
 
 <p align="center">
-  <img src="docs/src/assets/shots/en/readme-model.png" alt="DIW Forge main window with a generated orthogonal scaffold" width="92%">
+  <img src="docs/src/assets/shots/en/readme-model.png" alt="DIW Forge main window: an as-printed diamond lattice with its effective conductivity" width="92%">
 </p>
 
 ## Why DIW Forge
@@ -41,6 +41,11 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 - **FEM-ready model for ANSYS** — one fused, watertight STEP solid with flat trimmed terminals and silver electrodes as separate bodies: import it into ANSYS, SpaceClaim or SolidWorks and assign boundary conditions, with no CAD clean-up.
 - **Exact geometry** — true cylinders, tori and planes, not a triangle mesh.
 - **Ready for the paper** — dimensioned vector figures and parameter tables in the journal's style.
+
+<p align="center">
+  <img src="docs/src/assets/shots/en/readme-topologies.png" alt="Orthogonal, diamond and honeycomb lattices rebuilt from measured specimens" width="100%">
+  <br><sub>Three printed graphene/SiC lattices rebuilt from their measured dimensions (12 layers, <i>d</i> = 0.55 mm).</sub>
+</p>
 
 ## Features
 
@@ -83,12 +88,12 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/src/assets/shots/en/readme-figures.png" alt="Figures tab: combined top and front view with dimensions"></td>
-    <td width="50%"><img src="docs/src/assets/shots/en/readme-simulation.png" alt="DIW print simulation with an animated syringe"></td>
+    <td width="50%"><img src="docs/src/assets/shots/en/readme-fem.png" alt="FEM tab: electric potential in the diamond lattice between two silver electrodes"></td>
+    <td width="50%"><img src="docs/src/assets/shots/en/readme-figures.png" alt="Figures tab: boundary-condition figure with electrodes, air region and insulation"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Dimensioned publication figure, exported as editable SVG</sub></td>
-    <td align="center"><sub>Print playback of the generated toolpath</sub></td>
+    <td align="center"><sub>Built-in DC conduction FEM: potential between the silver electrodes</sub></td>
+    <td align="center"><sub>Boundary-condition figure for the paper, exported as editable SVG</sub></td>
   </tr>
 </table>
 
