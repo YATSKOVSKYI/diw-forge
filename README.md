@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.0.0-F6B400?style=flat-square">
+  <a href="https://github.com/YATSKOVSKYI/diw-forge/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/YATSKOVSKYI/diw-forge?style=flat-square&color=F6B400&label=release"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-14161B?style=flat-square">
   <img alt="Rust" src="https://img.shields.io/badge/core-Rust-14161B?style=flat-square&logo=rust">
   <img alt="Tauri" src="https://img.shields.io/badge/app-Tauri%202-14161B?style=flat-square&logo=tauri">
@@ -45,7 +45,7 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 ## Features
 
 ### Lattice generator
-- **Orthogonal, diamond (±45°) and honeycomb** topologies, each layer one continuous meander as it is actually printed.
+- **Orthogonal, diamond (±45° by default, any filament angle) and honeycomb** topologies, each layer one continuous meander as it is actually printed.
 - **Edge fit** — *centred* (keep the pitch) or *flush* (outer filaments on the boundary on all four sides).
 - Linked layer parameters: *H* = (*N* − 1)·*h*<sub>ℓ</sub> + *d*; U-turn placement, alternating orientation and direction, clean layer starts.
 - **Volumetric target design** — solve for spacing, diameter, size or layer count to hit a target volume, with lockable parameters.
@@ -55,20 +55,21 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 - Resistor-network model on the print-path centre lines, solved on every edit.
 - Exact decomposition **σ<sub>eff</sub>/σ<sub>s</sub> = φ · S · Ψ** — volume fraction, path-shape factor *S* = *U*/τ² and interlayer coupling Ψ = *K*<sub>f</sub>·β — so you see which parameter limits conduction.
 - Evaluated design changes (pitch, layer height, topology), each solved by the same model, with the constraints they violate.
-- Calibrated against FEM to within about **±7 %** across orthogonal, diamond and honeycomb lattices.
+- Within **6 %** of ANSYS Maxwell for orthogonal and diamond lattices, so candidate designs can be ranked before a FEM model is built. For honeycombs (currently about 12 % low), other filament diameters or angles below 20° the estimate is only indicative; the conductivity reported for a design should always come from FEM.
 
 ### CAD export
 - **Native B-Rep STEP** (AP214) from [cadcore](https://crates.io/crates/cadcore), a boolean kernel written in Rust for these geometries — no OpenCascade.
 - **Fused union** of all filaments into one watertight solid, **trimmed terminals** with flat contact faces, and **silver electrodes** as separate bodies.
-- Opens cleanly in SolidWorks, SpaceClaim, FreeCAD, Rhino and ANSYS; STL, OBJ and faceted STEP for meshes.
+- **Imprinted contacts** — optionally, each electrode's contact face is split along the lattice's cut faces, so ANSYS Maxwell meshes the contact conformally without an Imprint step.
+- Opens cleanly in SolidWorks, SpaceClaim, FreeCAD and ANSYS; STL, OBJ and faceted STEP for meshes.
 
 | Fuse + trim, 15 × 15 mm, 12 layers | DIW Forge | SolidWorks | SpaceClaim | FreeCAD 1.1 |
 |---|---:|---:|---:|---|
-| Orthogonal | **2.8 s** | 14.6 s | 208 s | no single solid |
-| Diamond | **4.7 s** | 19.7 s | 321 s | no single solid |
-| Honeycomb | **8.0 s** | 107 s | 362 s | no single solid |
+| Orthogonal | **2.5 s** | 14.6 s | 208 s | no single solid |
+| Diamond | **2.9 s** | 19.7 s | 321 s | no single solid |
+| Honeycomb | **7.8 s** | 107 s | 362 s | no single solid |
 
-<sub>Time to a written STEP solid on the same workstation; volumes agree to 0.1 mm³. SolidWorks and SpaceClaim: one run each.</sub>
+<sub>Time to a written STEP solid on the same workstation; volumes agree to 0.1 mm³. DIW Forge 1.0.3 (cadcore 0.2.7): mean of three runs; SolidWorks and SpaceClaim: one run each.</sub>
 
 ### Simulation
 - Built-in **DC conduction FEM** (voxel-hex or tetrahedral mesh): resistance, total current, σ<sub>eff</sub>, potential and current-density fields, streamlines and cut planes.
@@ -94,7 +95,7 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 ## Getting started
 
 ### Install
-A Windows installer will be published on the [Releases](../../releases) page. On macOS and Linux, build from source — the app is cross-platform Tauri, but those builds are not yet tested.
+Download the Windows 10/11 (x64) installer from the [latest release](https://github.com/YATSKOVSKYI/diw-forge/releases/latest): `DIW-Forge_<version>_x64-setup.exe`, or the `.msi` for managed installs; checksums are in `SHA256SUMS.txt`. The installer is not code-signed, so Windows SmartScreen may ask you to confirm (**More info → Run anyway**). On macOS and Linux, build from source — the app is cross-platform Tauri, but those builds are not yet tested.
 
 ### Build from source
 Requirements: [Rust](https://rustup.rs) (stable), [Node.js](https://nodejs.org) 20+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.

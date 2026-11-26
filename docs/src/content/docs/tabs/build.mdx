@@ -26,7 +26,7 @@ The <span class="n">1</span> **Build** tab is the scaffold generator. Each layer
 | Topology | Description |
 |---|---|
 | Orthogonal Grid | Straight filaments, adjacent layers crossing at 90°. |
-| Diamond Grid | Inclined meanders crossing at 90° (rotated ±45°). |
+| Diamond Grid | Inclined meanders; by default at ±45°, crossing at 90°. **Layer 1 angle** and **Layer 2 angle** set any other angles. |
 | Honeycomb | Hexagonal cells: zigzag rows joined by straight bonds. |
 
 The parameters below change with the topology. Honeycomb adds the row pitch, the inclined wall length and the cell angle, and **Turn the pattern 90°** to aim its stiff axis at the electrodes.
@@ -65,7 +65,7 @@ The parameters below change with the topology. Honeycomb adds the row pitch, the
 <div class="clear"></div>
 
 <Aside>
-The estimate is calibrated against FEM to within about ±7 %. Use it to compare designs quickly; confirm the final design with [FEM](/tabs/fem/) or ANSYS.
+For orthogonal and diamond lattices the estimate is within 6 % of ANSYS Maxwell, so it can rank candidate designs before a FEM model is built. For honeycombs (currently about 12 % low), other filament diameters or angles below 20° it is only indicative. The conductivity reported for a design should always come from [FEM](/tabs/fem/) or ANSYS.
 </Aside>
 
 ## Structure and filament
