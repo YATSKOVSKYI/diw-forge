@@ -14,6 +14,7 @@
 
 import * as THREE from "three";
 import { buildFlatArrows } from "@/lib/flatArrows";
+import { fieldSurfaceMaterial, linearizeColours } from "@/lib/fieldColour";
 import type {
   VisualizationPayload,
   CutPlanePayload,
@@ -46,6 +47,9 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   };
   return [hk(1 / 3), hk(0), hk(-1 / 3)];
 }
+
+/** Colour of a vertex the field could not be sampled at. */
+const NO_VALUE: [number, number, number] = [0.62, 0.63, 0.65];
 
 function norm(v: number, lo: number, hi: number): number {
   if (hi <= lo) return 0.5;
@@ -182,8 +186,8 @@ export function buildMeshWireframe(geo: MeshGeometry, opacity: number): THREE.Li
  * Smooth, contour-accurate rainbow: colours a **clone of the real scaffold
  * geometry** (not the blocky voxel boundary) with the FEM potential sampled at
  * each vertex.  `values` is the per-vertex potential (NaN outside the body),
- * `[lo,hi]` the colour range.  Lit with `MeshLambertMaterial` so the filament
- * relief still reads.
+ * `[lo,hi]` the colour range.  Shaded by a fixed headlight (fieldColour.ts)
+ * so the filament relief reads without changing the colour the legend shows.
  */
 export function buildPotentialMesh(
   source: THREE.BufferGeometry,
@@ -197,15 +201,17 @@ export function buildPotentialMesh(
   const colors = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     const v = values[i];
-    const c = rainbow(Number.isFinite(v) ? norm(v, lo, hi) : 0);
+    // A vertex with no value is drawn neutral grey: as the bottom of the scale
+    // it read as "0 V" in the middle of the part.
+    const c = Number.isFinite(v) ? rainbow(norm(v, lo, hi)) : NO_VALUE;
     colors[i * 3] = c[0];
     colors[i * 3 + 1] = c[1];
     colors[i * 3 + 2] = c[2];
   }
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(linearizeColours(colors), 3));
   if (!geo.getAttribute("normal")) geo.computeVertexNormals();
 
-  const mat = new THREE.MeshLambertMaterial({
+  const mat = fieldSurfaceMaterial({
     vertexColors: true,
     transparent: opacity < 1,
     opacity,
@@ -364,8 +370,8 @@ function buildLineVectorGlyphs(
   if (pos.length === 0) return null;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-  const mat = new THREE.LineBasicMaterial({ vertexColors: true });
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(linearizeColours(col), 3));
+  const mat = new THREE.LineBasicMaterial({ vertexColors: true, toneMapped: false });
   const seg = new THREE.LineSegments(geo, mat);
   seg.renderOrder = 3;
   return seg;
@@ -464,13 +470,13 @@ export function buildStreamTubes(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(linearizeColours(colors), 3));
   geo.setAttribute("aParam", new THREE.Float32BufferAttribute(params, 1));
   geo.setIndex(indices);
   geo.computeVertexNormals();
 
   const uniforms = { uTime: { value: 0 }, uAnimate: { value: o.streamlineAnimate ? 1 : 0 } };
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const mat = fieldSurfaceMaterial({ vertexColors: true });
   // Inject a travelling brightness pulse along aParam to animate current flow.
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
@@ -515,9 +521,10 @@ export function buildCutPlane(
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(cut.positions, 3));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(linearizeColours(colors), 3));
     const mat = new THREE.PointsMaterial({
       vertexColors: true,
+      toneMapped: false,
       size: Math.max(0.05, o.elementSize * 1.4),
       sizeAttenuation: true,
     });
@@ -548,8 +555,8 @@ export function buildCutPlane(
     if (pos.length) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-      geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-      const seg = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true }));
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(linearizeColours(col), 3));
+      const seg = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, toneMapped: false }));
       seg.userData.noClip = true;
       group.add(seg);
     }

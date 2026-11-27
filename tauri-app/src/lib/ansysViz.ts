@@ -12,6 +12,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { AnsysFieldDataset, ColormapPreset, VectorColorMode, StreamlineColorMode } from "@/lib/types";
+import { fieldSurfaceMaterial, linearizeColours, setSrgb } from "@/lib/fieldColour";
 
 // ── Colormaps ────────────────────────────────────────────────────────────────
 
@@ -89,8 +90,39 @@ const PLASMA = stopsColormap([[13, 8, 135], [126, 3, 168], [204, 71, 120], [248,
 const COOLWARM = stopsColormap([[59, 76, 192], [221, 221, 221], [180, 4, 38]]);
 const CIVIDIS = stopsColormap([[0, 32, 76], [66, 78, 108], [124, 123, 120], [187, 173, 105], [255, 233, 69]]);
 
+/**
+ * Filament load, j/J₀ on a 0…2 bar: an even share (1) sits in the middle as a
+ * neutral grey, underloaded filaments turn blue and overloaded ones red, so the
+ * eye reads "grey = fine, colour = departure, red = bottleneck" without the
+ * numbers. Diverging blue–red after ColorBrewer RdBu, with a grey centre that
+ * stays visible on the light viewport.
+ */
+const LOAD: (t: number) => Rgb = (() => {
+  // Position on the 0…2 bar → colour. 0.8…1.2 (±20 % of an even share) is one
+  // neutral grey: within that the filament is "about as loaded as it should
+  // be", and a sharp turn at exactly 1 would flag +5 % as overload.
+  const stops: Array<[number, Rgb]> = [
+    [0.0, [33, 102, 172]],
+    [0.2, [92, 158, 204]],
+    [0.4, [205, 208, 212]],
+    [0.6, [205, 208, 212]],
+    [0.8, [232, 128, 92]],
+    [1.0, [178, 24, 43]],
+  ];
+  return (t: number): Rgb => {
+    const x = clamp01(t);
+    let i = 0;
+    while (i < stops.length - 2 && x > stops[i + 1][0]) i++;
+    const [t0, a] = stops[i];
+    const [t1, b] = stops[i + 1];
+    const u = t1 > t0 ? (x - t0) / (t1 - t0) : 0;
+    return [lerp(a[0], b[0], u) / 255, lerp(a[1], b[1], u) / 255, lerp(a[2], b[2], u) / 255];
+  };
+})();
+
 export function getColormap(preset: ColormapPreset): (t: number) => Rgb {
   switch (preset) {
+    case "load": return LOAD;
     case "viridis": return VIRIDIS;
     case "plasma": return PLASMA;
     case "coolwarm": return COOLWARM;
@@ -393,7 +425,7 @@ function buildScalarPoints(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Poi
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geom.setAttribute("color", new THREE.BufferAttribute(linearizeColours(colors), 3));
 
   const spacing = estimateGridSpacing(ds);
   const mat = new THREE.PointsMaterial({
@@ -401,6 +433,7 @@ function buildScalarPoints(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Poi
     map: dotTexture(),
     alphaTest: 0.35,
     vertexColors: true,
+    toneMapped: false,
     transparent: o.fieldOpacity < 0.999,
     opacity: o.fieldOpacity,
     depthWrite: o.fieldOpacity >= 0.999,
@@ -490,7 +523,7 @@ function buildVectorGlyphs(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Ins
   if (visible.length === 0) return null;
 
   const geom = unitArrowGeometry(o.vectorHeadSize);
-  const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
+  const mat = fieldSurfaceMaterial();
   const mesh = new THREE.InstancedMesh(geom, mat, visible.length);
   mesh.name = "ansysVectorGlyphs";
 
@@ -518,10 +551,9 @@ function buildVectorGlyphs(ds: AnsysFieldDataset, o: AnsysVizOptions): THREE.Ins
     if (o.vectorColorMode === "fixed") {
       color.copy(fixed);
     } else if (o.vectorColorMode === "direction") {
-      color.setRGB(Math.abs(dir.x), Math.abs(dir.y), Math.abs(dir.z));
+      setSrgb(color, [Math.abs(dir.x), Math.abs(dir.y), Math.abs(dir.z)]);
     } else {
-      const [r, g, b] = cmap(mag / maxMag);
-      color.setRGB(r, g, b);
+      setSrgb(color, cmap(mag / maxMag));
     }
     mesh.setColorAt(k, color);
   }
@@ -747,13 +779,13 @@ function buildStreamlines(ds: AnsysFieldDataset, o: AnsysVizOptions): AnsysStrea
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(linearizeColours(colors), 3));
   geo.setAttribute("aParam", new THREE.Float32BufferAttribute(params, 1));
   geo.setIndex(indices);
   geo.computeVertexNormals();
 
   const uniforms = { uTime: { value: 0 }, uAnimate: { value: o.streamlineAnimate ? 1 : 0 } };
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const mat = fieldSurfaceMaterial({ vertexColors: true });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uAnimate = uniforms.uAnimate;

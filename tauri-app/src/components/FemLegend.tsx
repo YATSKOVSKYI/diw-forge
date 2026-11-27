@@ -24,17 +24,20 @@ export function FemLegend() {
       {legend.map((e, i) => (
         <div
           key={i}
-          className="rounded-lg border border-white/10 bg-background/55 backdrop-blur-md px-2 py-2 shadow-lg"
+          className="rounded-lg border border-white/10 bg-background/70 backdrop-blur-md px-3 py-2.5 shadow-lg"
         >
-          <div className="text-[9px] font-semibold text-foreground/90 mb-1.5 max-w-[120px] leading-tight">
+          {/* Quantity, unit — the unit lives in the heading (as in ANSYS), so
+              the tick column is bare numbers and sets no width of its own. */}
+          <div className="text-[12px] font-semibold text-foreground mb-2 max-w-[132px] leading-snug">
             {e.title}
+            {e.kind === "rainbow" && e.unit ? <span className="font-normal text-foreground/75">, {e.unit}</span> : null}
           </div>
 
           {e.kind === "rainbow" && (
-            <div className="flex items-stretch gap-1.5">
+            <div className="flex items-stretch gap-2">
               {/* Bar with tick marks; labels run max (top) → min (bottom). */}
               <div className="relative" style={{ height: BAR_H }}>
-                <div className="w-3 h-full rounded-sm" style={{ background: RAINBOW_CSS }} />
+                <div className="w-4 h-full rounded-sm" style={{ background: RAINBOW_CSS }} />
                 {ticks(e.min, e.max).map((_, i, arr) => (
                   <span
                     key={i}
@@ -43,18 +46,18 @@ export function FemLegend() {
                   />
                 ))}
               </div>
-              <div className="relative text-[9px] font-mono text-muted-foreground" style={{ height: BAR_H }}>
+              <div className="relative text-[11px] font-mono tabular-nums text-foreground/70 pr-1" style={{ height: BAR_H, minWidth: "4.2em" }}>
                 {ticks(e.min, e.max).map((v, i, arr) => {
+                  const digits = tickDigits(e.min, e.max);
                   const top = (i / (arr.length - 1)) * 100;
                   const edge = i === 0 || i === arr.length - 1;
                   return (
                     <span
                       key={i}
-                      className={edge ? "text-foreground/80 absolute -translate-y-1/2 whitespace-nowrap" : "absolute -translate-y-1/2 whitespace-nowrap"}
+                      className={edge ? "text-foreground absolute -translate-y-1/2 whitespace-nowrap" : "absolute -translate-y-1/2 whitespace-nowrap"}
                       style={{ top: `${top}%` }}
                     >
-                      {fmt(v)}
-                      {i === 0 && e.unit ? ` ${e.unit}` : ""}
+                      {fmt(v, digits)}
                     </span>
                   );
                 })}
@@ -68,12 +71,12 @@ export function FemLegend() {
                 className="w-4 h-4 rounded-sm border border-white/20"
                 style={{ background: e.color ?? "#ffffff" }}
               />
-              <span className="text-[9px] text-muted-foreground">{t("fem_sim.fixed_colour")}</span>
+              <span className="text-[11px] text-muted-foreground">{t("fem_sim.fixed_colour")}</span>
             </div>
           )}
 
           {e.kind === "direction" && (
-            <div className="space-y-0.5 text-[9px] font-mono">
+            <div className="space-y-1 text-[11px] font-mono">
               <Swatch c="#ff5555" label="X" />
               <Swatch c="#55ff55" label="Y" />
               <Swatch c="#5588ff" label="Z" />
@@ -95,7 +98,7 @@ function Swatch({ c, label }: { c: string; label: string }) {
 }
 
 // Bar height (px) and number of tick graduations.
-const BAR_H = 110;
+const BAR_H = 132;
 const TICKS = 6;
 
 /** Evenly-spaced tick values from max (index 0, top) down to min (bottom). */
@@ -110,9 +113,24 @@ function ticks(min?: number, max?: number): number[] {
   return out;
 }
 
-function fmt(v: number): string {
+/**
+ * Decimals shared by every tick of a bar: enough to tell neighbouring ticks
+ * apart (one more than the step needs), so the column reads 0.0215 … 0.0043,
+ * 0.0000 rather than a mix of 3 significant digits. `null` → exponent form,
+ * for bars whose values are tiny or huge.
+ */
+function tickDigits(min?: number, max?: number): number | null {
+  const a = min ?? 0;
+  const b = max ?? 0;
+  const top = Math.max(Math.abs(a), Math.abs(b));
+  if (top !== 0 && (top < 1e-3 || top >= 1e5)) return null;
+  const step = Math.abs(b - a) / (TICKS - 1);
+  if (!(step > 0)) return 2;
+  return Math.min(6, Math.max(0, Math.ceil(-Math.log10(step)) + 1));
+}
+
+function fmt(v: number, digits: number | null): string {
   if (!Number.isFinite(v)) return "—";
-  const abs = Math.abs(v);
-  if (abs !== 0 && (abs < 1e-3 || abs >= 1e5)) return v.toExponential(1);
-  return v.toPrecision(3);
+  if (digits === null) return v.toExponential(2);
+  return (Math.abs(v) < 0.5 * 10 ** -digits ? 0 : v).toFixed(digits);
 }

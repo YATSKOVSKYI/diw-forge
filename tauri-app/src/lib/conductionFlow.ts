@@ -64,6 +64,8 @@ export interface FlowLook {
   color: THREE.Color;
   /** Draw over everything instead of inside the part. */
   xray: boolean;
+  /** Distance between arrows along a filament, in filament diameters (default 3). */
+  spacing?: number;
 }
 
 export interface FlowArrows {
@@ -511,7 +513,7 @@ export function buildFlowArrows(input: FlowInput, look: FlowLook): FlowArrows | 
 
   let span = 0;
   for (const p of placed) span += p.length;
-  const spacing = Math.max(SPACING * d, span / MAX_ARROWS);
+  const spacing = Math.max((look.spacing ?? SPACING) * d, span / MAX_ARROWS);
   const run: number[] = [];
   const motion: number[] = [];
   for (const p of placed) {

@@ -15,6 +15,7 @@ import * as THREE from "three";
 import { getColormap, quantize01, unitArrowGeometry, type Rgb } from "@/lib/ansysViz";
 import { buildFlatArrows, FLAT_ARROW_TRIANGLES, type ArrowAnchor } from "@/lib/flatArrows";
 import type { AnsysGlyphStyle, ColormapPreset } from "@/lib/types";
+import { fieldSurfaceMaterial, linearizeColours, setSrgb } from "@/lib/fieldColour";
 import type { GlyphData, HotspotReport, SliceData, StreamlineData, SurfaceData } from "@/lib/ansysGrid";
 
 export interface ColorOptions {
@@ -346,8 +347,8 @@ function buildLineGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.LineSegmen
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(pos.subarray(0, w), 3));
-  geo.setAttribute("color", new THREE.BufferAttribute(col.subarray(0, w), 3));
-  const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: false });
+  geo.setAttribute("color", new THREE.BufferAttribute(linearizeColours(col.subarray(0, w)), 3));
+  const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: false, toneMapped: false });
   const lines = new THREE.LineSegments(geo, mat);
   lines.name = "ansysGridGlyphLines";
   lines.frustumCulled = false;
@@ -379,7 +380,7 @@ function buildArrowGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Instanced
   };
 
   const geom = unitArrowGeometry(o.headSize);
-  const mat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.05 });
+  const mat = fieldSurfaceMaterial();
   const mesh = new THREE.InstancedMesh(geom, mat, n);
   mesh.name = "ansysGridGlyphs";
   mesh.frustumCulled = false;
@@ -423,7 +424,7 @@ function buildArrowGlyphs(data: GlyphData, o: GlyphViewOptions): THREE.Instanced
       const s = data.scalars[i];
       rgb = Number.isFinite(s) ? cmap(scalarT(s)) : [0.45, 0.45, 0.48];
     }
-    color.setRGB(rgb[0], rgb[1], rgb[2]);
+    setSrgb(color, rgb);
     mesh.setColorAt(i, color);
   }
 
@@ -635,13 +636,13 @@ export function buildStreamlines(
   const geo = new THREE.BufferGeometry();
   // `vhead` can land below the plan when a tube comes back degenerate.
   geo.setAttribute("position", new THREE.BufferAttribute(positions.subarray(0, vhead * 3), 3));
-  geo.setAttribute("color", new THREE.BufferAttribute(colors.subarray(0, vhead * 3), 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(linearizeColours(colors.subarray(0, vhead * 3)), 3));
   geo.setAttribute("aParam", new THREE.BufferAttribute(params.subarray(0, vhead), 1));
   geo.setIndex(indices);
   geo.computeVertexNormals();
 
   const uniforms = { uTime: { value: 0 }, uAnimate: { value: o.animate ? 1 : 0 } };
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const mat = fieldSurfaceMaterial({ vertexColors: true });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uAnimate = uniforms.uAnimate;
@@ -705,6 +706,7 @@ export function buildSlicePlane(data: SliceData, o: ColorOptions): THREE.Mesh | 
   }
 
   const tex = new THREE.DataTexture(rgba, nu, nv, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace; // colormap bytes are sRGB, like the bar
   tex.needsUpdate = true;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -717,6 +719,7 @@ export function buildSlicePlane(data: SliceData, o: ColorOptions): THREE.Mesh | 
 
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
+    toneMapped: false,
     transparent: true,
     side: THREE.DoubleSide,
     depthWrite: false,
@@ -794,15 +797,13 @@ export function buildConductorShell(data: SurfaceData, o: ShellViewOptions): THR
     colors[i * 3 + 1] = rgb[1];
     colors[i * 3 + 2] = rgb[2];
   }
-  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(linearizeColours(colors), 3));
   geo.computeBoundingSphere();
 
   const ghost = o.style === "ghost";
   const opacity = Math.min(1, Math.max(0, o.opacity));
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = fieldSurfaceMaterial({
     vertexColors: true,
-    roughness: ghost ? 0.35 : 0.55,
-    metalness: 0.0,
     transparent: opacity < 0.999 || ghost,
     opacity,
     side: THREE.DoubleSide,

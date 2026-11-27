@@ -717,13 +717,7 @@ export function FemTab() {
           label={t("fem.trim_terminals")}
           hint={t("fem.trim_terminals_hint")}
           checked={scaffold.trim_enabled}
-          onChange={(v) =>
-            setScaffold({
-              trim_enabled: v,
-              trim_applied: v ? scaffold.trim_applied : false,
-              applied_trim_offset: v ? scaffold.applied_trim_offset : null,
-            })
-          }
+          onChange={(v) => setScaffold({ trim_enabled: v })}
         />
         {trimControlsAvailable && scaffold.trim_enabled && (
           <>
@@ -733,46 +727,6 @@ export function FemTab() {
               min={0.0} max={5.0} step={stepVal} digits={Math.max(2, precision)}
               onChange={(v) => setScaffold({ trim_offset: v })}
             />
-            <div className="space-y-1.5 pt-1">
-              <span className="text-[11px] text-muted-foreground leading-none">{t("fem.trim_filaments_label")}</span>
-              <div className="flex gap-2">
-                <Button
-                  variant="primary"
-                  size="md"
-                  className="flex-1 font-semibold"
-                  onClick={() => {
-                    let nextOffset = scaffold.trim_offset;
-                    if (nextOffset <= 1e-4) {
-                      nextOffset = scaffold.filament_diameter / 2;
-                    }
-                    setScaffold({
-                      trim_applied: true,
-                      applied_trim_offset: nextOffset,
-                      trim_offset: nextOffset, // Keep slider in sync
-                    });
-                  }}
-                >
-                  {t("fem.trim_filaments")}
-                </Button>
-                {scaffold.trim_applied && (
-                  <Button
-                    variant="outline"
-                    size="md"
-                    onClick={() => {
-                      setScaffold({
-                        trim_applied: false,
-                        applied_trim_offset: null,
-                      });
-                    }}
-                  >
-                    {t("fem.trim_reset")}
-                  </Button>
-                )}
-              </div>
-              <p className="text-[9px] text-muted-foreground leading-normal mt-0.5">
-                {t("fem.trim_apply_hint")}
-              </p>
-            </div>
             <div className="space-y-2.5 pt-0.5">
               <span className="text-[11px] text-muted-foreground leading-none">{t("fem.trimming_side")}</span>
               

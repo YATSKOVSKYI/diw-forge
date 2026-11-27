@@ -705,6 +705,8 @@ export class ThreeScene {
   private femGroup: THREE.Group | null = null;
   private femFlow: { uniforms: { uTime: { value: number } } } | null = null;
   private femClipPlanes: THREE.Plane[] | null = null;
+  /** Terminal-trim planes on the model (world space), shared with the overlay. */
+  private trimClipPlanes: THREE.Plane[] | null = null;
   private femClipActive = false;
   private femClipSavedMat: THREE.Plane[] | null = null;
   private femClipSavedEdge: THREE.Plane[] | null = null;
@@ -826,15 +828,22 @@ export class ThreeScene {
     });
   }
 
-  /** Apply the current FEM clip to every overlay material except the slice. */
+  /**
+   * Clip every overlay material except the slice by the terminal trim and the
+   * inspection cut. The overlay colours a copy of the model geometry, so
+   * without the trim planes its filaments ran on past the cut by d/2 and their
+   * ends showed through the electrode plates.
+   */
   private applyFemOverlayClip() {
     if (!this.femGroup) return;
+    const planes = [...(this.trimClipPlanes ?? []), ...(this.femClipPlanes ?? [])];
+    const clip = planes.length > 0 ? planes : null;
     this.femGroup.traverse((o) => {
       if (o.userData?.noClip) return;
       const m = (o as any).material as THREE.Material | THREE.Material[] | undefined;
       if (!m) return;
       const apply = (mm: THREE.Material) => {
-        (mm as any).clippingPlanes = this.femClipPlanes;
+        (mm as any).clippingPlanes = clip;
         mm.needsUpdate = true;
       };
       if (Array.isArray(m)) m.forEach(apply);
@@ -2467,7 +2476,7 @@ export class ThreeScene {
               : height / 2;
 
             const planeGeomY = new THREE.PlaneGeometry(length, height);
-            const planeGeomX = new THREE.PlaneGeometry(width, height);
+            const planeGeomX = new THREE.PlaneGeometry(height, width); // rotation.y = π/2 maps local x → z, local y → y
             tempGeometries.push(planeGeomY, planeGeomX);
 
             let baseOrder = 100;
@@ -4080,7 +4089,7 @@ export class ThreeScene {
       : height / 2;
 
     const planeGeomY = new THREE.PlaneGeometry(length, height);
-    const planeGeomX = new THREE.PlaneGeometry(width, height);
+    const planeGeomX = new THREE.PlaneGeometry(height, width); // rotation.y = π/2 maps local x → z, local y → y
 
     // Render order tracking: stencil group for plane i must render first, followed by its cap.
     // Base renderOrder high to make sure it draws on top of substrate and grid.
@@ -4455,15 +4464,18 @@ export class ThreeScene {
     if (s.trim_enabled) {
       this.trimPlanesGroup = new THREE.Group();
 
+      // The marker frames the cut section with a narrow border; a larger sheet
+      // reads as a wall across the part rather than as a cut at its end.
+      const MARGIN = 2 * Math.max(0.5, s.filament_diameter);
       const length = (this.baseBounds
         ? (this.baseBounds.max.x - this.baseBounds.min.x)
-        : s.structure_length) + 10;
+        : s.structure_length) + MARGIN;
       const width = (this.baseBounds
         ? (this.baseBounds.max.y - this.baseBounds.min.y)
-        : s.structure_width) + 10;
+        : s.structure_width) + MARGIN;
       const height = (this.baseBounds
         ? (this.baseBounds.max.z - this.baseBounds.min.z)
-        : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter) + 5;
+        : s.layer_spacing * (s.layer_count - 1) + s.filament_diameter) + MARGIN;
 
       const centerX = this.baseBounds
         ? (this.baseBounds.min.x + this.baseBounds.max.x) / 2
@@ -4524,7 +4536,7 @@ export class ThreeScene {
       }
 
       // X planes (perpendicular to X axis)
-      const planeGeomX = new THREE.PlaneGeometry(width, height);
+      const planeGeomX = new THREE.PlaneGeometry(height, width); // rotation.y = π/2 maps local x → z, local y → y
       const edgesX = new THREE.EdgesGeometry(planeGeomX);
 
       if (hasFrontX) {
@@ -4589,6 +4601,8 @@ export class ThreeScene {
     const targetPlanes = clipPlanes.length > 0 ? clipPlanes : null;
     this.material.clippingPlanes = targetPlanes;
     this.material.needsUpdate = true;
+    this.trimClipPlanes = targetPlanes;
+    this.applyFemOverlayClip();
 
     this.edgeMaterial.clippingPlanes = targetPlanes;
     this.edgeMaterial.needsUpdate = true;
@@ -5341,9 +5355,16 @@ export class ThreeScene {
     this.simMaterialState  = null;
     this.simNozzleLift     = 0;
 
-    // Restore floor/shadow frustum to defaults; setMesh will re-establish
-    // proper bounds as soon as the tube mesh is rebuilt after sim exit.
-    this.lastBounds = null;
-    this.updateGroundAndShadowCamera();
+    // Put the bounds back from the model on screen. They used to be cleared in
+    // the expectation that the next setMesh would restore them, but this also
+    // runs on every structure switch, after the new model is already in place:
+    // nothing restored them, and every structure but the first lost its
+    // bounds — the Figures tab then had nothing to frame and stayed empty.
+    if (this.baseBounds) {
+      this.applyModelTransform();
+    } else {
+      this.lastBounds = null;
+      this.updateGroundAndShadowCamera();
+    }
   }
 }

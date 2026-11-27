@@ -88,6 +88,8 @@ export interface ConductionFigureInput {
     vectors: string | null;
     /** Marker key under the bar, when contacts are marked outside their view. */
     contacts: string | null;
+    /** Filament-load bar: ticks at 0, 0.5, 1, 1.5, 2 with words, and a swatch for dead material. */
+    load?: { even: string; double: string; none: string; noneColour: string };
   };
   /** Result lines under the colour bar. */
   caption: string[];
@@ -143,13 +145,18 @@ function colourBar(o: NonNullable<ConductionFigureInput["legend"]>, x: number, y
         `stroke="${INK}" stroke-width="${f(fs * 0.04)}"/>`,
     );
   }
-  for (const tk of scaleTicks(o.scale, o.levels)) {
+  const ticks = o.load
+    ? [0, 0.5, 1, 1.5, 2].map((value) => ({ value, pos: value / 2 }))
+    : scaleTicks(o.scale, o.levels);
+  const dec = o.load ? 1 : decimals;
+  for (const tk of ticks) {
     const ty = y + (1 - tk.pos) * h;
+    const word = o.load ? (tk.value === 1 ? o.load.even : tk.value === 2 ? o.load.double : "") : "";
     parts.push(
       `<line x1="${f(x + barW)}" y1="${f(ty)}" x2="${f(x + barW + fs * 0.3)}" y2="${f(ty)}" ` +
         `stroke="${INK}" stroke-width="${f(fs * 0.05)}"/>` +
         `<text x="${f(x + barW + fs * 0.45)}" y="${f(ty + fs * 0.3)}" font-family="${SERIF}" ` +
-        `font-size="${f(fs * 0.82)}" fill="${INK}">${esc(fmtTick(tk.value, o.scale.log, decimals))}</text>`,
+        `font-size="${f(fs * 0.82)}" fill="${INK}">${esc(fmtTick(tk.value, o.scale.log, dec))}${word ? `  ${esc(word)}` : ""}</text>`,
     );
   }
   return parts.join("");
@@ -203,6 +210,16 @@ export function buildConductionFigureSvg(o: ConductionFigureInput): string {
     const barH = Math.min(o.panel.h * 0.55, fs * 1.55 * Math.max(6, o.legend.levels || 10));
     body.push(colourBar(o.legend, lx, ly, barH, fs));
     ly += barH + fs * 1.4;
+    if (o.legend.load) {
+      const barW = fs * 1.35;
+      body.push(
+        `<rect x="${f(lx)}" y="${f(ly - fs * 0.72)}" width="${f(barW)}" height="${f(fs * 0.8)}" fill="${o.legend.load.noneColour}" ` +
+          `stroke="${INK}" stroke-width="${f(fs * 0.04)}"/>` +
+          `<text x="${f(lx + barW + fs * 0.45)}" y="${f(ly)}" font-family="${SERIF}" font-size="${f(fs * 0.78)}" fill="${INK}">` +
+          `${mathSvg(o.legend.load.none)}</text>`,
+      );
+      ly += fs * 1.3;
+    }
     if (o.legend.vectors) {
       const ax = lx;
       const ay = ly - fs * 0.3;

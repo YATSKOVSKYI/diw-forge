@@ -17,7 +17,9 @@ import { sceneRef } from "@/lib/sceneRef";
 import {
   analyzeConductionField,
   effectiveLevels,
+  effectiveColormap,
   fieldScale,
+  isLoadView,
   fmtSig,
   fmtTick,
   idealDensityFactor,
@@ -141,7 +143,7 @@ export function ConductionController() {
         crop,
         {
           densityFactor: idealDensityFactor(report),
-          current: fieldScale(report, "current"),
+          current: fieldScale(report, "current", useApp.getState().condViz.colormap),
           contacts: fieldScale(report, "bottlenecks"),
         },
         theme,
@@ -186,6 +188,7 @@ const LAYER_TOGGLES: { key: keyof CondVizState; label: string }[] = [
 ];
 
 const COLORMAPS: { value: ColormapPreset; label: string }[] = [
+  { value: "load", label: "cond.cmap_load" },
   { value: "rainbow", label: "cond.cmap_spectrum" },
   { value: "turbo", label: "Turbo" },
   { value: "viridis", label: "Viridis" },
@@ -374,10 +377,16 @@ export function ConductionLegend() {
   if (!active || !viz.legend) return null;
 
   const mode = viz.mode;
-  const scale = report && (mode === "current" || mode === "bottlenecks") ? fieldScale(report, mode) : UNIT_SCALE;
+  const scale = report && (mode === "current" || mode === "bottlenecks") ? fieldScale(report, mode, viz.colormap) : UNIT_SCALE;
+  // Filament load: words on the bar and a swatch for dead material.
+  const load = isLoadView(mode, viz.colormap);
+  const legendKey = load ? "load" : mode;
   const levels = effectiveLevels(mode, viz.levels);
-  const ticks = scaleTicks(scale, levels);
-  const decimals = tickDecimals(scale, levels);
+  // The load bar is labelled where its words go: none … even share … 2×.
+  const ticks = load
+    ? [0, 0.5, 1, 1.5, 2].map((value) => ({ value, pos: value / 2 }))
+    : scaleTicks(scale, levels);
+  const decimals = load ? 1 : tickDecimals(scale, levels);
   const f = report?.factors;
   // The bar is shown while something on screen is painted with it.
   const scaled = mode === "bottlenecks" || viz.tint || (mode === "current" && (viz.arrows || viz.flow));
@@ -389,18 +398,18 @@ export function ConductionLegend() {
     markedContacts(report.field, false, fieldScale(report, "bottlenecks").min).length > 0;
 
   return (
-    <div className="pointer-events-none absolute right-4 top-28 z-10 w-[168px] space-y-2">
+    <div className="pointer-events-none absolute right-4 top-28 z-10 w-[200px] space-y-2">
       {showBar && (
-        <div className="rounded-lg border border-white/10 bg-background/70 px-2 py-2 shadow-lg backdrop-blur-md">
-          <div className="mb-0.5 text-[10px] font-semibold leading-tight text-foreground/90">
-            <MathText>{t(`cond.legend_${mode}`)}</MathText>
+        <div className="rounded-lg border border-white/10 bg-background/70 px-3 py-2.5 shadow-lg backdrop-blur-md">
+          <div className="mb-0.5 text-[12px] font-semibold leading-snug text-foreground">
+            <MathText>{t(`cond.legend_${legendKey}`)}</MathText>
           </div>
-          <div className="mb-1.5 text-[9px] leading-snug text-muted-foreground">
-            <MathText>{t(`cond.legend_${mode}_note`)}</MathText>
+          <div className="mb-2 text-[10.5px] leading-snug text-muted-foreground">
+            <MathText>{t(`cond.legend_${legendKey}_note`)}</MathText>
           </div>
-          <div className="flex items-stretch gap-1.5">
+          <div className="flex items-stretch gap-2">
             <div className="relative" style={{ height: BAR_H }}>
-              <div className="h-full w-3 rounded-[2px] border border-white/10" style={{ background: scaleGradientCss(viz.colormap, levels) }} />
+              <div className="h-full w-4 rounded-[2px] border border-white/10" style={{ background: scaleGradientCss(effectiveColormap(mode, viz.colormap), levels) }} />
               {ticks.map((m, i) => (
                 <span
                   key={i}
@@ -409,40 +418,52 @@ export function ConductionLegend() {
                 />
               ))}
             </div>
-            <div className="relative font-mono text-[9px] text-muted-foreground" style={{ height: BAR_H }}>
+            <div className="relative font-mono text-[11px] tabular-nums text-foreground/70" style={{ height: BAR_H }}>
               {ticks.map((m, i) => (
                 <span
                   key={i}
                   className={cn(
                     "absolute -translate-y-1/2 whitespace-nowrap",
-                    (m.pos === 0 || m.pos === 1) && "text-foreground/80",
+                    (m.pos === 0 || m.pos === 1) && "text-foreground",
                   )}
                   style={{ top: `${(1 - m.pos) * 100}%` }}
                 >
                   {fmtTick(m.value, scale.log, decimals)}
+                  {load && Math.abs(m.value - 1) < 1e-6 && (
+                    <span className="ml-1.5 font-sans text-foreground">{t("cond.load_even")}</span>
+                  )}
+                  {load && Math.abs(m.value - 2) < 1e-6 && (
+                    <span className="ml-1.5 font-sans text-foreground">{t("cond.load_double")}</span>
+                  )}
                 </span>
               ))}
             </div>
           </div>
+          {load && (
+            <div className="mt-2 flex items-center gap-2 text-[10.5px] text-muted-foreground">
+              <span className="h-3 w-4 shrink-0 rounded-[2px] border border-white/10" style={{ background: "#7c8693" }} />
+              <MathText>{t("cond.load_none")}</MathText>
+            </div>
+          )}
           {mode === "current" && scale.peak > scale.max && (
-            <p className="mt-1.5 font-mono text-[9px] text-muted-foreground">
+            <p className="mt-2 font-mono text-[10.5px] text-muted-foreground">
               {t("cond.legend_peak", { value: fmtSig(scale.peak) })}
             </p>
           )}
           {(viz.arrows || viz.flow) && mode !== "bottlenecks" && (
-            <p className="mt-1 text-[9px] leading-snug text-muted-foreground">
+            <p className="mt-1.5 text-[10.5px] leading-snug text-muted-foreground">
               <MathText>{t(mode === "current" && !viz.tint ? "cond.legend_vectors_scaled" : "cond.legend_vectors_fixed")}</MathText>
             </p>
           )}
           {contactsMarked && (
-            <p className="mt-1 text-[9px] leading-snug text-muted-foreground">
+            <p className="mt-1.5 text-[10.5px] leading-snug text-muted-foreground">
               <MathText>{t("cond.legend_contacts")}</MathText>
             </p>
           )}
         </div>
       )}
 
-      <div className="rounded-lg border border-white/10 bg-background/70 px-2 py-2 text-[10px] shadow-lg backdrop-blur-md">
+      <div className="rounded-lg border border-white/10 bg-background/70 px-3 py-2 text-[11.5px] shadow-lg backdrop-blur-md">
         {busy ? (
           <div className="flex items-center gap-1.5 text-muted-foreground">
             <Loader2 className="h-3 w-3 animate-spin" />
@@ -463,7 +484,7 @@ export function ConductionLegend() {
               <span>I ∥ {report.axis.toUpperCase()}</span>
             </div>
             {report.status.cropped && (
-              <p className="pt-0.5 font-sans text-[9px] leading-snug text-muted-foreground">{t("cond.legend_rve")}</p>
+              <p className="pt-0.5 font-sans text-[10.5px] leading-snug text-muted-foreground">{t("cond.legend_rve")}</p>
             )}
           </div>
         ) : null}
