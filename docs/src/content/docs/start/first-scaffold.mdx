@@ -1,6 +1,6 @@
 ---
 title: Your first scaffold
-description: Generate a 20 × 20 mm orthogonal lattice and export it as a STEP solid in about five minutes.
+description: Build a 14 × 14 mm orthogonal lattice of twelve layers, as printed in a real study, and export it as a STEP solid in about five minutes.
 sidebar:
   order: 2
 ---
@@ -13,7 +13,7 @@ import buildGenerate from '../../../assets/shots/en/build-generate.png';
 import generated from '../../../assets/shots/en/generated-model.png';
 import exportStep from '../../../assets/shots/en/export-step.png';
 
-In this tutorial you generate the default scaffold — a 20 × 20 mm orthogonal grid of six layers — and export it as a solid that opens in SolidWorks, SpaceClaim, FreeCAD or ANSYS.
+In this tutorial you build an orthogonal grid of the kind printed for a study of graphene/SiC scaffolds — 14.25 × 14.21 mm, twelve layers of 0.55 mm filaments — and export it as a solid that opens in SolidWorks, SpaceClaim, FreeCAD or ANSYS. A new project starts from a smaller default part; enter the values below to get the lattice in the pictures.
 
 ## 1. Choose a topology
 
@@ -34,9 +34,9 @@ The **Effective conductivity** card further down updates as you change parameter
 <Image src={buildStructure} alt="Structure and Filament sections of the Build tab" width={336} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
 
 <Steps>
-1. In <span class="n">1</span> **Structure**, enter the length *L* and width *W* of the part.
-2. In <span class="n">2</span> **Filament**, enter the filament diameter *d* and the filament spacing *h*<sub>p</sub>.
-3. Further down, **Layers** sets the number of layers and the layer height *h*<sub>ℓ</sub>.
+1. In <span class="n">1</span> **Structure**, enter the length *L* = 14.25 mm and the width *W* = 14.21 mm. Set **Edge fit** to **Flush**, so the outer filaments lie on the outline.
+2. In <span class="n">2</span> **Filament**, enter the filament diameter *d* = 0.55 mm and the filament spacing *h*<sub>p</sub> = 1.52 mm.
+3. Further down, in **Layers**, set *N* = 12 layers and the layer height *h*<sub>ℓ</sub> = 0.37 mm (or the total height *H* = 4.65 mm: entering *H* sets the layer height to match).
 </Steps>
 
 <div style="clear:both"></div>

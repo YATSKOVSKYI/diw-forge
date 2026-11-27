@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { shots, VIEWPORT } from './shots.mjs';
+import { shots, VIEWPORT, SETUP } from './shots.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
@@ -254,6 +254,29 @@ async function runStep(step, strings) {
       A.setState({ projectDirty: false });
     }, project);
     await sleep(step.wait ?? 1500);
+  } else if (step.structure != null) {
+    // Make structure N of the project active and wait for its model.
+    await evaluate(async (i) => {
+      const A = window.__diwDocs.useApp; const S = () => A.getState();
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const id = S().structures[i]?.id;
+      if (!id || S().activeId === id) return;
+      S().selectStructure(id);
+      await sleep(800);
+      const t0 = Date.now();
+      while (Date.now() - t0 < 60000 && /Building|Строит|构建/.test(document.body.innerText)) await sleep(300);
+      await sleep(1200);
+    }, step.structure);
+  } else if (step.frame) {
+    // Isometric view, framed by the top-bar Fit button (it centres the model
+    // in the part of the viewport the inspector does not cover).
+    await evaluate(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'ISO')?.click();
+      await sleep(1500);
+      [...document.querySelectorAll('[data-doc="topbar"] button')].pop()?.click();
+      await sleep(1800);
+    });
   } else if (step.setNumber) {
     // Type a value into the number field next to a label, then commit it.
     await resolve(step.setNumber.target, strings);
@@ -333,6 +356,8 @@ try {
       throw new Error('the app UI did not appear within 2 minutes');
     }
     await sleep(800);
+    // Every shot works on the same project: the as-printed lattices of the paper.
+    for (const step of SETUP ?? []) await runStep(step, strings);
     for (const shot of shots) {
       if (only.length && !only.includes(shot.id)) continue;
       if (shot.langs && !shot.langs.includes(lang)) continue;

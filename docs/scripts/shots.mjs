@@ -25,6 +25,11 @@
 
 export const VIEWPORT = { width: 1440, height: 900, scale: 2 };
 
+// Run once per language before the shots: open the project of as-printed
+// lattices (graphite, measured sizes) so no shot shows the default part.
+// Structures: 0 diamond, 1 orthogonal grid, 2 honeycomb.
+export const SETUP = [{ project: 'as-printed.json' }];
+
 // Common clips: the inspector with the activity bar (first shot of a tab, so
 // the reader sees which tab is open), or the inspector alone (deeper shots).
 const PAD = [8, 8, 8, 8];
@@ -39,7 +44,7 @@ export const shots = [
   // ── Getting started ────────────────────────────────────────────────────────
   {
     id: 'interface-overview',
-    steps: [{ tab: 'scaffold' }, { generate: true }, { scrollInspector: 0 }],
+    steps: [{ structure: 0 }, { tab: 'scaffold' }, { scrollInspector: 0 }, { frame: true }],
     callouts: [
       { n: 1, target: { doc: 'topbar' }, badge: 'c', offset: [-120, 0] },
       { n: 2, target: { doc: 'structurebar' }, badge: 'c' },
@@ -52,7 +57,7 @@ export const shots = [
   },
   {
     id: 'build-tab',
-    steps: [{ tab: 'scaffold' }, { scrollInspector: 0 }],
+    steps: [{ structure: 1 }, { tab: 'scaffold' }, { scrollInspector: 0 }],
     callouts: [
       { n: 1, target: { tab: 'scaffold' }, badge: 'tr' },
       { n: 2, target: card('scaffold.topology'), badge: 'tr' },
@@ -79,7 +84,7 @@ export const shots = [
   },
   {
     id: 'generated-model',
-    steps: [{ tab: 'scaffold' }, { generate: true }],
+    steps: [{ structure: 1 }, { tab: 'scaffold' }, { frame: true }],
     callouts: [
       { n: 1, target: { css: 'canvas' }, box: false, badge: 'c', offset: [180, -40] },
       { n: 2, target: { doc: 'structurebar' }, badge: 'c' },
@@ -100,7 +105,8 @@ export const shots = [
   // ── File ───────────────────────────────────────────────────────────────────
   {
     id: 'file-tab',
-    steps: [{ tab: 'file' }, { scrollInspector: 0 }],
+    // (the shots from here on use the diamond lattice)
+    steps: [{ structure: 0 }, { tab: 'file' }, { scrollInspector: 0 }],
     callouts: [
       { n: 1, target: { tab: 'file' }, badge: 'tr' },
       { n: 2, target: card('file.project_file'), badge: 'tr' },
@@ -284,14 +290,14 @@ export const shots = [
   // en/readme-model, readme-topologies, readme-fem and readme-figures show the
   // as-printed specimens (graphite, silver electrodes, camera centred by hand)
   // and are not regenerated here. ru/zh readme-model are still taken below.
-  { id: 'readme-model', langs: ['ru', 'zh'], steps: [{ tab: 'scaffold' }, { generate: true }, { scrollInspector: 0 }], callouts: [] },
+  { id: 'readme-model', langs: ['ru', 'zh'], steps: [{ structure: 0 }, { tab: 'scaffold' }, { scrollInspector: 0 }, { frame: true }], callouts: [] },
 
   // ── The paper's workflow, on the as-printed specimens (start/paper-workflow) ─
   // The project holds the three heat-treated specimens of the topology study
   // with their measured envelopes; every shot below works on the diamond.
   {
     id: 'paper-build',
-    steps: [{ project: 'as-printed.json' }, { tab: 'scaffold' }, { scrollTo: card('scaffold.structure') }],
+    steps: [{ structure: 0 }, { tab: 'scaffold' }, { scrollTo: card('scaffold.structure') }],
     callouts: [{ n: 1, target: card('scaffold.structure'), badge: 'tr' }],
     clip: panel(),
   },
