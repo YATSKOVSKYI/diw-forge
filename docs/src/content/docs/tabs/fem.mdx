@@ -45,13 +45,13 @@ The <span class="n">1</span> **FEM** tab solves steady-state DC conduction, div(
 - **Weld filament contacts** — leave it off for an honest cross-section. Turn it on only if layers come out disconnected; it thickens filaments and inflates σ<sub>eff</sub>.
 - **Solver tolerance**, **Max iterations**, **CPU thread limit**, **CPU RAM limit** — solver controls.
 
-<span class="n">1</span> **Run simulation** meshes the part and solves. <span class="n">2</span> **Generate mesh** builds only the mesh so you can inspect it first. **CSV** and **JSON** save the results.
+<span class="n">1</span> **Run simulation** meshes the part and solves. <span class="n">2</span> **Mesh only** builds the mesh without solving, so you can inspect it first. **CSV** and **JSON** save the results.
 
 <div class="clear"></div>
 
 ## Results and visualisation
 
-After the solve, the tab reports *R*, *I*, σ<sub>eff</sub>, the number of nodes and elements, iterations, residual and solve time, and a mesh-quality report with recommendations.
+After the solve, **Results** reports *R* and σ<sub>eff</sub> (in S/mm and S/m), the total current *I*, the effective length and cross-section, the ranges of |*J*| and *V*, the number of nodes and elements, iterations, residual and solve time, and a mesh-quality report with recommendations.
 
 **Visualization** draws in the viewport:
 
@@ -60,10 +60,14 @@ After the solve, the tab reports *R*, *I*, σ<sub>eff</sub>, the number of nodes
 - **Streamlines** — current flow lines, optionally animated;
 - **Cut plane** — *V* and *J* on an interior slice.
 
+The colour bars at the right of the viewport give the quantity and its unit; the colours of the part match them exactly. The terminal cut below also clips the field layers, so nothing is drawn beyond the cut faces.
+
 ## Simulation preparation
 
-**Trim terminals** and **Add silver electrodes** prepare the B-Rep for external FEM (ANSYS): sacrificial outer segments are trimmed so that both ends are flat, and silver plates become the electrical boundary conditions. The same options are on the [Export](/tabs/export/#cad-b-rep--step) tab.
+**Trim terminals** cuts the ends of the lattice with flat planes, so that both terminal faces are flat. When it is on, the cut is applied at once — in the viewport and in the built-in solver — at **Trimming offset** from the outermost filaments (*d*/2, through their axes, by default). **Trimming side** chooses the ends; it follows the faces the electrodes sit on. **Add silver electrodes** adds the silver plates. The same options are on the [Export](/tabs/export/#cad-b-rep--step) tab, so the solid you export for ANSYS is cut at the same planes as the model solved here.
+
+Cutting changes *R* and *L*<sub>eff</sub> but hardly σ<sub>eff</sub>: the ends that are removed carry almost no current.
 
 <Aside>
-For the final numbers in a paper, export the trimmed STEP with electrodes and solve it in ANSYS. The built-in solver is for fast comparison of designs; with the same model and normalisation its voxel mesh agrees with ANSYS Maxwell within 0.1 % (as-built diamond lattice).
+For the final numbers in a paper, export the trimmed STEP with electrodes and solve it in ANSYS. The built-in solver is for fast comparison of designs; on the trimmed as-built diamond lattice with 0.05 mm voxels it gives 15.34 S/m against 15.35 S/m in ANSYS Maxwell — see [From specimen to FEM model](/start/paper-workflow/#5-check-with-the-built-in-solver).
 </Aside>

@@ -96,13 +96,32 @@ For the diamond grid the section shows only **Alternate orientation (90°)**, **
 
 <span class="n">3</span> **Topology comparison** — the other topologies at the same volume fraction, filament diameter, layer height and envelope. **Switch** changes the topology.
 
-**Show current field** draws current arrows inside the filaments along the flow lines, with the part made translucent. **Model and assumptions** explains the model and its limits.
+**Model and assumptions** explains the model and its limits.
 
 <div class="clear"></div>
 
 <Aside>
 For orthogonal and diamond lattices the estimate is within 6 % of ANSYS Maxwell, so it can rank candidate designs before a FEM model is built. For honeycombs (currently about 12 % low), other filament diameters or angles below 20° it is only indicative. The conductivity reported for a design should always come from [FEM](/tabs/fem/) or ANSYS.
 </Aside>
+
+## Current field in the viewport
+
+**Current field** in the viewport toolbar draws the network solution on the part. The arrow next to it opens the display options.
+
+- **Quantity** — *Current density* (the filament load, below), *Orientation* of the filaments to the current, *Potential*, or *Contact losses* at the junctions between layers.
+- **Colour the part**, **Arrows j**, **Flow animation**, **Contacts**, **Electrodes**, **Annotations** and **Colour bar** switch the layers of the drawing on and off. **Arrows over part** draws the arrows on top instead of inside the filaments.
+- **Colour map** — *Load* (the default for the current), *Spectrum*, *Turbo*, *Viridis* or *Cividis*; **Colour levels** draws the scale as 6, 8 or 10 bands instead of a smooth ramp; **Part opacity** makes the part translucent so the arrows inside show.
+
+The current is shown as the **filament load** *j*/*J*<sub>0</sub>: the current in a filament relative to an even share *J*<sub>0</sub> = *I*/(φ*A*), the density every filament would carry if the current were spread evenly over all the material. The scale is fixed from 0 to 2, so lattices can be compared with each other:
+
+| Colour | Load | Meaning |
+|---|---|---|
+| grey | 0.8–1.2 | about an even share |
+| blue | below 0.8 | underloaded — turns, filaments running across the current |
+| red | above 1.2 | overloaded — where the current is squeezed through, often between layers |
+| plain part colour | below 0.05 | no current — dead ends, such as the turns beyond the terminal planes |
+
+The colour bar names these values and reports the maximum load. Because part of the material carries little or no current, most of the rest carries more than an even share. A worked example is in [From specimen to FEM model](/start/paper-workflow/#2-read-the-conductivity-estimate).
 
 ## Summary
 

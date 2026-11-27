@@ -55,14 +55,26 @@ For a conduction simulation in ANSYS, turn on all four switches: one fused solid
 
 <Shot src={dialog} alt="Prepare G-code dialog" />
 
-**Export G-code** here and **G-code** on the Build tab open this dialog and write the same file: the generated part as placed. Unapplied edits on the Build tab are not included. The dialog shows exactly the file that will be saved:
+**Export G-code** here and **G-code** on the Build tab open this dialog and write the same file: the generated part as placed. Unapplied edits on the Build tab are not included. The dialog shows exactly the file that will be saved.
 
-- **Start of print** — *Manual working gap* (you place the nozzle above the glass; no homing), *Use controller coordinates*, or *Home all axes* (G28).
-- **The nozzle is currently above** — the centre of the print area or the start of the first line, for the manual mode.
-- **Disable motors at the end** — adds M84 after the last move.
-- **Process settings** — **Print**, **Travel**, **Z** and **Skirt** speeds, **First-layer factor**, **Feed diameter**, **Extrusion multiplier**, **Skirt loops** and **Skirt gap**. They are saved with the structure and do not count as unapplied changes. **Bead width** and **Layer spacing** are editable only for imported G-code.
-- The **preview** in the middle plots the toolpath in top (XY) or side (XZ) view. Step through it with *First movement*, *Start of feed* and *First layer*, or play it.
-- **Exact file** on the right is the G-code itself, with the current movement highlighted.
+**Summary.** The line under the title gives the number of layers, the printed path (and the travel), the print time at the set feeds (acceleration is not counted), the paste volume (path length × bead cross-section), the size of the part without the skirt, and the start mode.
+
+**Settings** on the left:
+
+- **Start of print** — *Manual working gap* (you place the nozzle above the glass at the working gap; no homing, no first-layer lift), *Use controller coordinates*, or *Home all axes* (G28). For the manual gap, **The nozzle is currently above** tells the file whether the nozzle stands over the centre of the print area or over the start of the first line.
+- **Process settings**, in three groups: **Speeds** (Print, Travel, Z, First-layer factor), **Extrusion** (Feed diameter, Extrusion multiplier) and **Skirt** (Skirt loops, Skirt gap, Skirt speed). They are saved with the structure and do not count as unapplied changes. **Bead width** and **Layer spacing** appear only for imported G-code.
+- **End of print** — **Disable motors at the end** adds M84 after the last move.
+
+**Path** in the middle:
+
+- **Top · XY** or **Side · XZ**. In the top view the current layer is drawn in full, the part already printed in a darker line, and the layers below faded; **Layer only** hides them. The skirt is violet and travel moves are dashed. The start of the nozzle is marked with a cross.
+- The mm grid and rulers follow the zoom: scroll to zoom, drag to pan, the button at the top right fits the view again.
+- The **layer** rail on the right jumps to the start of any layer.
+- The player steps through the file move by move or plays it at 1×, 10× or 50× print speed; the clock shows the elapsed and the total print time. **First movement** and **Start of feed** jump to those moves.
+
+**Exact file** on the right: the current move — printing, skirt or travel, from and to in work coordinates, length and feed — and the G-code itself, with commands, axes, extrusion and feed told apart by colour. Click a line to jump to its move.
+
+**Checks** at the bottom confirm that every move was read, that the part fits the work envelope, and whether the file homes the axes.
 
 The skirt is not part of the model: its loops are added around the first layer only when the G-code is written, so it does not appear in the viewport, in STEP, STL or OBJ exports, or in the bounds and volume.
 

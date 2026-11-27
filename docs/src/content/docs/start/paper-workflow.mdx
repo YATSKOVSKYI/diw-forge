@@ -1,0 +1,151 @@
+---
+title: From specimen to FEM model
+description: The full workflow on a real printed diamond lattice — rebuild it from its measured size, estimate its conductivity, export a FEM-ready solid and check it with the built-in solver.
+sidebar:
+  order: 3
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+import Shot from '../../../components/Shot.astro';
+import structure from '../../../assets/shots/en/paper-build.png';
+import filament from '../../../assets/shots/en/paper-filament.png';
+import layers from '../../../assets/shots/en/paper-layers.png';
+import estimate from '../../../assets/shots/en/paper-estimate.png';
+import advisor from '../../../assets/shots/en/paper-advisor.png';
+import gcodeDialog from '../../../assets/shots/en/gcode-dialog.png';
+import exportStep from '../../../assets/shots/en/paper-export.png';
+import fem from '../../../assets/shots/en/paper-fem.png';
+import figures from '../../../assets/shots/en/paper-figures.png';
+
+This page walks through the workflow DIW Forge was written for, on a real specimen: a graphene/SiC diamond lattice that was printed, dried and heat-treated. Every number below comes from that specimen, so you can repeat each step and compare.
+
+The workflow has three stages:
+
+1. **Design.** Build the lattice as a print path and rank design changes by their estimated conductivity before anything is printed.
+2. **Print.** Write the G-code of the chosen design and print it. Drying and heat treatment then shrink the part, and not by the same fraction in every direction.
+3. **Model the specimen.** Rebuild the same path in the *measured* size and export it as an exact, watertight solid with trimmed terminals and electrodes for FEM.
+
+Because the printed and the simulated lattice follow the same path, a remaining difference between simulation and measurement points to the material and the contacts, not to the lattice layout.
+
+<Aside>
+The specimen used here was designed as a 15.55 × 15.55 mm square with *d* = 0.55 mm, *h*<sub>p</sub> = 1.515 mm, *h*<sub>ℓ</sub> = 0.50 mm and 12 layers at ±45°. After heat treatment it measured **14.06 × 13.94 × 4.62 mm**: about 10 % smaller in plane and 24 % lower. Steps 1–3 rebuild it in that measured size.
+</Aside>
+
+## 1. Enter the measured size
+
+<Shot src={structure} alt="Structure card with the measured length and width" side />
+
+<Steps>
+1. Open **Build** and choose **Diamond Grid** under **Topology**; keep **Layer 1 angle** 45° and **Layer 2 angle** 135°.
+2. In <span class="n">1</span> **Structure**, enter the measured length *L* = 14.06 mm and width *W* = 13.94 mm.
+</Steps>
+
+<div class="clear"></div>
+
+<Shot src={filament} alt="Filament card with diameter, spacing and path radius" side />
+
+<Steps>
+3. In <span class="n">1</span> **Filament**, enter the filament diameter measured on the specimen, *d* = 0.55 mm.
+
+   It equals the nozzle diameter: the paste filaments settle into one another, so the height is lost in the overlap between layers, not in the filaments.
+4. Enter the filament spacing *h*<sub>p</sub> that reproduces the number of filaments you counted on the specimen: here 1.438 mm. The line under the field reports the pitch actually built; check in the viewport that the number of filaments per layer matches the specimen.
+5. Keep **Line path radius** on; the hint gives the range of turn radii that is safe for CAD export (here *R*<sub>p</sub> = 0.29 mm).
+</Steps>
+
+<div class="clear"></div>
+
+<Shot src={layers} alt="Layers card with N = 12 and H = 4.62 mm" side />
+
+<Steps>
+6. In <span class="n">1</span> **Layers**, keep *N* = 12 and enter the measured height *H* = 4.62 mm. The layer height follows from *H* = (*N* − 1) · *h*<sub>ℓ</sub> + *d*: *h*<sub>ℓ</sub> = 0.37 mm instead of the 0.50 mm printed.
+7. Press **Generate** in the action bar at the bottom.
+</Steps>
+
+<div class="clear"></div>
+
+<Aside type="tip">
+The specimen's material goes on the [Material](/tabs/material/) tab: here the measured strut conductivity σ<sub>s</sub> = 64.1 S/m, entered as 0.0641 S/mm. The conductivity estimate and the FEM below use it.
+</Aside>
+
+## 2. Read the conductivity estimate
+
+<Shot src={estimate} alt="Effective conductivity card and the filament load in the viewport" />
+
+The <span class="n">1</span> **Effective conductivity** card on the Build tab gives the estimate for this lattice with the current along *x*: **σ<sub>eff</sub>/σ<sub>s</sub> = 0.226**, i.e. **σ<sub>eff</sub> = 14.5 S/m**. The **Decomposition** below it splits the result into the volume fraction φ = 0.416, the path-shape factor *S* = 0.452 and the interlayer coupling Ψ = 1.20.
+
+<span class="n">2</span> **Current field** in the viewport toolbar colours every filament by its load *j*/*J*<sub>0</sub> <span class="n">3</span>: the current it carries relative to an even share *J*<sub>0</sub> = *I*/(φ*A*).
+
+| Colour | Meaning |
+|---|---|
+| grey | about an even share (0.8–1.2 *J*<sub>0</sub>) |
+| blue | underloaded: turns and filaments running across the current |
+| red | overloaded: segments that carry the current from one layer to the next |
+| plain part colour | no current: the ends beyond the terminal planes |
+
+Because part of the material carries little or no current, most of the remaining filaments carry somewhat more than an even share.
+
+<Shot src={advisor} alt="Evaluated parameter changes" side />
+
+Further down, <span class="n">1</span> **Evaluated parameter changes** lists design changes that raise σ<sub>eff</sub>, each solved with the same model, with the constraints each would violate:
+
+- filaments at ±25° instead of ±45° to the current: **+54 %**;
+- pitch *h*<sub>p</sub> 1.44 → 1.15 mm: **+27 %**, at the cost of 9.3 percentage points of porosity;
+- layer height *h*<sub>ℓ</sub> 0.37 → 0.33 mm: **+12 %**, with a warning that a lower layer risks nozzle contact.
+
+**Apply** puts a change into the draft; nothing is rebuilt until you press **Generate**.
+
+<div class="clear"></div>
+
+<Aside type="caution">
+The estimate ranks designs: for orthogonal and diamond lattices it is within 6 % of ANSYS Maxwell. The conductivity reported for a design should come from FEM on the exported model (steps 4–5).
+</Aside>
+
+## 3. Write the G-code
+
+<Shot src={gcodeDialog} alt="Prepare G-code dialog" />
+
+The **G-code** button in the action bar opens the preparation dialog. It shows the exact file that will be saved: the number of layers, path length, print time and paste volume at the top; the start of print and the process settings on the left; the path, layer by layer, in the middle; and the file itself on the right. See [Preparing G-code](/tabs/export/#preparing-g-code) for every control.
+
+For a new specimen you print the *design*, not the measured part: write the G-code before entering the measured size, or keep the design and the as-printed lattice as two structures in one project.
+
+## 4. Export the solid for FEM
+
+<Shot src={exportStep} alt="Export tab with the four switches for a conduction model" side />
+
+<Steps>
+1. Open **Export**.
+2. Turn on <span class="n">1</span> **Combine filaments (union)**: all filaments are fused into one watertight solid.
+3. Keep <span class="n">2</span> **Add silver electrodes** on: two silver plates are added as separate bodies.
+4. Turn on <span class="n">3</span> **Trim terminals**: the fused part is cut through the axes of the outermost filaments (*d*/2 = 0.28 mm in from each end), so the plates sit on flat faces.
+5. Turn on <span class="n">4</span> **Imprint contacts on the electrodes**: each plate's contact face is split along the cut faces of the lattice, so a FEM mesher makes the contact conformal.
+6. Press <span class="n">5</span> **Export B-Rep STEP**.
+</Steps>
+
+The diamond lattice is exported in about 2 s. In ANSYS Maxwell DC Conduction only the materials and the two terminal potentials have to be assigned: this model gave **σ<sub>eff</sub> = 15.35 S/m**, against 15.32 S/m for a model of the same specimen prepared by hand in SpaceClaim.
+
+<div class="clear"></div>
+
+## 5. Check with the built-in solver
+
+<Shot src={fem} alt="FEM tab with the results and the potential in the trimmed lattice" />
+
+The [FEM](/tabs/fem/) tab solves the same problem inside DIW Forge.
+
+<Steps>
+1. Open **FEM** and turn on **Trim terminals** under **Simulation preparation**: the terminals are cut at the same planes as in the export.
+2. Set **Mesh resolution** to 0.05 mm (about *d*/10) and press **Run simulation**.
+</Steps>
+
+<span class="n">1</span> **Results** gives *R* = 13.06 Ω and **σ<sub>eff</sub> = 15.34 S/m** (2.9 million voxels, about 45 s on a desktop CPU), within 0.1 % of the Maxwell value. The viewport <span class="n">2</span> shows the potential falling from 1 V at one plate to 0 V at the other.
+
+The measured conductivity of this specimen was 6.24 S/m, 59 % below the model. With the envelope, the filament count and the filament diameter taken from the specimen, that difference comes from what the model idealises: the strut conductivity, the contacts between layers and the shape of the filament cross-section.
+
+## 6. Make the figures
+
+<Shot src={figures} alt="Figures tab with the current field of the network model" />
+
+The [Figures](/tabs/figures/) tab turns the same structure into figures for a paper: dimensioned top and front views, the assembly of the FEM model, the boundary conditions, and <span class="n">1</span> **Current field (network model)** <span class="n">2</span> — the filament load from step 2 with arrows giving the direction of the current. Export them as editable SVG, PNG or PowerPoint.
+
+## Repeat for other lattices
+
+The same steps apply to the orthogonal grid and the honeycomb. Keep each specimen as a structure in one project (**File** → **Save**): every parameter, the material, the FEM settings and the results are stored with it, so the whole study can be reopened and every model rebuilt.

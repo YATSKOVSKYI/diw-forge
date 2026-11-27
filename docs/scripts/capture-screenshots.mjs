@@ -226,8 +226,46 @@ async function runStep(step, strings) {
   } else if (step.sleep) {
     await sleep(step.sleep);
   } else if (step.eval) {
-    await evaluate(step.eval);
+    await evaluate(step.eval, ...(step.args ?? []));
     await sleep(step.wait ?? 300);
+  } else if (step.project) {
+    // Open a project from scripts/projects and generate every structure in it,
+    // ending on the first (needs a build made with VITE_DOCS_AUTOMATION=1).
+    const project = JSON.parse(fs.readFileSync(path.join(here, 'projects', step.project), 'utf8'));
+    await evaluate(async (p) => {
+      const A = window.__diwDocs.useApp; const S = () => A.getState();
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      S().loadProject(p);
+      S().setRender({ show_fps: false });
+      S().setTab('scaffold');
+      await sleep(800);
+      const ids = S().structures.map((s) => s.id);
+      for (const id of [...ids.slice(1), ids[0]]) {
+        S().selectStructure(id);
+        await sleep(1200);
+        document.querySelector('[data-doc="inspector-footer"] button')?.click();
+        const t0 = Date.now();
+        while (Date.now() - t0 < 120000) {
+          await sleep(500);
+          if (S().parsed?.segments?.length && !/Building|Строит|构建/.test(document.body.innerText)) break;
+        }
+        await sleep(1500);
+      }
+      A.setState({ projectDirty: false });
+    }, project);
+    await sleep(step.wait ?? 1500);
+  } else if (step.setNumber) {
+    // Type a value into the number field next to a label, then commit it.
+    await resolve(step.setNumber.target, strings);
+    await evaluate((v) => {
+      let row = window.__docEl, input = null;
+      for (let k = 0; k < 6 && row && !input; k++) { row = row.parentElement; input = row?.querySelector('input:not([type=range]):not([type=checkbox])'); }
+      if (!input) throw new Error('no number field');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      input.focus(); set.call(input, String(v)); input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); input.blur();
+    }, step.setNumber.value);
+    await sleep(step.wait ?? 400);
   }
 }
 

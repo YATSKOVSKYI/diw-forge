@@ -1,0 +1,151 @@
+---
+title: 从试样到 FEM 模型
+description: 在一个真实打印的菱形点阵上走完整个流程——按实测尺寸重建点阵、估算其电导率、导出可直接用于 FEM 的实体，并用内置求解器校核。
+sidebar:
+  order: 3
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+import Shot from '../../../../components/Shot.astro';
+import structure from '../../../../assets/shots/zh/paper-build.png';
+import filament from '../../../../assets/shots/zh/paper-filament.png';
+import layers from '../../../../assets/shots/zh/paper-layers.png';
+import estimate from '../../../../assets/shots/zh/paper-estimate.png';
+import advisor from '../../../../assets/shots/zh/paper-advisor.png';
+import gcodeDialog from '../../../../assets/shots/zh/gcode-dialog.png';
+import exportStep from '../../../../assets/shots/zh/paper-export.png';
+import fem from '../../../../assets/shots/zh/paper-fem.png';
+import figures from '../../../../assets/shots/zh/paper-figures.png';
+
+本页以一个真实试样为例，介绍 DIW Forge 所针对的完整工作流程：一个经过打印、干燥和热处理的石墨烯/SiC 菱形点阵。下文所有数值均来自该试样，因此每一步都可以重复并对照。
+
+流程分为三个阶段：
+
+1. **设计。** 将点阵构建为打印路径，并在打印之前按估算电导率对设计改动进行排序。
+2. **打印。** 写出所选设计的 G-code 并打印。随后的干燥和热处理会使零件收缩，且各方向的收缩比例不同。
+3. **为试样建模。** 按*实测*尺寸重建同一路径，并将其导出为带修剪端部和电极的精确封闭实体，用于 FEM。
+
+由于打印的点阵与仿真的点阵沿同一路径，仿真与测量之间剩余的差异指向材料和接触，而不是点阵布局。
+
+<Aside>
+本例试样设计为 15.55 × 15.55 mm 的正方形，*d* = 0.55 mm，*h*<sub>p</sub> = 1.515 mm，*h*<sub>ℓ</sub> = 0.50 mm，共 12 层，±45°。热处理后实测尺寸为 **14.06 × 13.94 × 4.62 mm**：平面内约缩小 10 %，高度降低 24 %。第 1–3 步按该实测尺寸重建试样。
+</Aside>
+
+## 1. 输入实测尺寸
+
+<Shot src={structure} alt="填入实测长度和宽度的结构卡片" side />
+
+<Steps>
+1. 打开 **构建**，在 **拓扑结构** 下选择 **菱形网格**；保持 **第 1 层角度** 45° 和 **第 2 层角度** 135°。
+2. 在 <span class="n">1</span> **结构** 中输入实测长度 *L* = 14.06 mm 和宽度 *W* = 13.94 mm。
+</Steps>
+
+<div class="clear"></div>
+
+<Shot src={filament} alt="含直径、间距和路径半径的丝材卡片" side />
+
+<Steps>
+3. 在 <span class="n">1</span> **丝材** 中输入在试样上测得的丝材直径 *d* = 0.55 mm。
+
+   它等于喷嘴直径：浆料丝材彼此沉入，因此高度损失在层间重叠中，而不是在丝材本身。
+4. 输入能复现试样上所数丝材根数的丝材间距 *h*<sub>p</sub>：此处为 1.438 mm。字段下方一行显示实际构建的间距；请在视口中确认每层丝材根数与试样一致。
+5. 保持 **线路径半径** 开启；提示给出对 CAD 导出安全的转弯半径范围（此处 *R*<sub>p</sub> = 0.29 mm）。
+</Steps>
+
+<div class="clear"></div>
+
+<Shot src={layers} alt="N = 12、H = 4.62 mm 的图层卡片" side />
+
+<Steps>
+6. 在 <span class="n">1</span> **图层** 中保持 *N* = 12，并输入实测高度 *H* = 4.62 mm。层高由 *H* = (*N* − 1) · *h*<sub>ℓ</sub> + *d* 得出：*h*<sub>ℓ</sub> = 0.37 mm，而不是打印时的 0.50 mm。
+7. 按底部操作栏中的 **生成**。
+</Steps>
+
+<div class="clear"></div>
+
+<Aside type="tip">
+试样的材料在 [材质](/zh/tabs/material/) 选项卡中设置：此处为实测丝材材料电导率 σ<sub>s</sub> = 64.1 S/m，输入为 0.0641 S/mm。下文的电导率估算和 FEM 都使用该值。
+</Aside>
+
+## 2. 查看电导率估算
+
+<Shot src={estimate} alt="有效电导率卡片和视口中的丝材负载" />
+
+构建选项卡上的 <span class="n">1</span> **有效电导率** 卡片给出该点阵在电流沿 *x* 方向时的估算：**σ<sub>eff</sub>/σ<sub>s</sub> = 0.226**，即 **σ<sub>eff</sub> = 14.5 S/m**。其下的 **分解** 将结果拆分为体积分数 φ = 0.416、路径形状因子 *S* = 0.452 和层间耦合 Ψ = 1.20。
+
+视口工具栏中的 <span class="n">2</span> **电流场** 按负载 *j*/*J*<sub>0</sub> 为每根丝材着色 <span class="n">3</span>：即该丝材承载的电流相对于均分份额 *J*<sub>0</sub> = *I*/(φ*A*) 的比值。
+
+| 颜色 | 含义 |
+|---|---|
+| 灰色 | 约为均分份额（0.8–1.2 *J*<sub>0</sub>） |
+| 蓝色 | 欠载：转弯处和横跨电流方向的丝材 |
+| 红色 | 过载：将电流从一层传到下一层的段 |
+| 零件本色 | 无电流：端子平面以外的端部 |
+
+由于部分材料只承载很小的电流或完全不承载电流，其余大多数丝材承载的电流略高于均分份额。
+
+<Shot src={advisor} alt="已计算的参数调整" side />
+
+再往下，<span class="n">1</span> **已计算的参数调整** 列出能够提高 σ<sub>eff</sub> 的设计改动，每项均用同一模型求解，并注明各自违反的约束：
+
+- 丝材与电流成 ±25° 而非 ±45°：**+54 %**；
+- 间距 *h*<sub>p</sub> 1.44 → 1.15 mm：**+27 %**，代价是孔隙率降低 9.3 个百分点；
+- 层高 *h*<sub>ℓ</sub> 0.37 → 0.33 mm：**+12 %**，并提示层高更低时有喷嘴碰撞的风险。
+
+**应用** 将改动写入草稿；在按下 **生成** 之前不会重建任何内容。
+
+<div class="clear"></div>
+
+<Aside type="caution">
+该估算用于对设计进行排序：对正交和菱形点阵，它与 ANSYS Maxwell 的偏差在 6 % 以内。设计所报告的电导率应来自对导出模型的 FEM 计算（第 4–5 步）。
+</Aside>
+
+## 3. 写出 G-code
+
+<Shot src={gcodeDialog} alt="准备 G-code 对话框" />
+
+操作栏中的 **G-code** 按钮打开准备对话框。它显示的正是将要保存的文件：顶部为层数、路径长度、打印时间和浆料体积；左侧为打印起始方式和打印参数；中间为逐层显示的路径；右侧为文件本身。各控件的说明见 [准备 G-code](/zh/tabs/export/#准备-g-code)。
+
+对于新试样，打印的是*设计*，而不是实测零件：请在输入实测尺寸之前写出 G-code，或者将设计与按实际打印尺寸的点阵作为同一项目中的两个结构保存。
+
+## 4. 导出用于 FEM 的实体
+
+<Shot src={exportStep} alt="导出选项卡中用于导电模型的四个开关" side />
+
+<Steps>
+1. 打开 **导出**。
+2. 开启 <span class="n">1</span> **合并丝材（布尔并集）**：所有丝材融合为一个封闭实体。
+3. 保持 <span class="n">2</span> **添加银电极** 开启：两块银板作为独立实体添加。
+4. 开启 <span class="n">3</span> **修剪端子**：融合后的零件沿最外侧丝材的轴线切开（从每端向内 *d*/2 = 0.28 mm），使银板贴合在平面上。
+5. 开启 <span class="n">4</span> **在电极上压印接触面**：每块银板的接触面沿点阵的切割面分割，使 FEM 网格划分器在接触处生成协调网格。
+6. 按 <span class="n">5</span> **导出 B-Rep STEP**。
+</Steps>
+
+菱形点阵的导出约需 2 s。在 ANSYS Maxwell DC Conduction 中只需指定材料和两个端子电势：该模型给出 **σ<sub>eff</sub> = 15.35 S/m**，而在 SpaceClaim 中手工准备的同一试样模型为 15.32 S/m。
+
+<div class="clear"></div>
+
+## 5. 用内置求解器校核
+
+<Shot src={fem} alt="FEM 选项卡中的结果和修剪后点阵中的电势" />
+
+[FEM](/zh/tabs/fem/) 选项卡在 DIW Forge 内部求解同一问题。
+
+<Steps>
+1. 打开 **FEM**，在 **仿真准备** 下开启 **修剪端子**：端部按与导出时相同的平面切割。
+2. 将 **网格分辨率（单元尺寸）** 设为 0.05 mm（约 *d*/10），然后按 **运行仿真**。
+</Steps>
+
+<span class="n">1</span> **结果** 给出 *R* = 13.06 Ω 和 **σ<sub>eff</sub> = 15.34 S/m**（290 万个体素，台式机 CPU 上约 45 s），与 Maxwell 的数值相差在 0.1 % 以内。视口 <span class="n">2</span> 显示电势从一块银板上的 1 V 降到另一块上的 0 V。
+
+该试样的实测电导率为 6.24 S/m，比模型低 59 %。由于包络尺寸、丝材根数和丝材直径都取自试样，这一差异来自模型所理想化的部分：丝材材料电导率、层间接触以及丝材截面形状。
+
+## 6. 制作图表
+
+<Shot src={figures} alt="图表选项卡中网络模型的电流场" />
+
+[图表](/zh/tabs/figures/) 选项卡将同一结构转换为论文用图：带尺寸的俯视和前视图、FEM 模型的装配、边界条件，以及 <span class="n">1</span> **电流场（网络模型）** <span class="n">2</span>——即第 2 步中的丝材负载，并以箭头表示电流方向。可导出为可编辑的 SVG、PNG 或 PowerPoint。
+
+## 对其他点阵重复
+
+同样的步骤适用于正交网格和蜂窝结构。将每个试样作为同一项目中的一个结构保存（**文件** → **保存**）：所有参数、材料、FEM 设置和结果都随之保存，因此整个研究可以重新打开，每个模型都可以重建。
