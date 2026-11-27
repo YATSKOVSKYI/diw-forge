@@ -276,7 +276,7 @@ export interface FemLegendEntry {
 // ── ANSYS FEM Results Viewer ───────────────────────────────────────────────
 
 export type AnsysFieldType = "voltage" | "current_density" | "current_magnitude" | "electric_field";
-export type ColormapPreset = "rainbow" | "viridis" | "plasma" | "coolwarm" | "jet" | "turbo" | "cividis";
+export type ColormapPreset = "rainbow" | "viridis" | "plasma" | "coolwarm" | "jet" | "turbo" | "cividis" | "load";
 export type CrossSectionAxis = "X" | "Y" | "Z";
 export type VectorColorMode = "magnitude" | "fixed" | "direction";
 export type StreamlineColorMode = "magnitude" | "fixed";

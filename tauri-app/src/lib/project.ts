@@ -7,7 +7,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save, open } from "@tauri-apps/plugin-dialog";
-import { alignTrimWithPlates, applyElectrodeBindings } from "@/lib/electrodes";
+import { alignTrimWithPlates, applyElectrodeBindings, syncTrimApplied } from "@/lib/electrodes";
 import {
   SCAFFOLD_DEFAULTS,
   type ElectrodeSides,
@@ -100,12 +100,13 @@ function migrateScaffold(s: PShapeScaffoldParams): PShapeScaffoldParams {
     : s.trim_side === "both" || s.trim_side === "all" || s.trim_side === undefined ? "both"
     : "none";
   // A project saved while trim and plates could point at different ends opens
-  // with the trim moved onto the plates' faces.
-  return alignTrimWithPlates(applyElectrodeBindings({
+  // with the trim moved onto the plates' faces; one saved with "Trim terminals"
+  // on but never "applied" opens trimmed (see syncTrimApplied).
+  return syncTrimApplied(alignTrimWithPlates(applyElectrodeBindings({
     ...SCAFFOLD_DEFAULTS,
     ...s,
     electrode_sides: s.electrode_sides ?? legacySides,
-  }));
+  })));
 }
 
 /** Validate + migrate a raw JSON string into a `ProjectFileV1`. */

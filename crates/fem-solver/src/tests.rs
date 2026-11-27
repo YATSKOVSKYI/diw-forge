@@ -738,3 +738,76 @@ fn test_filament_intersection_mesh_study() {
 
 
 
+
+#[test]
+fn every_vertex_of_the_true_filament_surface_gets_a_value() {
+    // The coloured surface is the real filament geometry, sampled from the FEM
+    // body. The voxel and tet bodies only approximate it, and at the neck where
+    // two layers overlap the true surface folds into a groove the staircase
+    // does not follow, so surface points there lie well outside the body. Each
+    // must still take the value of the nearest point of the body: a NaN was
+    // drawn as the bottom of the scale (blue specks in a 0.5 V region).
+    use gcode_parser::{Segment, SectionType};
+    let (r, hl) = (0.275f32, 0.37f32);
+    let seg = |a: [f32; 3], b: [f32; 3], layer| Segment {
+        start: a,
+        end: b,
+        section: SectionType::Infill,
+        layer,
+        is_extrusion: true,
+    };
+    // Two layers of a ±45° lattice: three filaments each way, overlapping.
+    let mut segs = Vec::new();
+    for k in 0..3 {
+        let o = k as f32 * 1.4;
+        segs.push(seg([0.0, o, 0.0], [5.0, o + 5.0, 0.0], 0));
+        segs.push(seg([0.0, o + 5.0, hl], [5.0, o, hl], 1));
+    }
+    // Points on the true surface of every filament, keeping those not buried
+    // inside another filament (the visible surface).
+    let mut pts = Vec::new();
+    for s in &segs {
+        let d = [s.end[0] - s.start[0], s.end[1] - s.start[1]];
+        let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        let (ux, uy) = (d[0] / len, d[1] / len);
+        for i in 2..38 {
+            let t = i as f32 / 40.0 * len;
+            for a in 0..36 {
+                let th = a as f32 * std::f32::consts::TAU / 36.0;
+                let (c, sn) = (th.cos(), th.sin());
+                let p = [
+                    s.start[0] + ux * t - uy * r * c,
+                    s.start[1] + uy * t + ux * r * c,
+                    s.start[2] + r * sn,
+                ];
+                let buried = segs.iter().any(|o| {
+                    if std::ptr::eq(o, s) {
+                        return false;
+                    }
+                    let e = [o.end[0] - o.start[0], o.end[1] - o.start[1]];
+                    let l2 = e[0] * e[0] + e[1] * e[1];
+                    let w = (((p[0] - o.start[0]) * e[0] + (p[1] - o.start[1]) * e[1]) / l2).clamp(0.0, 1.0);
+                    let q = [o.start[0] + e[0] * w, o.start[1] + e[1] * w, o.start[2]];
+                    let dd = (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2);
+                    dd < (r * 0.999).powi(2)
+                });
+                if !buried {
+                    pts.push(p);
+                }
+            }
+        }
+    }
+    for mesh_type in [MeshType::Voxel, MeshType::Tetrahedral] {
+        let mut input = block_input(1.0, 1.0, 0.12);
+        input.filament_diameter = 2.0 * r;
+        input.contact_depth = None;
+        input.mesh.mesh_type = mesh_type;
+        input.solver.tolerance = 1e-10;
+        let sim = crate::run_simulation(1, &segs, &input).expect("runs").into_cached();
+        let (v, j) = sim.sample_field(&pts, None).expect("samples");
+        let bad = v.iter().zip(&j).filter(|(a, b)| !a.is_finite() || !b.is_finite()).count();
+        assert_eq!(bad, 0, "{mesh_type:?}: {bad} of {} surface points without a value", pts.len());
+        let (lo, hi) = v.iter().fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(lo >= -1e-3 && hi <= 1.0 + 1e-3, "{mesh_type:?}: V outside [0, 1]: {lo}..{hi}");
+    }
+}

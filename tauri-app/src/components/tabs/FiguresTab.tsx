@@ -30,7 +30,9 @@ import { ConductionFigureControls } from "@/components/figures/ConductionFigureC
 import {
   analyzeConductionField,
   effectiveLevels,
+  effectiveColormap,
   fieldScale,
+  isLoadView,
   fmtSig,
   idealDensityFactor,
   markedContacts,
@@ -348,6 +350,27 @@ export function FiguresTab() {
   const secVisSel = useApp((s) => s.sectionVisible);
   const [solidsKey, setSolidsKey] = useState<string | null>(null);
   const [solidsBusy, setSolidsBusy] = useState(false);
+  // The views are rendered from the model in the scene. A structure selected
+  // here (or a large one still meshing) reaches the scene a moment after the
+  // build first runs, which then drew the previous structure and cached it
+  // under the new one. Rebuild, with a fresh cache key, when the scene
+  // reports a new model.
+  const [meshVersion, setMeshVersion] = useState(0);
+  useEffect(() => {
+    let scene = sceneRef.get();
+    let timer: number | undefined;
+    const bump = () => setMeshVersion((v) => v + 1);
+    const attach = () => {
+      scene = sceneRef.get();
+      if (scene) scene.addMeshListener(bump);
+      else timer = window.setTimeout(attach, 200);
+    };
+    attach();
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      scene?.removeMeshListener(bump);
+    };
+  }, []);
   const [resIdx, setResIdx] = useState(1);
   const [dpiIdx, setDpiIdx] = useState(1);
   const [slideIdx, setSlideIdx] = useState(0);
@@ -581,6 +604,7 @@ export function FiguresTab() {
   const getCacheKey = (viewType: "top" | "front" | "right" | "iso", w: number, h: number, opts?: any) => {
     return JSON.stringify({
       activeId,
+      meshVersion,
       viewType,
       w,
       h,
@@ -822,6 +846,11 @@ export function FiguresTab() {
     const layerMax = Math.min(layerMaxSel, parsed.layer_count - 1);
     const key = JSON.stringify({ id: activeId, n: parsed.segments?.length, b: parsed.bounds_min, B: parsed.bounds_max, brepParams, sectionVisible, layerMin, layerMax });
     let cancelled = false;
+    // Drop the previous structure's bodies while these load: the figure waits
+    // for its own bodies instead of drawing the last structure's under this
+    // one's name (a honeycomb showed the orthogonal grid until its bodies came).
+    scene.setFigureSolids(null);
+    setSolidsKey(null);
     setSolidsBusy(true);
     loadModelSolids(key, { parsed, brepParams, sectionVisible, layerMin, layerMax, chordTol: 0.003 })
       .then((g) => {
@@ -864,6 +893,7 @@ export function FiguresTab() {
     femSettings, femRows,
     condFig, condViz,
     schemeId, schemePanel, schemeFontPt, schemeContour, schemeShadow,
+    meshVersion,
   ]);
 
   /**
@@ -1127,7 +1157,9 @@ export function FiguresTab() {
       const circleBottom = project(at(circleX, z0 + targetLayerIdx * p.layer_spacing));
       const circleRadius = Math.abs(circleBottom.y - circleCenter.y);
       const labelD = "⌀" + symTspan("d");
-      const shelfLen = 14 * k + labelWidth(labelD, st.font * (st.textK ?? k));
+      // The shelf carries the label at the label's own size: sized from the
+      // figure font, a larger ⌀d ran off its shelf onto the hℓ dimension.
+      const shelfLen = 14 * k + labelWidth(labelD, (dimDConfig.fontPt ?? fontPt) * (st.textK ?? k));
       const angle = sideD === "left" ? -3 * Math.PI / 4 : -Math.PI / 4;
 
       s += leaderWithShelf(
@@ -1791,7 +1823,7 @@ export function FiguresTab() {
 
     const scales = {
       densityFactor: idealDensityFactor(report),
-      current: fieldScale(report, "current"),
+      current: fieldScale(report, "current", viz.colormap),
       contacts: fieldScale(report, "bottlenecks"),
     };
     const overlay = new ConductionOverlay();
@@ -1802,7 +1834,9 @@ export function FiguresTab() {
         report.field,
         scene.getModelGeometry(),
         // A still shows the arrows wherever the view shows them moving.
-        { ...viz, arrows: viz.arrows || viz.flow, flow: false },
+        // A printed figure carries fewer, readable arrows than the viewport:
+        // one about every 8 filament diameters, so the colour scale still shows.
+        { ...viz, arrows: viz.arrows || viz.flow, flow: false, arrowSpacing: viz.arrowSpacing ?? 8 },
         {
           source: t("cond.hint_source"),
           sink: t("cond.hint_sink"),
@@ -1856,7 +1890,8 @@ export function FiguresTab() {
     }
 
     const unit: CondScale = { min: 0, max: 1, log: false, peak: 1 };
-    const scale = mode === "current" || mode === "bottlenecks" ? fieldScale(report, mode) : unit;
+    const scale = mode === "current" || mode === "bottlenecks" ? fieldScale(report, mode, viz.colormap) : unit;
+    const legendKey = isLoadView(mode, viz.colormap) ? "load" : mode;
     const caption: string[] = [];
     if (viz.figCaption) {
       caption.push(resultLine(report.factors.sigma_ratio));
@@ -1884,9 +1919,12 @@ export function FiguresTab() {
         ? {
             scale,
             levels: effectiveLevels(mode, viz.levels),
-            colormap: viz.colormap,
-            title: t(`cond.legend_${mode}`),
-            note: t(`cond.legend_${mode}_note`),
+            colormap: effectiveColormap(mode, viz.colormap),
+            title: t(`cond.legend_${legendKey}`),
+            note: t(`cond.legend_${legendKey}_note`),
+            load: legendKey === "load"
+              ? { even: t("cond.load_even"), double: t("cond.load_double"), none: t("cond.load_none"), noneColour: "#7c8693" }
+              : undefined,
             vectors:
               (viz.arrows || viz.flow) && mode !== "bottlenecks"
                 ? t(mode === "current" && !viz.tint ? "cond.fig_vectors_scaled" : "cond.fig_vectors")

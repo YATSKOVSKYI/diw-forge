@@ -302,6 +302,25 @@ export function alignTrimWithPlates(
   return side && side !== s.trim_side ? { ...s, trim_side: side } : s;
 }
 
+/**
+ * One trim state: when "Trim terminals" is on, the terminals are cut — in the
+ * FEM view, in the built-in solver and in the export alike — at the current
+ * offset.
+ *
+ * The switch used to arm only a preview, and a separate "Trim filaments" press
+ * set `trim_applied`; until then the FEM tab drew and solved the uncut lattice
+ * while showing the switch on, and the export (which reads the offset
+ * directly) cut it. `trim_applied` / `applied_trim_offset` are kept, derived,
+ * for the readers that still use them.
+ */
+export function syncTrimApplied(s: PShapeScaffoldParams): PShapeScaffoldParams {
+  const applied = !!s.trim_enabled;
+  const offset = applied ? s.trim_offset : null;
+  return s.trim_applied === applied && s.applied_trim_offset === offset
+    ? s
+    : { ...s, trim_applied: applied, applied_trim_offset: offset };
+}
+
 /** `0.5·L` — how a binding reads in the UI.  Empty when nothing is bound. */
 export function bindingLabel(
   varId: string | undefined | null,

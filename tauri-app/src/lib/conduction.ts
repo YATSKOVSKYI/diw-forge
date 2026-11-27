@@ -187,7 +187,7 @@ export type CondVizMode = "current" | "straightness" | "bottlenecks" | "potentia
 
 /** Bumped when a default changes meaning; older saved settings drop the
  *  fields listed in `mergeCondViz`. */
-export const COND_VIZ_VERSION = 3;
+export const COND_VIZ_VERSION = 4;
 
 export interface CondVizState {
   version: number;
@@ -225,6 +225,8 @@ export interface CondVizState {
   figView: "iso" | "top" | "front";
   /** Result line (σ_eff/σ_s, axis) under the figure's colour bar. */
   figCaption: boolean;
+  /** Arrow spacing in filament diameters; a figure sets it sparser than the viewport. */
+  arrowSpacing?: number;
 }
 
 export const DEFAULT_COND_VIZ: CondVizState = {
@@ -239,7 +241,7 @@ export const DEFAULT_COND_VIZ: CondVizState = {
   labels: true,
   xray: false,
   tint: false,
-  colormap: "rainbow",
+  colormap: "load",
   levels: 10,
   opacity: 0.3,
   speed: 1,
@@ -259,8 +261,13 @@ export function mergeCondViz(saved: Partial<CondVizState> | undefined): CondVizS
     const { enabled, mode, electrodes, labels, flip } = saved;
     return { ...DEFAULT_COND_VIZ, ...stripUndefined({ enabled, mode, electrodes, labels, flip }) };
   }
+  if (version < 3) {
+    const { flow: _f, arrows: _a, tint: _t, opacity: _o, speed: _s, xray: _x, colormap: _c, ...kept } = saved;
+    return { ...DEFAULT_COND_VIZ, ...stripUndefined(kept), version: COND_VIZ_VERSION };
+  }
   if (version < COND_VIZ_VERSION) {
-    const { flow: _f, arrows: _a, tint: _t, opacity: _o, speed: _s, xray: _x, ...kept } = saved;
+    // v4: the current view gets its own filament-load scale.
+    const { colormap: _c, ...kept } = saved;
     return { ...DEFAULT_COND_VIZ, ...stripUndefined(kept), version: COND_VIZ_VERSION };
   }
   return { ...DEFAULT_COND_VIZ, ...saved, version: COND_VIZ_VERSION };
@@ -306,7 +313,7 @@ export function niceCeil(v: number): number {
   return 10 * base;
 }
 
-const scaleCache = new WeakMap<ConductionReport, Map<CondVizMode, CondScale>>();
+const scaleCache = new WeakMap<ConductionReport, Map<string, CondScale>>();
 
 /**
  * Range of the displayed scalar.  j/J₀ runs from 0 to a round number just
@@ -314,13 +321,28 @@ const scaleCache = new WeakMap<ConductionReport, Map<CondVizMode, CondScale>>();
  * flatten the rest of the picture; the contact losses span three decades
  * below the worst contact.
  */
-export function fieldScale(report: ConductionReport, mode: CondVizMode): CondScale {
+/** Below this j/J₀ a filament counts as carrying no current (dead material). */
+export const LOAD_DEAD = 0.05;
+
+/** The filament-load scale is for the current view only; elsewhere it falls back to Spectrum. */
+export function effectiveColormap(mode: CondVizMode, colormap: ColormapPreset): ColormapPreset {
+  return colormap === "load" && mode !== "current" ? "rainbow" : colormap;
+}
+
+/** True when the current view is drawn as filament load (fixed 0…2, dead material plain). */
+export function isLoadView(mode: CondVizMode, colormap: ColormapPreset): boolean {
+  return mode === "current" && colormap === "load";
+}
+
+export function fieldScale(report: ConductionReport, mode: CondVizMode, colormap?: ColormapPreset): CondScale {
   let perReport = scaleCache.get(report);
   if (!perReport) {
     perReport = new Map();
     scaleCache.set(report, perReport);
   }
-  const hit = perReport.get(mode);
+  const load = isLoadView(mode, colormap ?? "rainbow");
+  const key = load ? "current:load" : mode;
+  const hit = perReport.get(key);
   if (hit) return hit;
   const field = report.field;
   let scale: CondScale = { min: 0, max: 1, log: false, peak: 1 };
@@ -350,14 +372,17 @@ export function fieldScale(report: ConductionReport, mode: CondVizMode): CondSca
         break;
       }
     }
-    scale = { min: 0, max: niceCeil(Math.max(p99, 1e-6)), log: false, peak };
+    // The load view is centred on an even share: a fixed 0…2 bar puts 1 in the
+    // middle and makes lattices comparable; values above 2 are clipped and the
+    // peak is reported under the bar.
+    scale = { min: 0, max: load ? 2 : niceCeil(Math.max(p99, 1e-6)), log: false, peak };
   } else if (field && mode === "bottlenecks") {
     let peak = 0;
     for (const l of field.junction_loss) if (l > peak) peak = l;
     const top = peak > 0 ? 10 ** Math.ceil(Math.log10(peak)) : 1e-2;
     scale = { min: top / 1000, max: top, log: true, peak };
   }
-  perReport.set(mode, scale);
+  perReport.set(key, scale);
   return scale;
 }
 

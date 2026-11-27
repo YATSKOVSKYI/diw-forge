@@ -536,38 +536,163 @@ impl<'a> NodalField<'a> {
         None
     }
 
-    /// Like [`Self::sample`] but snaps to a nearby in-domain point so surface
-    /// vertices sitting fractionally outside still get a colour (no holes).
+    /// Like [`Self::sample`], but a point outside the meshed body takes the
+    /// value at the nearest point of the body (up to [`NEAREST_CELLS`] cells
+    /// away), so the smooth surface of the real filaments is coloured
+    /// everywhere.
+    ///
+    /// The voxel or tet body only approximates the filaments: on curved faces
+    /// and at the necks between layers many surface vertices lie outside it,
+    /// often by more than half a cell. Probing a few offsets of h/2 left them
+    /// without a value, and they were drawn as the bottom of the scale — blue
+    /// streaks in the middle of a 0.5 V region.
     fn sample_or_nearest(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
         if let Some(s) = self.sample(p) {
             return Some(s);
         }
-        let h = self.mesh.h;
-        let mut best: Option<([f64; 3], f64)> = None;
+        if self.mesh.tets.is_empty() {
+            self.nearest_hex(p)
+        } else {
+            self.nearest_tet(p)
+        }
+    }
+
+    /// Cells of the grid around `p` (Chebyshev radius ≤ NEAREST_CELLS), as
+    /// in-range `(i, j, k)`.
+    fn cells_around(&self, p: [f32; 3]) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+        let m = self.mesh;
+        let c = [
+            ((p[0] - m.origin[0]) / m.h).floor() as i64,
+            ((p[1] - m.origin[1]) / m.h).floor() as i64,
+            ((p[2] - m.origin[2]) / m.h).floor() as i64,
+        ];
+        let r = NEAREST_CELLS;
+        let dims = [m.dims[0] as i64, m.dims[1] as i64, m.dims[2] as i64];
+        (-r..=r).flat_map(move |dk| {
+            (-r..=r).flat_map(move |dj| {
+                (-r..=r).filter_map(move |di| {
+                    let (i, j, k) = (c[0] + di, c[1] + dj, c[2] + dk);
+                    if i < 0 || j < 0 || k < 0 || i >= dims[0] || j >= dims[1] || k >= dims[2] {
+                        None
+                    } else {
+                        Some((i as usize, j as usize, k as usize))
+                    }
+                })
+            })
+        })
+    }
+
+    fn nearest_hex(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
+        let m = self.mesh;
+        let h = m.h;
+        let (nx, ny) = (m.dims[0], m.dims[1]);
+        let mut best: Option<[f32; 3]> = None;
+        let mut best_d = f32::MAX;
+        for (i, j, k) in self.cells_around(p) {
+            if m.cell_element[(k * ny + j) * nx + i] < 0 {
+                continue;
+            }
+            // Closest point of the cell box, kept a hair inside the cell so
+            // `sample_hex` resolves to this cell.
+            let lo = [
+                m.origin[0] + i as f32 * h,
+                m.origin[1] + j as f32 * h,
+                m.origin[2] + k as f32 * h,
+            ];
+            let eps = 1e-3 * h;
+            let q = [
+                p[0].clamp(lo[0] + eps, lo[0] + h - eps),
+                p[1].clamp(lo[1] + eps, lo[1] + h - eps),
+                p[2].clamp(lo[2] + eps, lo[2] + h - eps),
+            ];
+            let d = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2);
+            if d < best_d {
+                best_d = d;
+                best = Some(q);
+            }
+        }
+        best.and_then(|q| self.sample_hex(q))
+    }
+
+    fn nearest_tet(&self, p: [f32; 3]) -> Option<([f64; 3], f64)> {
+        let m = self.mesh;
+        let (nx, ny) = (m.dims[0], m.dims[1]);
+        let pd = [p[0] as f64, p[1] as f64, p[2] as f64];
+        let mut best: Option<(usize, [f64; 4])> = None;
         let mut best_d = f64::MAX;
-        for di in -1i32..=1 {
-            for dj in -1i32..=1 {
-                for dk in -1i32..=1 {
-                    if di == 0 && dj == 0 && dk == 0 {
-                        continue;
+        for (i, j, k) in self.cells_around(p) {
+            let cell = (k * ny + j) * nx + i;
+            let (start, end) = (
+                self.tet_bin_offsets[cell] as usize,
+                self.tet_bin_offsets[cell + 1] as usize,
+            );
+            for idx in start..end {
+                let ti = self.tet_bin_indices[idx] as usize;
+                let t = &m.tets[ti];
+                let pts = [
+                    f3(m.nodes[t[0] as usize]),
+                    f3(m.nodes[t[1] as usize]),
+                    f3(m.nodes[t[2] as usize]),
+                    f3(m.nodes[t[3] as usize]),
+                ];
+                let Some(w) = tet_bary_clamped(pd, pts) else { continue };
+                let mut q = [0.0f64; 3];
+                for a in 0..4 {
+                    for c in 0..3 {
+                        q[c] += w[a] * pts[a][c];
                     }
-                    let q = [
-                        p[0] + di as f32 * h * 0.5,
-                        p[1] + dj as f32 * h * 0.5,
-                        p[2] + dk as f32 * h * 0.5,
-                    ];
-                    if let Some(s) = self.sample(q) {
-                        let d = (di * di + dj * dj + dk * dk) as f64;
-                        if d < best_d {
-                            best = Some(s);
-                            best_d = d;
-                        }
-                    }
+                }
+                let d = (q[0] - pd[0]).powi(2) + (q[1] - pd[1]).powi(2) + (q[2] - pd[2]).powi(2);
+                if d < best_d {
+                    best_d = d;
+                    best = Some((ti, w));
                 }
             }
         }
-        best
+        let (ti, w) = best?;
+        let t = &m.tets[ti];
+        let mut jv = [0.0f64; 3];
+        let mut vv = 0.0f64;
+        for a in 0..4 {
+            let nid = t[a] as usize;
+            jv[0] += self.jn[nid][0] * w[a];
+            jv[1] += self.jn[nid][1] * w[a];
+            jv[2] += self.jn[nid][2] * w[a];
+            vv += self.vn[nid] * w[a];
+        }
+        Some((jv, vv))
     }
+}
+
+/// How far (in cells) a surface point may lie outside the meshed body and still
+/// take its value from the nearest point of the body. Three cells cover the
+/// voxel staircase on a filament of a few cells across without reaching into a
+/// neighbouring filament of another layer.
+const NEAREST_CELLS: i64 = 3;
+
+/// Barycentric weights of the point of tet `pts` nearest to `p`, approximated
+/// by clamping negative weights to zero and renormalising.
+fn tet_bary_clamped(p: [f64; 3], pts: [[f64; 3]; 4]) -> Option<[f64; 4]> {
+    let v0 = sub(pts[1], pts[0]);
+    let v1 = sub(pts[2], pts[0]);
+    let v2 = sub(pts[3], pts[0]);
+    let vp = sub(p, pts[0]);
+    let det = dot(v0, cross(v1, v2));
+    if det.abs() < 1e-18 {
+        return None;
+    }
+    let b1 = dot(vp, cross(v1, v2)) / det;
+    let b2 = dot(v0, cross(vp, v2)) / det;
+    let b3 = dot(v0, cross(v1, vp)) / det;
+    let mut w = [1.0 - b1 - b2 - b3, b1, b2, b3];
+    for x in w.iter_mut() {
+        *x = x.max(0.0);
+    }
+    let s: f64 = w.iter().sum();
+    if s <= 0.0 {
+        return None;
+    }
+    Some([w[0] / s, w[1] / s, w[2] / s, w[3] / s])
 }
 
 
@@ -607,9 +732,9 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// Sample (potential, |J|) at arbitrary query points — used to colour the real
-/// smooth scaffold mesh with the FEM field (contour-accurate rainbow) and to
-/// fill the cut-plane cross-section.  Points outside the body return `NaN` so
-/// the caller can make them transparent.
+/// smooth scaffold mesh with the FEM field (contour-accurate rainbow).  A point
+/// outside the meshed body takes the value of the nearest point of the body
+/// within `NEAREST_CELLS` cells; farther points return `NaN`.
 pub fn sample_points(
     mesh: &FemMesh,
     v: &[f64],

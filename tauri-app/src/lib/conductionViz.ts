@@ -26,7 +26,10 @@ import { getColormap, unitArrowGeometry, type Rgb } from "@/lib/ansysViz";
 import {
   AXIS_INDEX,
   bandColor,
+  effectiveColormap,
   effectiveLevels,
+  isLoadView,
+  LOAD_DEAD,
   markedContacts,
   scalePosition,
   type CondField,
@@ -382,6 +385,8 @@ export class ConductionOverlay {
   ) {
     this.clear();
     this.palette = PALETTE[theme];
+    const loadView = isLoadView(opts.mode, opts.colormap);
+    opts = { ...opts, colormap: effectiveColormap(opts.mode, opts.colormap) };
     const neutral = srgb(this.palette.neutral);
     const axis = AXIS_INDEX[field.axis];
     const edges = new Edges(field, axis, scales.densityFactor);
@@ -399,7 +404,7 @@ export class ConductionOverlay {
     // plain, as the backdrop of the contacts.
     if (model) {
       const plain = !opts.tint || opts.mode === "bottlenecks";
-      this.buildSurface(edges, model, opts, scales, d, lo, hi, lut, plain);
+      this.buildSurface(edges, model, opts, scales, d, lo, hi, lut, plain, loadView);
     }
     // Animation moves the arrows, so asking for it shows them.  The
     // contact-loss view is about the contacts: no arrows over its backdrop.
@@ -420,6 +425,7 @@ export class ConductionOverlay {
           scaleMax: scales.current.max,
           color: new THREE.Color().setRGB(neutral[0], neutral[1], neutral[2], THREE.SRGBColorSpace),
           xray: opts.xray,
+          spacing: opts.arrowSpacing,
         },
       );
       if (flow) {
@@ -526,6 +532,7 @@ export class ConductionOverlay {
     hi: Rgb,
     lut: THREE.Texture,
     plain: boolean,
+    load = false,
   ) {
     const position = model.getAttribute("position") as THREE.BufferAttribute | undefined;
     if (!position || edges.count === 0) return;
@@ -564,7 +571,10 @@ export class ConductionOverlay {
           break;
         }
         default:
-          scalar[i] = scalePosition(scales.current, edges.value[e]);
+          // Filament load: a filament carrying no current keeps the plain
+          // part colour (shown as "no current" under the bar) instead of the
+          // deep blue of the scale, so dead material does not catch the eye.
+          scalar[i] = load && edges.value[e] < LOAD_DEAD ? -1 : scalePosition(scales.current, edges.value[e]);
       }
     }
 
@@ -583,7 +593,11 @@ export class ConductionOverlay {
       uniforms: {
         uLut: { value: lut },
         uLevels: { value: opts.levels >= 2 ? Math.round(opts.levels) : 0 },
-        uNoData: { value: new THREE.Color().setRGB(NO_DATA[0], NO_DATA[1], NO_DATA[2], THREE.SRGBColorSpace) },
+        uNoData: {
+          value: load
+            ? new THREE.Color(this.palette.part)
+            : new THREE.Color().setRGB(NO_DATA[0], NO_DATA[1], NO_DATA[2], THREE.SRGBColorSpace),
+        },
         uPlain: { value: plain ? 1 : 0 },
         uPartColor: { value: new THREE.Color(this.palette.part) },
         uOpacity: { value: opacity },

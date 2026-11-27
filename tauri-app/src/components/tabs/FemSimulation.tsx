@@ -637,7 +637,7 @@ export function FemSimulation() {
     const entries: FemLegendEntry[] = [];
     if (vizOpts.showPotential || (cut.enabled && cut.showScalar)) {
       entries.push({
-        title: "Potential V",
+        title: t("fem_sim.legend_potential"),
         kind: "rainbow",
         min: result.potential_range[0],
         max: result.potential_range[1],
@@ -652,21 +652,21 @@ export function FemSimulation() {
       unit: "A/mm²",
     });
     if (vizOpts.showVectors) {
-      if (vizOpts.vectorColorMode === "magnitude") entries.push(jMagBar("Current density |J| (vectors)"));
+      if (vizOpts.vectorColorMode === "magnitude") entries.push(jMagBar(t("fem_sim.legend_j_vectors")));
       else if (vizOpts.vectorColorMode === "direction")
-        entries.push({ title: "J direction (vectors)", kind: "direction" });
-      else entries.push({ title: "J vectors", kind: "fixed", color: vizOpts.vectorColor });
+        entries.push({ title: t("fem_sim.legend_j_direction"), kind: "direction" });
+      else entries.push({ title: t("fem_sim.legend_j_fixed"), kind: "fixed", color: vizOpts.vectorColor });
     }
     if (vizOpts.showStreamlines) {
       if (vizOpts.streamlineColorMode === "fixed")
-        entries.push({ title: "Streamlines", kind: "fixed", color: vizOpts.streamlineColor });
-      else entries.push(jMagBar("Streamlines |J|"));
+        entries.push({ title: t("fem_sim.legend_streamlines"), kind: "fixed", color: vizOpts.streamlineColor });
+      else entries.push(jMagBar(t("fem_sim.legend_streamlines_j")));
     }
     if (cut.enabled && cut.showVectors && !vizOpts.showVectors) {
-      entries.push(jMagBar("Cut-plane |J|"));
+      entries.push(jMagBar(t("fem_sim.legend_cut_j")));
     }
     setFemLegend(entries);
-  }, [result, vizOpts, cut, setFemLegend]);
+  }, [result, vizOpts, cut, setFemLegend, t]);
 
   async function onImportStep() {
     setError(null);
