@@ -22,12 +22,15 @@ The <span class="n">1</span> **Figures** tab turns the active structure into a f
 | Front — *H*, *h*<sub>ℓ</sub>, *d* | Side view with height, layer height and diameter. |
 | Isometric | 3D view of the part. |
 | Combined (a, b) | Top and front views as panels (a) and (b). |
-| Layer-by-Layer | Each layer on its own. |
-| Assembly Sequence | How the layers stack up. |
-| Boundary conditions (a, b) | Part with electrodes and the applied potentials. |
-| FEM section | Cross-section of the solved field. Needs FEM results. |
-| Current field (network model) | Current distribution from the effective-conductivity model. |
+| Layer-by-Layer | The part built up in three stages: (a) the first layer, (b) up to the middle layer, (c) complete, with the cut layers hatched. |
+| Assembly Sequence | Preparation of the FEM model: (a) the terminal units beyond the cutting planes are removed, (b) the silver plates are brought to the cut faces, (c) the assembled model. |
+| Boundary conditions (a, b) | The solved domain: the part with its electrodes and the applied potentials, the air region and its insulated boundary. |
+| Current field (network model) | The filament load *j*/*J*<sub>0</sub> from the conductivity estimate, with arrows giving the direction of the current. |
 | Process scheme | Schematic of the DIW process. |
+
+### Current field
+
+The current-field figure uses the settings of **Current field** in the viewport ([Build](/tabs/build/#current-field-in-the-viewport)): the quantity, the colour map, the arrows and the view (isometric, top or front). The colour bar names the load scale — *even share*, *2× even share*, *no current* — and reports σ<sub>eff</sub>/σ<sub>s</sub>, the current axis and the maximum load. A figure draws fewer arrows than the viewport, one about every 8 filament diameters, so the colours stay readable. The top view shows the direction of the current best; in the isometric view the arrows of the hidden layers would pile up.
 
 ## <span class="n">3</span> Look
 
@@ -46,9 +49,13 @@ Set the text size in points to the size you want in print; the export keeps it.
 
 <Shot src={exportShot} alt="Figure export buttons" side />
 
-- <span class="n">1</span> **Download SVG (editable vector)** — every line and label stays editable in Inkscape or Illustrator.
-- <span class="n">2</span> **Download PNG (transparent)** — rasterised at the **Raster density** you choose: 150, 300, 600 or 1200 dpi.
-- <span class="n">3</span> **PowerPoint (.pptx)** — a slide with the figure. *Editable shapes* turns every line, arrow and label into a PowerPoint object; *Picture* inserts an image. Set **Figure width on the slide** to the printed width, and PowerPoint shows the printed font sizes.
+<span class="n">1</span> **Export** sets the options of the files: the **Raster density** of the PNG (150, 300, 600 or 1200 dpi) and the **PowerPoint content** — *Editable shapes* turns every line, arrow and label into a PowerPoint object, *Picture* inserts an image. Set **Figure width on the slide, mm** to the printed width, and PowerPoint shows the printed font sizes.
+
+The buttons are pinned under the inspector, so they stay in view however far you scroll:
+
+- <span class="n">2</span> **SVG** — editable vector: every line and label stays editable in Inkscape or Illustrator.
+- <span class="n">3</span> **PNG** — transparent raster at the chosen density.
+- <span class="n">4</span> **PPTX** — a PowerPoint slide with the figure.
 
 <div class="clear"></div>
 

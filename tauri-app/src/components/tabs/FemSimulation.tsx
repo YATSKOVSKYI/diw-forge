@@ -1353,7 +1353,7 @@ export function FemSimulation() {
           {/* Headline electrical figures */}
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-lg border border-primary/20 bg-primary/5 p-2">
-              <div className="text-[9px] uppercase tracking-wider text-primary/80 flex items-center gap-1">
+              <div className="text-[10.5px] text-primary/90 flex items-center gap-1">
                 <Zap className="w-3 h-3" /> {t("fem_sim.resistance")}
               </div>
               <div className="text-[13px] font-mono font-semibold text-foreground mt-0.5">
@@ -1361,10 +1361,12 @@ export function FemSimulation() {
               </div>
             </div>
             <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-2">
-              <div className="text-[9px] uppercase tracking-wider text-emerald-400/80">{t("fem_sim.sigma_eff")}</div>
+              {/* No uppercase: it turned σ_eff into "Σ_EFF". */}
+              <div className="text-[10.5px] text-emerald-700 dark:text-emerald-400"><MathText>{t("fem_sim.sigma_eff")}</MathText></div>
               <div className="text-[13px] font-mono font-semibold text-foreground mt-0.5">
                 {eng(result.effective_conductivity, "S/mm")}
               </div>
+              <div className="text-[10.5px] font-mono text-muted-foreground">= {(result.effective_conductivity * 1000).toPrecision(4)} S/m</div>
             </div>
           </div>
 

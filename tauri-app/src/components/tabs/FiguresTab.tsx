@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { MathText } from "@/lib/mathText";
 import {
   Grid2x2, Rows3, Box, Columns2, Download, FileImage, AlertCircle, CheckCircle2,
-  Layers, Scissors, Waves, Presentation, Zap, Cuboid, FlaskConical,
+  Layers, Scissors, Presentation, Zap, Cuboid, FlaskConical,
 } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Section } from "@/components/ui/Section";
@@ -60,7 +60,6 @@ const TYPES: { key: FigType; Icon: typeof Grid2x2 }[] = [
   { key: "layer_by_layer", Icon: Layers },
   { key: "assembly",       Icon: Scissors },
   { key: "domain",         Icon: Cuboid },
-  { key: "fem",            Icon: Waves },
   { key: "conduction",     Icon: Zap },
   { key: "scheme",         Icon: FlaskConical },
 ];

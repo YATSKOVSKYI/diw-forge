@@ -32,6 +32,7 @@ export default defineConfig({
           items: [
             { slug: 'start/interface' },
             { slug: 'start/first-scaffold' },
+            { slug: 'start/paper-workflow' },
           ],
         },
         {

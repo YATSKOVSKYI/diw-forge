@@ -78,7 +78,6 @@ Modelling a direct-ink-written lattice for simulation usually means drawing hund
 
 ### Simulation
 - Built-in **DC conduction FEM** (voxel-hex or tetrahedral mesh): resistance, total current, σ<sub>eff</sub>, potential and current-density fields, streamlines and cut planes.
-- **ANSYS results viewer** for Maxwell DC Conduction field exports: arrows, streamlines and slices on the native export grid, with charge-conservation checks — nothing interpolated into air.
 - **DIW print playback** with an animated syringe to check move order and travel before printing.
 
 ### Publication figures

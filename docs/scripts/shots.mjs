@@ -25,6 +25,11 @@
 
 export const VIEWPORT = { width: 1440, height: 900, scale: 2 };
 
+// Run once per language before the shots: open the project of as-printed
+// lattices (graphite, measured sizes) so no shot shows the default part.
+// Structures: 0 diamond, 1 orthogonal grid, 2 honeycomb.
+export const SETUP = [{ project: 'as-printed.json' }];
+
 // Common clips: the inspector with the activity bar (first shot of a tab, so
 // the reader sees which tab is open), or the inspector alone (deeper shots).
 const PAD = [8, 8, 8, 8];
@@ -39,7 +44,7 @@ export const shots = [
   // ── Getting started ────────────────────────────────────────────────────────
   {
     id: 'interface-overview',
-    steps: [{ tab: 'scaffold' }, { generate: true }, { scrollInspector: 0 }],
+    steps: [{ structure: 0 }, { tab: 'scaffold' }, { scrollInspector: 0 }, { frame: true }],
     callouts: [
       { n: 1, target: { doc: 'topbar' }, badge: 'c', offset: [-120, 0] },
       { n: 2, target: { doc: 'structurebar' }, badge: 'c' },
@@ -52,7 +57,7 @@ export const shots = [
   },
   {
     id: 'build-tab',
-    steps: [{ tab: 'scaffold' }, { scrollInspector: 0 }],
+    steps: [{ structure: 1 }, { tab: 'scaffold' }, { scrollInspector: 0 }],
     callouts: [
       { n: 1, target: { tab: 'scaffold' }, badge: 'tr' },
       { n: 2, target: card('scaffold.topology'), badge: 'tr' },
@@ -79,7 +84,7 @@ export const shots = [
   },
   {
     id: 'generated-model',
-    steps: [{ tab: 'scaffold' }, { generate: true }],
+    steps: [{ structure: 1 }, { tab: 'scaffold' }, { frame: true }],
     callouts: [
       { n: 1, target: { css: 'canvas' }, box: false, badge: 'c', offset: [180, -40] },
       { n: 2, target: { doc: 'structurebar' }, badge: 'c' },
@@ -100,7 +105,8 @@ export const shots = [
   // ── File ───────────────────────────────────────────────────────────────────
   {
     id: 'file-tab',
-    steps: [{ tab: 'file' }, { scrollInspector: 0 }],
+    // (the shots from here on use the diamond lattice)
+    steps: [{ structure: 0 }, { tab: 'file' }, { scrollInspector: 0 }],
     callouts: [
       { n: 1, target: { tab: 'file' }, badge: 'tr' },
       { n: 2, target: card('file.project_file'), badge: 'tr' },
@@ -203,7 +209,7 @@ export const shots = [
   // ── Figures ────────────────────────────────────────────────────────────────
   {
     id: 'figures-overview',
-    steps: [{ tab: 'figures' }, { scrollInspector: 0 }, { waitGone: 'figures.look_building', wait: 2500 }],
+    steps: [{ generate: true }, { tab: 'figures' }, { scrollInspector: 0 }, { waitGone: 'figures.look_building', wait: 2500 }],
     callouts: [
       { n: 1, target: { tab: 'figures' }, badge: 'tr' },
       { n: 2, target: card('figures.figure_type'), badge: 'tr' },
@@ -213,13 +219,15 @@ export const shots = [
   },
   {
     id: 'figures-export',
-    steps: [{ tab: 'figures' }, { scrollTo: card('figures.export') }],
+    steps: [{ generate: true }, { tab: 'figures' }, { waitGone: 'figures.look_building', wait: 3000 }, { scrollTo: card('figures.export') }],
+    // The downloads sit in the pinned bar under the inspector (labels SVG / PNG / PPTX).
     callouts: [
-      { n: 1, target: button('figures.download_svg'), badge: 'tr' },
-      { n: 2, target: button('figures.download_png'), badge: 'tr' },
-      { n: 3, target: button('figures.download_pptx'), badge: 'tr' },
+      { n: 1, target: card('figures.export'), badge: 'tr' },
+      { n: 2, target: { css: '[data-doc="inspector-footer"] button:nth-of-type(1)' }, badge: 'tr' },
+      { n: 3, target: { css: '[data-doc="inspector-footer"] button:nth-of-type(2)' }, badge: 'tr' },
+      { n: 4, target: { css: '[data-doc="inspector-footer"] button:nth-of-type(3)' }, badge: 'tr' },
     ],
-    clip: panel({ below: 420 }),
+    clip: panel({ below: 24 }),
   },
 
   // ── Substrate ──────────────────────────────────────────────────────────────
@@ -251,20 +259,9 @@ export const shots = [
     steps: [{ tab: 'fem' }, { scrollTo: button('fem_sim.run_simulation'), offset: 520 }],
     callouts: [
       { n: 1, target: button('fem_sim.run_simulation'), badge: 'tr' },
-      { n: 2, target: button('fem_sim.generate_mesh'), badge: 'tr' },
+      { n: 2, target: button('fem_sim.mesh_only'), badge: 'tr' },
     ],
     clip: panel({ above: 520, below: 60 }),
-  },
-
-  // ── Results ────────────────────────────────────────────────────────────────
-  {
-    id: 'results-tab',
-    steps: [{ tab: 'results' }],
-    callouts: [
-      { n: 1, target: { tab: 'results' }, badge: 'tr' },
-      { n: 2, target: button('resg.link_folder'), badge: 'tr' },
-    ],
-    clip: withTabs({ below: 260 }),
   },
 
   // ── Settings ───────────────────────────────────────────────────────────────
@@ -293,7 +290,119 @@ export const shots = [
   // en/readme-model, readme-topologies, readme-fem and readme-figures show the
   // as-printed specimens (graphite, silver electrodes, camera centred by hand)
   // and are not regenerated here. ru/zh readme-model are still taken below.
-  { id: 'readme-model', langs: ['ru', 'zh'], steps: [{ tab: 'scaffold' }, { generate: true }, { scrollInspector: 0 }], callouts: [] },
+  { id: 'readme-model', langs: ['ru', 'zh'], steps: [{ structure: 0 }, { tab: 'scaffold' }, { scrollInspector: 0 }, { frame: true }], callouts: [] },
+
+  // ── The paper's workflow, on the as-printed specimens (start/paper-workflow) ─
+  // The project holds the three heat-treated specimens of the topology study
+  // with their measured envelopes; every shot below works on the diamond.
+  {
+    id: 'paper-build',
+    steps: [{ structure: 0 }, { tab: 'scaffold' }, { scrollTo: card('scaffold.structure') }],
+    callouts: [{ n: 1, target: card('scaffold.structure'), badge: 'tr' }],
+    clip: panel(),
+  },
+  {
+    id: 'paper-filament',
+    steps: [{ tab: 'scaffold' }, { scrollTo: card('scaffold.filament') }],
+    callouts: [{ n: 1, target: card('scaffold.filament'), badge: 'tr' }],
+    clip: panel(),
+  },
+  {
+    id: 'paper-layers',
+    steps: [{ tab: 'scaffold' }, { scrollTo: card('scaffold.layers_title') }],
+    callouts: [{ n: 1, target: card('scaffold.layers_title'), badge: 'tr' }],
+    clip: panel(),
+  },
+  {
+    id: 'paper-estimate',
+    steps: [
+      { tab: 'scaffold' },
+      { eval: async () => {
+        const A = window.__diwDocs.useApp; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        A.getState().setCondViz({ enabled: true, tint: true, opacity: 1, arrows: false, flow: false, necks: false, xray: false,
+          electrodes: true, labels: true, legend: true, colormap: 'load', levels: 0, mode: 'current' });
+        await sleep(1500);
+        [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'ISO')?.click();
+        await sleep(1500);
+        // The top-bar Fit button frames the model in the visible part of the viewport.
+        [...document.querySelectorAll('[data-doc="topbar"] button')].pop()?.click();
+        await sleep(1500);
+      } },
+      { scrollTo: card('cond.title') },
+    ],
+    callouts: [
+      { n: 1, target: label('cond.title'), badge: 'r', offset: [14, 0] },
+      { n: 2, target: { key: 'cond.toggle', exact: true }, badge: 'tr' },
+      { n: 3, target: { css: 'canvas' }, box: false, badge: 'c', offset: [120, -200] },
+    ],
+  },
+  {
+    id: 'paper-advisor',
+    steps: [{ tab: 'scaffold' }, { scrollTo: label('cond.sec_changes'), offset: 16 }],
+    callouts: [{ n: 1, target: label('cond.sec_changes'), badge: 'r', offset: [14, 0] }],
+    clip: panel({ below: 420 }),
+  },
+  {
+    id: 'paper-export',
+    steps: [
+      { eval: () => window.__diwDocs.useApp.getState().setCondViz({ enabled: false }) },
+      { tab: 'export' },
+      { scrollTo: label('export.combine_union'), offset: 150 },
+      { click: label('export.combine_union') },
+      { click: label('export.trim_terminals') },
+      { click: label('export.imprint_contacts') },
+    ],
+    callouts: [
+      { n: 1, target: label('export.combine_union', { up: 2 }), badge: 'tr' },
+      { n: 2, target: label('export.add_electrodes', { up: 2 }), badge: 'tr' },
+      { n: 3, target: label('export.trim_terminals', { up: 2 }), badge: 'tr' },
+      { n: 4, target: label('export.imprint_contacts', { up: 2 }), badge: 'tr' },
+      { n: 5, target: button('export.export_brep_step'), badge: 'tr' },
+    ],
+    clip: panel({ above: 40, below: 40 }),
+  },
+  {
+    id: 'paper-fem',
+    steps: [
+      { tab: 'fem' },
+      { scrollTo: label('fem.trim_terminals'), offset: 120 },
+      { click: label('fem.trim_terminals') },
+      { scrollTo: label('fem_sim.mesh_resolution'), offset: 120 },
+      { setNumber: { target: label('fem_sim.mesh_resolution'), value: 0.05 } },
+      { click: button('fem_sim.run_simulation'), wait: 2000 },
+      { eval: async () => {
+        const S = () => window.__diwDocs.useApp.getState(); const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        for (let i = 0; i < 300 && S().femProgress?.active; i++) await sleep(1000);
+        await sleep(2500);
+        [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'ISO')?.click();
+        await sleep(1500);
+        // The top-bar Fit button frames the model in the visible part of the viewport.
+        [...document.querySelectorAll('[data-doc="topbar"] button')].pop()?.click();
+        await sleep(1500);
+      } },
+      { click: label('fem_sim.current_density'), wait: 2500 },
+      { scrollTo: label('fem_sim.results'), offset: 16 },
+    ],
+    callouts: [
+      { n: 1, target: label('fem_sim.results'), badge: 'r', offset: [14, 0] },
+      { n: 2, target: { css: 'canvas' }, box: false, badge: 'c', offset: [120, -200] },
+    ],
+  },
+  {
+    id: 'paper-figures',
+    steps: [
+      { eval: () => window.__diwDocs.useApp.getState().setCondViz({ enabled: true, tint: true, opacity: 1, arrows: true, xray: true,
+        flow: false, necks: false, electrodes: true, labels: true, legend: true, colormap: 'load', levels: 0, mode: 'current',
+        figView: 'top', figCaption: true }) },
+      { tab: 'figures' }, { scrollInspector: 0 },
+      { click: button('figures.type_conduction'), wait: 1500 },
+      { waitGone: 'figures.look_building', wait: 4000 },
+    ],
+    callouts: [
+      { n: 1, target: button('figures.type_conduction'), badge: 'tr' },
+      { n: 2, target: { doc: 'figuresview' }, box: false, badge: 'c', offset: [190, -300] },
+    ],
+  },
 
   // ── Dialogs and modes last: they change the window for later shots ─────────
   {

@@ -484,11 +484,51 @@ export class ThreeScene {
   }
 
   /** Recompute the orthographic frustum from the canvas aspect + orthoHalfH. */
+  /** Lens shift off (e.g. for a centre-cropped thumbnail). */
+  private noViewShift = false;
+
+  /**
+   * Width (CSS px) of the inspector covering the left of the canvas. The
+   * viewport runs on behind the inspector, so the camera's target is drawn at
+   * the centre of the part left uncovered, not at the centre of the canvas.
+   */
+  private coveredLeft(): number {
+    if (this.noViewShift) return 0;
+    const canvas = this.renderer?.domElement;
+    const panel = canvas?.ownerDocument.querySelector('[data-doc="inspector"]');
+    if (!canvas || !panel) return 0;
+    const c = canvas.getBoundingClientRect();
+    const r = panel.getBoundingClientRect();
+    if (r.width === 0 || r.right <= c.left || c.width === 0) return 0;
+    return Math.min(c.width * 0.6, r.right - c.left);
+  }
+
+  /** Height (CSS px) of the bottom toolbar over the canvas, likewise. */
+  private coveredBottom(): number {
+    if (this.noViewShift) return 0;
+    const canvas = this.renderer?.domElement;
+    const bar = canvas?.ownerDocument.querySelector('[data-doc="transformbar"]');
+    if (!canvas || !bar) return 0;
+    const c = canvas.getBoundingClientRect();
+    const r = bar.getBoundingClientRect();
+    if (r.height === 0 || r.top >= c.bottom || c.height === 0) return 0;
+    return Math.min(c.height * 0.3, c.bottom - r.top);
+  }
+
   private updateOrthoFrustum(aspect: number) {
     const halfH = this.orthoHalfH;
     const halfW = halfH * aspect;
     this.camera.left = -halfW;
     this.camera.right = halfW;
+    // Shift the picture so the target sits mid-way across the uncovered part.
+    // A view offset is in pixels, so the target stays put while zooming.
+    const rect = this.renderer?.domElement.getBoundingClientRect();
+    const covered = this.coveredLeft();
+    const below = this.coveredBottom();
+    if (rect && (covered > 0 || below > 0)) {
+      this.camera.setViewOffset(rect.width, rect.height, -covered / 2, below / 2, rect.width, rect.height);
+    }
+    else this.camera.clearViewOffset();
     this.camera.top = halfH;
     this.camera.bottom = -halfH;
     this.camera.updateProjectionMatrix();
@@ -2061,6 +2101,9 @@ export class ThreeScene {
    * back-buffer is only valid right after a `render()` call (before compositing).
    */
   captureThumbnail(outW = 192, outH = 120): string | null {
+    // The thumbnail crops the centre of the canvas: render it unshifted.
+    this.noViewShift = true;
+    this.resize();
     try {
       this.renderer.render(this.scene, this.camera);
       const src = this.renderer.domElement;
@@ -2094,6 +2137,9 @@ export class ThreeScene {
       return off.toDataURL("image/jpeg", 0.78);
     } catch {
       return null;
+    } finally {
+      this.noViewShift = false;
+      this.resize();
     }
   }
 

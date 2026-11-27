@@ -3,7 +3,6 @@ import { motion } from "framer-motion";
 import {
   FileText, Palette, Settings, Code2, Upload,
   Wrench, GlassWater, PlayCircle, Cpu, Table2, Images,
-  BarChart4,
 } from "lucide-react";
 import { type Tab } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -25,7 +24,6 @@ const TABS: TabDef[] = [
   { key: "substrate", Icon: GlassWater },
   { key: "simulate",  Icon: PlayCircle },
   { key: "fem",       Icon: Cpu        },
-  { key: "results",   Icon: BarChart4  },
 ];
 
 export function ActivityBar() {

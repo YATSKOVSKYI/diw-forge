@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { shots, VIEWPORT } from './shots.mjs';
+import { shots, VIEWPORT, SETUP } from './shots.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
@@ -226,8 +226,69 @@ async function runStep(step, strings) {
   } else if (step.sleep) {
     await sleep(step.sleep);
   } else if (step.eval) {
-    await evaluate(step.eval);
+    await evaluate(step.eval, ...(step.args ?? []));
     await sleep(step.wait ?? 300);
+  } else if (step.project) {
+    // Open a project from scripts/projects and generate every structure in it,
+    // ending on the first (needs a build made with VITE_DOCS_AUTOMATION=1).
+    const project = JSON.parse(fs.readFileSync(path.join(here, 'projects', step.project), 'utf8'));
+    await evaluate(async (p) => {
+      const A = window.__diwDocs.useApp; const S = () => A.getState();
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      S().loadProject(p);
+      S().setRender({ show_fps: false });
+      S().setTab('scaffold');
+      await sleep(800);
+      const ids = S().structures.map((s) => s.id);
+      for (const id of [...ids.slice(1), ids[0]]) {
+        S().selectStructure(id);
+        await sleep(1200);
+        document.querySelector('[data-doc="inspector-footer"] button')?.click();
+        const t0 = Date.now();
+        while (Date.now() - t0 < 120000) {
+          await sleep(500);
+          if (S().parsed?.segments?.length && !/Building|Строит|构建/.test(document.body.innerText)) break;
+        }
+        await sleep(1500);
+      }
+      A.setState({ projectDirty: false });
+    }, project);
+    await sleep(step.wait ?? 1500);
+  } else if (step.structure != null) {
+    // Make structure N of the project active and wait for its model.
+    await evaluate(async (i) => {
+      const A = window.__diwDocs.useApp; const S = () => A.getState();
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const id = S().structures[i]?.id;
+      if (!id || S().activeId === id) return;
+      S().selectStructure(id);
+      await sleep(800);
+      const t0 = Date.now();
+      while (Date.now() - t0 < 60000 && /Building|Строит|构建/.test(document.body.innerText)) await sleep(300);
+      await sleep(1200);
+    }, step.structure);
+  } else if (step.frame) {
+    // Isometric view, framed by the top-bar Fit button (it centres the model
+    // in the part of the viewport the inspector does not cover).
+    await evaluate(async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'ISO')?.click();
+      await sleep(1500);
+      [...document.querySelectorAll('[data-doc="topbar"] button')].pop()?.click();
+      await sleep(1800);
+    });
+  } else if (step.setNumber) {
+    // Type a value into the number field next to a label, then commit it.
+    await resolve(step.setNumber.target, strings);
+    await evaluate((v) => {
+      let row = window.__docEl, input = null;
+      for (let k = 0; k < 6 && row && !input; k++) { row = row.parentElement; input = row?.querySelector('input:not([type=range]):not([type=checkbox])'); }
+      if (!input) throw new Error('no number field');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      input.focus(); set.call(input, String(v)); input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); input.blur();
+    }, step.setNumber.value);
+    await sleep(step.wait ?? 400);
   }
 }
 
@@ -295,6 +356,8 @@ try {
       throw new Error('the app UI did not appear within 2 minutes');
     }
     await sleep(800);
+    // Every shot works on the same project: the as-printed lattices of the paper.
+    for (const step of SETUP ?? []) await runStep(step, strings);
     for (const shot of shots) {
       if (only.length && !only.includes(shot.id)) continue;
       if (shot.langs && !shot.langs.includes(lang)) continue;

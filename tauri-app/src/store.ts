@@ -962,7 +962,8 @@ export const useApp = create<AppState>((set, get) => ({
       render: s.render,
       transform: active.transform ?? DEFAULT_TRANSFORM,
       substrate: settings?.substrate ?? s.substrate,
-      tab: settings?.tab !== "settings" ? (settings?.tab ?? s.tab) : s.tab,
+      // Settings and the withdrawn Results tab never reopen as the start tab.
+      tab: settings?.tab && settings.tab !== "settings" && (settings.tab as string) !== "results" ? settings.tab : s.tab,
       theme: s.theme,
       projectName: settings?.projectName ?? s.projectName,
       showGrid: s.showGrid,

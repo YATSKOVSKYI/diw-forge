@@ -1,6 +1,6 @@
 ---
 title: 第一个支架
-description: 约五分钟内生成 20 × 20 mm 正交点阵并导出为 STEP 实体。
+description: 约五分钟内构建一个与真实研究相同的 14 × 14 mm、十二层正交点阵，并导出为 STEP 实体。
 sidebar:
   order: 2
 ---
@@ -13,7 +13,7 @@ import buildGenerate from '../../../../assets/shots/zh/build-generate.png';
 import generated from '../../../../assets/shots/zh/generated-model.png';
 import exportStep from '../../../../assets/shots/zh/export-step.png';
 
-本教程将生成默认支架——六层、20 × 20 mm 的正交网格——并将其导出为可在 SolidWorks、SpaceClaim、FreeCAD 和 ANSYS 中打开的实体。
+本教程将构建一个与石墨烯/SiC 支架研究中所打印的同类正交网格——14.25 × 14.21 mm、十二层、丝材直径 0.55 mm——并将其导出为可在 SolidWorks、SpaceClaim、FreeCAD 和 ANSYS 中打开的实体。新项目从较小的默认零件开始；输入下列数值即可得到图中的点阵。
 
 ## 1. 选择拓扑结构
 
@@ -34,9 +34,9 @@ import exportStep from '../../../../assets/shots/zh/export-step.png';
 <Image src={buildStructure} alt="构建选项卡中的结构和丝材部分" width={336} densities={[1, 2]} style="float:right; margin:0 0 1rem 1.5rem" />
 
 <Steps>
-1. 在 <span class="n">1</span> **结构** 中输入零件的长度 *L* 和宽度 *W*。
-2. 在 <span class="n">2</span> **丝材** 中输入丝材直径 *d* 和丝材间距 *h*<sub>p</sub>。
-3. 再往下，**图层** 部分设置层数和层高 *h*<sub>ℓ</sub>。
+1. 在 <span class="n">1</span> **结构** 中输入长度 *L* = 14.25 mm 和宽度 *W* = 14.21 mm。将 **边缘贴合** 设为 **齐平**，使最外侧丝材落在轮廓上。
+2. 在 <span class="n">2</span> **丝材** 中输入丝材直径 *d* = 0.55 mm 和丝材间距 *h*<sub>p</sub> = 1.52 mm。
+3. 再往下，在 **图层** 中设置 *N* = 12 层和层高 *h*<sub>ℓ</sub> = 0.37 mm（或总高度 *H* = 4.65 mm：输入 *H* 时层高会自动匹配）。
 </Steps>
 
 <div style="clear:both"></div>
@@ -78,3 +78,4 @@ import exportStep from '../../../../assets/shots/zh/export-step.png';
 
 - 在同一 **CAD B-Rep · STEP** 部分中，可以添加银电极并修剪端部，用于导电仿真。
 - 在 **文件** 选项卡中保存项目，以便日后恢复所有参数。
+- 在真实试样上完成一项研究的完整流程——实测尺寸、电导率估算、FEM 就绪导出以及内置求解器校核——请参阅 [从试样到 FEM 模型](/zh/start/paper-workflow/)。
