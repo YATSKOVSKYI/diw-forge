@@ -23,6 +23,7 @@ import {
   DEFAULT_PRINTER_PROFILE,
 } from "@/lib/types";
 import { alignTrimWithPlates, applyElectrodeBindings, syncTrimApplied } from "@/lib/electrodes";
+import { migrateScaffold } from "@/lib/project";
 import { modelParams, rememberGenerated, withBuildKeys } from "@/lib/generatedParams";
 import type { FaceMesh } from "@/lib/fem";
 import type { GridSummary } from "@/lib/ansysGrid";
@@ -931,8 +932,13 @@ export const useApp = create<AppState>((set, get) => ({
 
   loadProject: (p) => set((s) => {
     const settings = p.settings;
+    // A project handed over in code (docs and figure automation) skips
+    // parseProject, so migrate here too: otherwise a file whose trim side and
+    // plates point at different ends cuts one pair of faces and plates the
+    // other. migrateScaffold is idempotent.
     const structures: Structure[] = p.structures.map((st) => ({
       ...st,
+      scaffold: st.scaffold ? migrateScaffold(st.scaffold) : st.scaffold,
       fileName: st.fileName ?? null,
       material: cloneMaterial(st.material ?? DEFAULT_MATERIAL),
       transform: st.transform ?? settings?.transform ?? DEFAULT_TRANSFORM,
@@ -940,7 +946,7 @@ export const useApp = create<AppState>((set, get) => ({
       thumbnail: st.thumbnail ?? null,
       // Files written before the draft/build split: the parameters were the
       // build. An imported structure has none.
-      built: structureSource(st) === "imported" ? null : (st.built ?? st.scaffold),
+      built: structureSource(st) === "imported" ? null : (st.built ? migrateScaffold(st.built) : st.scaffold ? migrateScaffold(st.scaffold) : st.scaffold),
     }));
     if (structures.length === 0) return {};
     const active =

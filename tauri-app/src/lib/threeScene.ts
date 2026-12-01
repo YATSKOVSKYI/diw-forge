@@ -2273,6 +2273,9 @@ export class ThreeScene {
     domainBox?: { min: [number, number, number]; max: [number, number, number] };
     /** Electrode boxes (part frame) as rendered, after any explode offset. */
     plateBoxes?: { min: [number, number, number]; max: [number, number, number]; label: string }[];
+    /** Exploded assembly: sample points of each sacrificial unit as drawn (part
+     *  frame, explode offset included), for callout anchors that land on material. */
+    unitPoints?: [number, number, number][][];
     /** View direction (unit, toward the viewer), world frame. */
     viewDir?: [number, number, number];
     /** The frame used (pass back as options.frame to draw another view at the same scale). */
@@ -2317,6 +2320,7 @@ export class ThreeScene {
     }
 
     const tempObjects: THREE.Object3D[] = [];
+    const unitPoints: [number, number, number][][] = [];
     const tempMaterials: THREE.Material[] = [];
     const tempGeometries: THREE.BufferGeometry[] = [];
     let figureAnsysClip: THREE.Plane[] | null = null;
@@ -2453,7 +2457,19 @@ export class ThreeScene {
           const d = options.explodeGap ?? 12;
           // The units that come off are the one warm accent, as the text of
           // a paper describes them ("highlighted in orange").
-          for (const o of outside) addBody(this.figureBodies(o.cuts), o.away.clone().multiplyScalar(d), "sacrificialBody");
+          for (const o of outside) {
+            const g = this.figureBodies(o.cuts);
+            const shift = o.away.clone().multiplyScalar(d);
+            addBody(g, shift, "sacrificialBody");
+            if (g) {
+              const pa = g.getAttribute("position").array as ArrayLike<number>;
+              const n = pa.length / 3;
+              const step = Math.max(1, Math.floor(n / 6000));
+              const pts: [number, number, number][] = [];
+              for (let i = 0; i < n; i += step) pts.push([pa[3 * i] + shift.x, pa[3 * i + 1] + shift.y, pa[3 * i + 2] + shift.z]);
+              unitPoints.push(pts);
+            }
+          }
         }
         if (mode === "plates" && this.electrodesGroup && this.baseBounds) {
           const gap = options.explodeGap ?? 12;
@@ -3107,6 +3123,7 @@ export class ThreeScene {
         },
         domainBox,
         plateBoxes,
+        unitPoints: unitPoints.length ? unitPoints : undefined,
         insulationBoxes: insulationBoxes.length ? insulationBoxes : undefined,
         viewDir: [dir.x, dir.y, dir.z],
         frameUsed: { center: [center.x, center.y, center.z], halfH },
