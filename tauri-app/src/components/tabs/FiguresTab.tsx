@@ -1501,10 +1501,46 @@ export function FiguresTab() {
         // The far unit shows only in the strip beside the lattice; the near one
         // is in front of everything, so its anchor sits clear of its edge, on
         // the next filament's column.
-        const pts = [
-          partA(anchorAt(lo[along] + off / 2 - gap, rFil, 0.35)),
-          partA(anchorAt(hi[along] - off / 2 + gap, Math.min(rFil + (params.filament_spacing || 1), 0.3 * (hi[lat] - lo[lat])), 0.35)),
-        ].sort((p, q) => p.x - q.x);
+        const targets = [
+          anchorAt(lo[along] + off / 2 - gap, Math.min(rFil + (params.filament_spacing || 1), 0.3 * (hi[lat] - lo[lat])), 0.35),
+          anchorAt(hi[along] - off / 2 + gap, Math.min(rFil + (params.filament_spacing || 1), 0.3 * (hi[lat] - lo[lat])), 0.35),
+        ];
+        // Land each leader on the unit itself: the point of the drawn unit
+        // nearest to a probe set in front of the target, i.e. on its face to
+        // the reader. A target alone can fall in a gap of the unit (a diamond
+        // cut at its x ends leaves only a sliver of filament at the corner).
+        const units: [number, number, number][][] = (a as { unitPoints?: [number, number, number][][] }).unitPoints ?? [];
+        const vd: [number, number, number] = (a as { viewDir?: [number, number, number] }).viewDir ?? [0, 0, 1];
+        const onUnit = (t: [number, number, number]): [number, number, number] => {
+          // Of the unit on the target's end: a point in its bulk (most
+          // neighbours within one filament diameter - not the sliver of the
+          // outermost filament a cut leaves at the corner), away from the top
+          // and bottom layers, toward the reader's side; nearest the reader.
+          const latSpan = hi[lat] - lo[lat];
+          const zSpan = hi[2] - lo[2];
+          const rr = (params.filament_diameter || 0.5) ** 2;
+          let best: [number, number, number] | null = null;
+          let bestS = -Infinity;
+          for (const u of units) {
+            const c = u.reduce((m, p) => m + p[along], 0) / Math.max(1, u.length);
+            if (Math.abs(c - t[along]) > 0.5 * (hi[along] - lo[along])) continue;
+            const cand = u.filter((p) => {
+              const l = seenIn * (p[lat] - seenLat) / latSpan;
+              const zf = (p[2] - lo[2]) / zSpan;
+              return l > 0 && l < 0.5 && zf > 0.2 && zf < 0.6;
+            });
+            const step = Math.max(1, Math.floor(cand.length / 500));
+            for (let i = 0; i < cand.length; i += step) {
+              const p = cand[i];
+              let nb = 0;
+              for (const q of u) if ((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2 < rr) nb++;
+              const sc = nb + 0.01 * (p[0] * vd[0] + p[1] * vd[1] + p[2] * vd[2]);
+              if (sc > bestS) { bestS = sc; best = p; }
+            }
+          }
+          return best ?? t;
+        };
+        const pts = targets.map((t) => partA(onUnit(t))).sort((p, q) => p.x - q.x);
         const ext = { min: [...lo], max: [...hi] };
         ext.min[along] -= gap;
         ext.max[along] += gap;
