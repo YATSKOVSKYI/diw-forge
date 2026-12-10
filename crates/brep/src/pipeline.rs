@@ -491,6 +491,41 @@ pub fn write_brep_step(
     };
     let use_native_fuse = native_filaments.is_some();
 
+    // Loose bodies (Combine off) of a generated scaffold come from the same
+    // filament description and the same kernel sweep the fuse starts from, cut
+    // by the same terminal cut — so a loose export is exactly the set of bodies
+    // the combined one unites.  (The older per-path sweep rounded each path on
+    // its own; stacked honeycomb walls then ended at slightly different points
+    // and Open CASCADE could not unite the bodies.)  Sacrificial paths (skirt,
+    // brim, raft) are not filaments of the lattice; with any of those present
+    // the older sweep keeps the whole export.
+    let sacrificial = capped_tps.iter().any(|tp| matches!(tp.feature, SectionType::Skirt | SectionType::Brim | SectionType::Raft));
+    let loose_filaments = (!use_native_fuse && !params.fuse_layers && !params.imported_mode && params.line_path_radius > 0.0 && !sacrificial)
+        .then(|| build_scaffold_filaments(&capped_tps, params))
+        .flatten();
+    let loose_native = loose_filaments.is_some();
+    if let Some(filaments) = &loose_filaments {
+        let keep: Vec<cadcore::geom::Plane3> = if params.trim_enabled {
+            clip_planes.iter().map(|p| cadcore::geom::Plane3::from_origin_normal(p.origin, p.normal)).collect()
+        } else {
+            Vec::new()
+        };
+        for (k, f) in filaments.iter().enumerate() {
+            let one = cadcore::union::fuse_and_trim(std::slice::from_ref(f), &Default::default(), &keep, 1.0e-6);
+            let ids: Vec<_> = one.brep.solids.keys().collect();
+            for id in ids {
+                if brep.append_solid(&one.brep, id).is_some() {
+                    ok_count += 1;
+                }
+            }
+            progress.store((5 + (k + 1) * 75 / filaments.len()).min(80), Ordering::Relaxed);
+        }
+        eprintln!("[brep] loose bodies: {} filaments -> {} solids (kernel sweep{})", filaments.len(), brep.solids.len(), if keep.is_empty() { "" } else { " + terminal cut" });
+    }
+    let loose_corner_paths = (!loose_native && !use_native_fuse && !params.imported_mode && params.line_path_radius > 0.0)
+        .then(|| scaffold_corner_paths(&capped_tps, params))
+        .flatten();
+
     for (idx, tp) in capped_tps.iter().enumerate() {
         if use_native_fuse {
             // Fuse-all: native scaffold fuse replaces the whole per-path sweep.
@@ -578,9 +613,18 @@ pub fn write_brep_step(
             continue;
         }
 
-        // ── Scaffold path (imported_mode == false) — unchanged ───────────────
+        if loose_native {
+            continue; // built above
+        }
+        // ── Scaffold path (imported_mode == false) ───────────────────────────
+        // Sweep the same corner polyline the native fuse works on (stacked
+        // legs exactly parallel), not the raw single-precision samples.
+        let sweep_points: &[Point3] = loose_corner_paths
+            .as_ref()
+            .and_then(|c| c.get(idx)?.as_deref())
+            .unwrap_or(&full_points);
         let path_segs = cadcore_path_segments(
-            &full_points,
+            sweep_points,
             sweep_path_radius_global,
             params.radius,
             params.fuse_layers,
@@ -616,7 +660,7 @@ pub fn write_brep_step(
     // Only for the UNFUSED path: the legacy cut rebuilds template cylinder
     // faces one at a time, which a fused shell no longer has.  When the native
     // fuse ran, the cut happens after it, on the whole solid.
-    if params.trim_enabled && !clip_planes.is_empty() && !(use_native_fuse && params.cut_after_fuse) {
+    if params.trim_enabled && !clip_planes.is_empty() && !(use_native_fuse && params.cut_after_fuse) && !loose_native {
         progress.store(82, Ordering::Relaxed);
         for plane in &clip_planes {
             let surviving = cadcore::ops::half_space_cut_brep(&mut brep, plane);
@@ -2100,17 +2144,158 @@ fn build_imported_filaments(
     (!filaments.is_empty()).then_some(filaments)
 }
 
-/// Build one [`Filament`] per scaffold toolpath for the native cadcore-union
-/// fuse (`fuse_scaffold`).  Returns `None` if the model is not expressible as
-/// constant-radius serpentine filaments (a reversal cusp, or a cornered path
-/// with no room for the bend radius) — the caller then falls back to the
-/// legacy union.
-fn build_scaffold_filaments(
-    tps: &[&Toolpath],
-    params: &BrepParams,
-) -> Option<Vec<cadcore::union::Filament>> {
-    use cadcore::union::Filament;
-    let mut filaments = Vec::new();
+/// Put the straight runs of all paths on shared carrier lines.
+///
+/// The generator works in single precision, so one design coordinate reached
+/// two ways differs in the last bit (14.7249994 vs 14.7250004 mm).  A leg of
+/// one layer lying on a leg of the next is then not parallel to it but tilted
+/// by ~1e-7 rad.  This kernel, Parasolid and ACIS classify such a pair as
+/// parallel; Open CASCADE does not, loses one of the two intersection lines of
+/// the tubes and returns an invalid union — even on tubes it swept itself.
+///
+/// Legs whose plan directions agree within `ANG_TOL` share one direction
+/// (exact axis directions are recovered), and among those the legs whose
+/// offsets agree within `tol` share one line.  Every vertex is then recomputed
+/// as the intersection of the two lines through it (an end vertex is dropped
+/// onto its line).  Nothing moves by more than a few nanometres on generated paths; if
+/// any vertex would move by more than `5·tol` the paths are left as they are.
+fn share_carrier_lines(paths: &mut [Option<Vec<Point3>>], tol: f64, reach: f64) {
+    const ANG_TOL: f64 = 1.0e-3;
+    use std::f64::consts::PI;
+    struct Leg { path: usize, k: usize, theta: f64, len: f64, mid: (f64, f64), ang: usize, line: usize }
+    let mut legs: Vec<Leg> = Vec::new();
+    for (pi, verts) in paths.iter().enumerate() {
+        let Some(v) = verts else { continue };
+        for k in 0..v.len().saturating_sub(1) {
+            let (dx, dy) = (v[k + 1].x - v[k].x, v[k + 1].y - v[k].y);
+            let len = dx.hypot(dy);
+            if len < 1.0e-6 || (v[k + 1].z - v[k].z).abs() > 1.0e-9 {
+                return; // not a planar polyline: leave everything alone
+            }
+            let mut theta = dy.atan2(dx);
+            if theta < 0.0 { theta += PI; }
+            if theta > PI - ANG_TOL { theta -= PI; }
+            legs.push(Leg { path: pi, k, theta, len, mid: (0.5 * (v[k].x + v[k + 1].x), 0.5 * (v[k].y + v[k + 1].y)), ang: 0, line: 0 });
+        }
+    }
+    if legs.is_empty() { return; }
+    // Paths whose stacked legs are parallel already (a honeycomb: both ends of
+    // a wall are corners the snap above made common) are left bit for bit.
+    let tilted = (0..legs.len()).any(|a| {
+        let (la, va) = (&legs[a], paths[legs[a].path].as_ref().unwrap());
+        let (pa, ua) = (va[la.k], ((va[la.k + 1].x - va[la.k].x) / la.len, (va[la.k + 1].y - va[la.k].y) / la.len));
+        legs[a + 1..].iter().any(|lb| {
+            let vb = paths[lb.path].as_ref().unwrap();
+            let (pb, ub) = (vb[lb.k], ((vb[lb.k + 1].x - vb[lb.k].x) / lb.len, (vb[lb.k + 1].y - vb[lb.k].y) / lb.len));
+            let sin = (ua.0 * ub.1 - ua.1 * ub.0).abs();
+            if sin <= 1.0e-12 || sin > 1.0e-2 || (pb.z - pa.z).abs() >= reach { return false; }
+            let w = (pb.x - pa.x, pb.y - pa.y);
+            let t0 = w.0 * ua.0 + w.1 * ua.1;
+            let t1 = t0 + lb.len * (ua.0 * ub.0 + ua.1 * ub.1);
+            (w.0 * ua.1 - w.1 * ua.0).abs() < reach && t0.max(t1) > 0.0 && t0.min(t1) < la.len
+        })
+    });
+    if !tilted { return; }
+    // 1. shared directions (weight len²: the angle noise of a leg falls as 1/len)
+    let mut order: Vec<usize> = (0..legs.len()).collect();
+    order.sort_by(|&a, &b| legs[a].theta.total_cmp(&legs[b].theta));
+    let mut dirs: Vec<(f64, f64)> = Vec::new(); // unit direction per cluster
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i + 1;
+        while j < order.len() && legs[order[j]].theta - legs[order[j - 1]].theta < ANG_TOL { j += 1; }
+        let (mut sw, mut st) = (0.0, 0.0);
+        for &m in &order[i..j] { let w = legs[m].len * legs[m].len; sw += w; st += w * legs[m].theta; }
+        let (s, c) = (st / sw).sin_cos();
+        let d = if s.abs() < 1.0e-7 { (1.0, 0.0) } else if c.abs() < 1.0e-7 { (0.0, 1.0) } else { (c, s) };
+        for &m in &order[i..j] { legs[m].ang = dirs.len(); }
+        dirs.push(d);
+        i = j;
+    }
+    // 2. shared lines within a direction: n·p = d, n = (-dy, dx)
+    let mut lines: Vec<(usize, f64)> = Vec::new(); // (direction, offset)
+    for a in 0..dirs.len() {
+        let n = (-dirs[a].1, dirs[a].0);
+        let mut ms: Vec<(usize, f64)> = legs.iter().enumerate().filter(|(_, l)| l.ang == a).map(|(m, l)| (m, n.0 * l.mid.0 + n.1 * l.mid.1)).collect();
+        ms.sort_by(|p, q| p.1.total_cmp(&q.1));
+        let mut i = 0;
+        while i < ms.len() {
+            let mut j = i + 1;
+            while j < ms.len() && ms[j].1 - ms[j - 1].1 < tol { j += 1; }
+            let (mut sw, mut sd) = (0.0, 0.0);
+            for &(m, d) in &ms[i..j] { sw += legs[m].len; sd += legs[m].len * d; }
+            for &(m, _) in &ms[i..j] { legs[m].line = lines.len(); }
+            lines.push((a, sd / sw));
+            i = j;
+        }
+    }
+    // 3. vertices from the lines
+    let project = |p: Point3, l: usize| -> Point3 {
+        let (a, d) = lines[l];
+        let n = (-dirs[a].1, dirs[a].0);
+        let e = d - (n.0 * p.x + n.1 * p.y);
+        Point3::new(p.x + e * n.0, p.y + e * n.1, p.z)
+    };
+    let mut leg_of: std::collections::HashMap<(usize, usize), usize> = std::collections::HashMap::new();
+    for l in &legs { leg_of.insert((l.path, l.k), l.line); }
+    // Corners the design stacks on one another (already snapped to one plan
+    // position) must stay ONE point, so a position is solved once for all the
+    // paths through it.  Two lines meet in a point; three or more (a node of a
+    // honeycomb, where walls of three directions meet) do not meet exactly,
+    // and such a node keeps its position — its stacked walls share both end
+    // corners and are parallel as they are.
+    let bits = |p: Point3| (p.x.to_bits(), p.y.to_bits());
+    let mut through: std::collections::HashMap<(u64, u64), Vec<usize>> = std::collections::HashMap::new();
+    for (pi, verts) in paths.iter().enumerate() {
+        let Some(v) = verts else { continue };
+        for k in 0..v.len() {
+            let set = through.entry(bits(v[k])).or_default();
+            for l in [(k > 0).then(|| leg_of[&(pi, k - 1)]), (k + 1 < v.len()).then(|| leg_of[&(pi, k)])].into_iter().flatten() {
+                if !set.contains(&l) { set.push(l); }
+            }
+        }
+    }
+    let mut moved: Vec<(usize, usize, Point3)> = Vec::new();
+    let (mut worst, mut kept): (f64, usize) = (0.0, 0);
+    for (pi, verts) in paths.iter().enumerate() {
+        let Some(v) = verts else { continue };
+        for k in 0..v.len() {
+            let set = &through[&bits(v[k])];
+            let q = match set.as_slice() {
+                [a] => project(v[k], *a),
+                [a, b] if lines[*a].0 != lines[*b].0 => {
+                    // fixed order: the same two lines give the same bits in every layer
+                    let (a, b) = (*a.min(b), *a.max(b));
+                    let (da, db) = (dirs[lines[a].0], dirs[lines[b].0]);
+                    let (na, nb) = ((-da.1, da.0), (-db.1, db.0));
+                    let det = na.0 * nb.1 - na.1 * nb.0;
+                    Point3::new((lines[a].1 * nb.1 - na.1 * lines[b].1) / det, (na.0 * lines[b].1 - lines[a].1 * nb.0) / det, v[k].z)
+                }
+                _ => { kept += 1; v[k] }
+            };
+            worst = worst.max((q.x - v[k].x).hypot(q.y - v[k].y));
+            moved.push((pi, k, q));
+        }
+    }
+    if std::env::var("BREP_DUMP_SNAP").is_ok() {
+        eprintln!("[lines] {} legs -> {} directions, {} lines; {} vertices kept at a node of 3+ lines; largest vertex move {:.3e} mm", legs.len(), dirs.len(), lines.len(), kept, worst);
+    }
+    if worst > 5.0 * tol {
+        eprintln!("[brep] carrier lines not shared: a vertex would move {worst:.2e} mm");
+        return;
+    }
+    for (pi, k, q) in moved {
+        if let Some(v) = paths[pi].as_mut() { v[k] = q; }
+    }
+}
+
+/// The sharp-corner polyline of every scaffold toolpath (`None` for skirt,
+/// brim and raft), with the corners of different layers made consistent:
+/// stacked corners on one plan position, stacked legs on one carrier line.
+/// Both export routes start from these — the native fuse and the loose
+/// per-filament sweep — so the bodies agree whether or not they are combined.
+/// `None` when a path is not a rounded serpentine.
+fn scaffold_corner_paths(tps: &[&Toolpath], params: &BrepParams) -> Option<Vec<Option<Vec<Point3>>>> {
     // Discriminate real straight runs (legs AND short serpentine connectors)
     // from the generator's rounded-corner arc SAMPLES.  An arc step spans
     // ≈ lpr·(3.75°) ≈ lpr·0.065; any real straight run (a connector is ≥ the
@@ -2175,6 +2360,37 @@ fn build_scaffold_filaments(
             }
         }
     }
+    if std::env::var("BREP_NO_LINE_SNAP").is_err() {
+        let tol: f64 = std::env::var("BREP_CORNER_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0e-3);
+        share_carrier_lines(&mut corners, tol, 2.0 * params.radius);
+    }
+    if std::env::var("BREP_DUMP_SNAP").is_ok() {
+        // corners of different layers that are close in plan but not identical
+        let all: Vec<Point3> = corners.iter().flatten().flatten().copied().collect();
+        let (mut near, mut worst) = (0usize, 0.0f64);
+        for (a, p) in all.iter().enumerate() {
+            for q in &all[a + 1..] {
+                let d = (p.x - q.x).hypot(p.y - q.y);
+                if d < 1.0e-3 && (p.x.to_bits(), p.y.to_bits()) != (q.x.to_bits(), q.y.to_bits()) { near += 1; worst = worst.max(d); }
+            }
+        }
+        eprintln!("[lines] corner pairs closer than 1 um but not identical: {near} (largest gap {worst:.3e} mm)");
+    }
+    Some(corners)
+}
+
+/// Build one [`Filament`] per scaffold toolpath for the native cadcore-union
+/// fuse (`fuse_scaffold`).  Returns `None` if the model is not expressible as
+/// constant-radius serpentine filaments (a reversal cusp, or a cornered path
+/// with no room for the bend radius) — the caller then falls back to the
+/// legacy union.
+fn build_scaffold_filaments(
+    tps: &[&Toolpath],
+    params: &BrepParams,
+) -> Option<Vec<cadcore::union::Filament>> {
+    use cadcore::union::Filament;
+    let mut filaments = Vec::new();
+    let corners = scaffold_corner_paths(tps, params)?;
     // tangent length fixed on a leg at a corner: (corner, the leg's other end) → mm
     let mut wall_trims: std::collections::HashMap<((u64, u64), (u64, u64)), f64> = std::collections::HashMap::new();
     for (tp, verts) in tps.iter().zip(corners) {
@@ -2237,6 +2453,30 @@ fn build_scaffold_filaments(
             wall_trims.entry(kout).or_insert(trim);
         }
         filaments.push(Filament::serpentine_with_fillets(&verts, params.radius, &fillets));
+    }
+    if std::env::var("BREP_DUMP_SNAP").is_ok() {
+        // legs of different filaments that touch and are nearly, but not exactly, parallel
+        let all: Vec<&cadcore::union::LegSeg> = filaments.iter().flat_map(|f| f.legs.iter()).collect();
+        let (mut touching, mut tilted, mut worst) = (0usize, 0usize, 0.0f64);
+        for (a, la) in all.iter().enumerate() {
+            let (oa, ua) = (la.surf.frame.origin, la.surf.axis());
+            for lb in &all[a + 1..] {
+                let (ob, ub) = (lb.surf.frame.origin, lb.surf.axis());
+                let sin = ua.as_vec().cross(ub.as_vec()).length();
+                if sin > 1.0e-2 { continue; }
+                let w = ob - oa;
+                let t = w.dot(ua.as_vec());
+                let gap = (w - ua.as_vec() * t).length();
+                if gap > 2.0 * params.radius || gap < 1.0e-9 { continue; }
+                // axial overlap
+                let (b0, b1) = (t.min(t + lb.length * ua.dot_vec(ub.as_vec())), t.max(t + lb.length * ua.dot_vec(ub.as_vec())));
+                if b1 < 0.0 || b0 > la.length { continue; }
+                touching += 1;
+                if sin > 1.0e-12 { tilted += 1; }
+                worst = worst.max(sin);
+            }
+        }
+        eprintln!("[lines] touching parallel leg pairs: {touching}, tilted by more than 1e-12 rad: {tilted} (largest {worst:.3e} rad)");
     }
     if !filaments.is_empty() {
         let legs: usize = filaments.iter().map(|f| f.legs.len()).sum();
@@ -3404,10 +3644,11 @@ mod tests {
         let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
+        // the kernel sweep writes every tube face as two half faces
+        assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 4);
         assert_eq!(
             stats.step.as_ref().unwrap().toroidal_faces,
-            1,
+            2,
             "line_path_radius must produce a torus arc face"
         );
         assert!(
@@ -3441,10 +3682,11 @@ mod tests {
         let stats = write_brep_step(&mut out, &toolpaths, &params, &progress).unwrap();
         let step = String::from_utf8(out).unwrap();
 
-        assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 2);
+        // the kernel sweep writes every tube face as two half faces
+        assert_eq!(step.matches("CYLINDRICAL_SURFACE").count(), 4);
         assert_eq!(
             stats.step.as_ref().unwrap().toroidal_faces,
-            1,
+            2,
             "line_path_radius must produce a torus arc face"
         );
         assert!(!step.contains("SPHERICAL_SURFACE"));

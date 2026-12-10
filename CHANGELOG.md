@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.6 — 2026-12-10
+
+### CAD export
+- Filaments stacked on top of each other are exactly parallel in the exported solid. The print path is computed in single precision, so one design coordinate could differ in its last digit between two layers, and stacked legs were tilted against each other by about 1e-7 to 4e-4 rad. Parasolid, ACIS and cadcore treat such legs as parallel, but Open CASCADE 8.0.1 (and therefore FreeCAD) lost one of their two intersection lines and returned open or fragmented solids. Legs that lie on one line in the design are now put onto one common carrier line before the solids are built; no vertex moves by more than 5 µm, which the export checks, and honeycomb nodes where three lines meet are left in place. The fused and the per-filament exports both pass the per-face check of SolidWorks, and volumes change by less than 0.002 %. Environment switches for comparison: `BREP_NO_LINE_SNAP=1` (off), `BREP_DUMP_SNAP=1` (report)
+- Regression test `stacked_legs_parallel`
+
+### Paper examples
+- `estimate_params`: network estimate of σ_eff/σ_s for structure files, current along x, referred to the centre-line span (Sections 3.5–3.6 of the paper)
+- `dump_members`, `dump_native_filaments`, `fil_from_json`: filament centre lines and per-filament solids for the Open CASCADE comparison
+
 ## 1.0.3 — 2026-11-26
 
 ### Installer

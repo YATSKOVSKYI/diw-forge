@@ -108,11 +108,11 @@ fn reported_step() -> String {
 /// floors, which is exactly what the user saw.
 ///
 /// A mitred joint is visible in the STEP as an `ELLIPSE` edge (a cylinder cut by
-/// an angled plane); a filleted one as a spline patch.  Assert on both.
+/// an angled plane); a filleted one as a torus face.  Assert on both.
 #[test]
 fn every_layer_keeps_its_elbows() {
     let step = reported_step();
-    let elbows = step.matches("B_SPLINE_SURFACE_WITH_KNOTS").count();
+    let elbows = step.matches("TOROIDAL_SURFACE(").count();
     let mitres = step.matches("ELLIPSE(").count();
 
     // 12 layers × 24 corners, and no layer left mitred.
@@ -166,7 +166,7 @@ fn a_single_stub_corner_does_not_cost_the_layer_its_fillets() {
     let step = String::from_utf8(buf).expect("utf8");
 
     let mitres = step.matches("ELLIPSE(").count();
-    let elbows = step.matches("B_SPLINE_SURFACE_WITH_KNOTS").count();
+    let elbows = step.matches("TOROIDAL_SURFACE(").count();
     assert_eq!(mitres, 0, "{mitres} mitred joints — a layer fell back to sharp corners");
     assert!(elbows >= 12 * 24, "only {elbows} elbows for 12 layers");
 }
