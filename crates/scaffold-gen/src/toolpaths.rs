@@ -984,7 +984,22 @@ fn build_diamond_layer_toolpath(p: &PShapeScaffoldParams, z: f32, rotated: bool)
 
     let val_used = (n - 1) as f32 * pitch_val;
     let offset = (val_span - val_used) / 2.0;
-    let val_start = val_min + offset;
+    let mut val_start = val_min + offset;
+
+    // A family along an edge of the box (0° or 90°) does not clip on the
+    // boundary like an oblique one: centred, its outermost legs stop short of
+    // the box and the turns of the crossing layer stick out past them.  Under
+    // EdgeFit::Flush such a family is laid out as an orthogonal layer is — the
+    // pitch moves to the nearest value that puts both outermost legs on the
+    // boundary.
+    let axis_aligned = sin_theta.abs() < 1e-5 || cos_theta.abs() < 1e-5;
+    let (n, pitch_val) = if axis_aligned && p.edge_fit == EdgeFit::Flush && val_span > p.filament_diameter {
+        let gaps = (val_span / pitch_val).round().max(1.0);
+        val_start = val_min;
+        (gaps as i32 + 1, val_span / gaps)
+    } else {
+        (n, pitch_val)
+    };
 
     let mut segments = Vec::with_capacity(n as usize);
     for i in 0..n {
